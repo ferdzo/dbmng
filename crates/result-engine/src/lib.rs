@@ -293,6 +293,29 @@ impl ResultBuffer {
         )
     }
 
+    /// Format a single row as a JSON object string keyed by column names.
+    pub fn format_row_json(&self, visible_idx: usize) -> Option<String> {
+        let row = self.visible_row(visible_idx)?;
+        let mut obj = serde_json::Map::with_capacity(self.columns.len());
+        for (idx, col) in self.columns.iter().enumerate() {
+            let val = row.get(idx).unwrap_or(&DbValue::Null);
+            let json_val = match val {
+                DbValue::Null => serde_json::Value::Null,
+                DbValue::Bool(b) => serde_json::Value::Bool(*b),
+                DbValue::Int16(n) => serde_json::Value::from(*n),
+                DbValue::Int32(n) => serde_json::Value::from(*n),
+                DbValue::Int64(n) => serde_json::Value::from(*n),
+                DbValue::UInt64(n) => serde_json::Value::from(*n),
+                DbValue::Float32(f) => serde_json::Value::from(*f),
+                DbValue::Float64(f) => serde_json::Value::from(*f),
+                DbValue::Json(v) => v.clone(),
+                other => serde_json::Value::String(other.to_display_string()),
+            };
+            obj.insert(col.name.clone(), json_val);
+        }
+        serde_json::to_string_pretty(&serde_json::Value::Object(obj)).ok()
+    }
+
     /// Export all currently visible (filtered & sorted) rows to a CSV writer.
     pub fn export_csv<W: Write>(&self, writer: W) -> Result<(), ResultEngineError> {
         let mut wtr = csv::Writer::from_writer(writer);
