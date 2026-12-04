@@ -79,15 +79,37 @@ pub trait DatabaseSession: CatalogProvider + Send + Sync {
     async fn commit_transaction(&self) -> DbResult<()>;
     async fn rollback_transaction(&self) -> DbResult<()>;
 
+    /// Switch the active schema or database namespace for this session.
+    async fn switch_namespace(&self, namespace: &str) -> DbResult<()>;
+
     /// Close the session cleanly.
     async fn close(&self) -> DbResult<()>;
+}
+
+/// Static metadata describing a registered database provider for UI pickers,
+/// connection form defaults, icons, and search.
+#[derive(Debug, Clone)]
+pub struct ProviderDescriptor {
+    pub engine: DatabaseEngine,
+    pub display_name: &'static str,
+    pub description: &'static str,
+    pub aliases: &'static [&'static str],
+    pub icon_asset: &'static str,
+    pub brand_color_hex: u32,
+    pub default_port: u16,
+    pub default_username: &'static str,
+    pub capabilities: DatabaseCapabilities,
 }
 
 /// Factory for creating and testing connections for a specific database engine.
 #[async_trait]
 pub trait DatabaseProvider: Send + Sync {
     fn engine(&self) -> DatabaseEngine;
-    fn capabilities(&self) -> DatabaseCapabilities;
+    fn descriptor(&self) -> ProviderDescriptor;
+
+    fn capabilities(&self) -> DatabaseCapabilities {
+        self.descriptor().capabilities
+    }
 
     async fn test_connection(
         &self,
@@ -105,6 +127,7 @@ pub trait DatabaseProvider: Send + Sync {
 /// Registry decoupling the application from concrete database provider crates.
 #[derive(Default)]
 pub struct ProviderRegistry {
+    order: Vec<DatabaseEngine>,
     providers: HashMap<DatabaseEngine, Arc<dyn DatabaseProvider>>,
 }
 
@@ -114,7 +137,11 @@ impl ProviderRegistry {
     }
 
     pub fn register(&mut self, provider: Arc<dyn DatabaseProvider>) {
-        self.providers.insert(provider.engine(), provider);
+        let engine = provider.engine();
+        if !self.providers.contains_key(&engine) {
+            self.order.push(engine);
+        }
+        self.providers.insert(engine, provider);
     }
 
     pub fn get(&self, engine: DatabaseEngine) -> DbResult<Arc<dyn DatabaseProvider>> {
@@ -124,9 +151,18 @@ impl ProviderRegistry {
             .ok_or_else(|| DbError::Unsupported(format!("No provider registered for {engine}")))
     }
 
+    pub fn descriptor(&self, engine: DatabaseEngine) -> Option<ProviderDescriptor> {
+        self.providers.get(&engine).map(|p| p.descriptor())
+    }
+
+    pub fn descriptors(&self) -> Vec<ProviderDescriptor> {
+        self.order
+            .iter()
+            .filter_map(|engine| self.providers.get(engine).map(|p| p.descriptor()))
+            .collect()
+    }
+
     pub fn supported_engines(&self) -> Vec<DatabaseEngine> {
-        let mut engines: Vec<_> = self.providers.keys().copied().collect();
-        engines.sort_by_key(|e| e.display_name());
-        engines
+        self.order.clone()
     }
 }

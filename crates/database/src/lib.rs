@@ -16,8 +16,8 @@ pub use catalog::{
 pub use config::{ConnectionConfig, ConnectionCredentials, DatabaseEngine, TlsConfig, TlsMode};
 pub use error::{DbError, DbResult, StructuredDbError};
 pub use traits::{
-    CatalogProvider, DatabaseProvider, DatabaseSession, ProviderRegistry, QueryCanceller,
-    QueryExecutionHandle, QueryOptions,
+    CatalogProvider, DatabaseProvider, DatabaseSession, ProviderDescriptor, ProviderRegistry,
+    QueryCanceller, QueryExecutionHandle, QueryOptions,
 };
 pub use types::{ColumnMeta, DbValue, QueryEvent, SessionInfo, TransactionState};
 

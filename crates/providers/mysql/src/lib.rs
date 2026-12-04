@@ -11,9 +11,9 @@ use std::time::Instant;
 use async_trait::async_trait;
 use dbmng_database::{
     CatalogProvider, ConnectionConfig, ConnectionCredentials, DatabaseCapabilities, DatabaseEngine,
-    DatabaseInfo, DatabaseProvider, DatabaseSession, DbResult, NamespaceInfo, QueryCanceller,
-    QueryEvent, QueryExecutionHandle, QueryOptions, RoutineInfo, SessionInfo, TableDetails,
-    TableInfo, TlsMode, TransactionState,
+    DatabaseInfo, DatabaseProvider, DatabaseSession, DbResult, NamespaceInfo, ProviderDescriptor,
+    QueryCanceller, QueryEvent, QueryExecutionHandle, QueryOptions, RoutineInfo, SessionInfo,
+    TableDetails, TableInfo, TlsMode, TransactionState,
 };
 use futures::StreamExt;
 use mysql_async::prelude::Queryable;
@@ -278,6 +278,13 @@ impl DatabaseSession for MySqlSession {
         Ok(())
     }
 
+    async fn switch_namespace(&self, namespace: &str) -> DbResult<()> {
+        let sql = format!("USE {}", DatabaseEngine::MySql.quote_identifier(namespace));
+        let mut conn = self.conn.lock().await;
+        conn.query_drop(&sql).await.map_err(map_mysql_error)?;
+        Ok(())
+    }
+
     async fn close(&self) -> DbResult<()> {
         Ok(())
     }
@@ -339,8 +346,18 @@ impl DatabaseProvider for MySqlProvider {
         DatabaseEngine::MySql
     }
 
-    fn capabilities(&self) -> DatabaseCapabilities {
-        DatabaseCapabilities::mysql()
+    fn descriptor(&self) -> ProviderDescriptor {
+        ProviderDescriptor {
+            engine: DatabaseEngine::MySql,
+            display_name: "MySQL",
+            description: "Relational database",
+            aliases: &["mysql", "mariadb", "my"],
+            icon_asset: "engines/mysql.svg",
+            brand_color_hex: 0x00A8C6,
+            default_port: 3306,
+            default_username: "root",
+            capabilities: DatabaseCapabilities::mysql(),
+        }
     }
 
     async fn test_connection(

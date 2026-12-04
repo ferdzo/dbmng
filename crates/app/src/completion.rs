@@ -2,10 +2,11 @@ use std::sync::{Arc, RwLock};
 
 use dbmng_database::{CatalogCache, DatabaseEngine};
 use dbmng_sql_engine::{complete, CompletionKind};
-use gpui_kit::component::input::{CompletionProvider, Rope};
+use gpui_kit::component::input::{CompletionProvider, Rope, RopeExt};
 use gpui_kit::{App, Result, Task, Window};
 use lsp_types::{
-    CompletionContext, CompletionItem, CompletionItemKind, CompletionResponse, InsertTextFormat,
+    CompletionContext, CompletionItem, CompletionItemKind, CompletionResponse, CompletionTextEdit,
+    InsertTextFormat, Range as LspRange, TextEdit,
 };
 
 /// Shared snapshot of the active SQL dialect and cached database catalog
@@ -39,6 +40,17 @@ impl SqlCompletionProvider {
     }
 }
 
+/// Find the byte offset where the identifier prefix currently being typed starts.
+fn prefix_start_offset(sql: &str, cursor_offset: usize) -> usize {
+    let clamped = cursor_offset.min(sql.len());
+    let bytes = sql.as_bytes();
+    let mut i = clamped;
+    while i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_') {
+        i -= 1;
+    }
+    i
+}
+
 impl CompletionProvider for SqlCompletionProvider {
     fn completions(
         &self,
@@ -49,12 +61,19 @@ impl CompletionProvider for SqlCompletionProvider {
         _cx: &mut App,
     ) -> Task<Result<CompletionResponse>> {
         let sql = text.to_string();
+        let clamped_end = offset.min(sql.len());
+        let prefix_start = prefix_start_offset(&sql, clamped_end);
+
+        let start_pos = text.offset_to_position(prefix_start);
+        let end_pos = text.offset_to_position(clamped_end);
+        let replace_range = LspRange::new(start_pos, end_pos);
+
         let (engine, catalog) = match self.state.inner.read() {
             Ok(guard) => (guard.0, guard.1.clone()),
             Err(_) => (DatabaseEngine::Postgres, None),
         };
 
-        let suggestions = complete(&sql, offset, engine, catalog.as_ref());
+        let suggestions = complete(&sql, clamped_end, engine, catalog.as_ref());
         let lsp_items: Vec<CompletionItem> = suggestions
             .into_iter()
             .map(|item| {
@@ -70,10 +89,14 @@ impl CompletionProvider for SqlCompletionProvider {
                 };
 
                 CompletionItem {
-                    label: item.label,
+                    label: item.label.clone(),
+                    filter_text: Some(item.label),
                     kind: Some(kind),
                     detail: item.detail,
-                    insert_text: Some(item.insert_text),
+                    text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                        range: replace_range,
+                        new_text: item.insert_text,
+                    })),
                     insert_text_format: Some(InsertTextFormat::PLAIN_TEXT),
                     ..Default::default()
                 }
@@ -84,7 +107,12 @@ impl CompletionProvider for SqlCompletionProvider {
     }
 
     fn is_completion_trigger(&self, _offset: usize, new_text: &str, _cx: &mut App) -> bool {
+        if new_text.is_empty() {
+            return false;
+        }
         new_text == "."
+            || new_text == "`"
+            || new_text == "\""
             || new_text
                 .chars()
                 .last()

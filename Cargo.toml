@@ -3,8 +3,8 @@ resolver = "2"
 default-members = ["crates/app"]
 members = [
     "crates/database",
-    "crates/postgres",
-    "crates/mysql",
+    "crates/providers/postgres",
+    "crates/providers/mysql",
     "crates/sql-engine",
     "crates/result-engine",
     "crates/storage",
@@ -19,8 +19,8 @@ license = "MIT OR Apache-2.0"
 [workspace.dependencies]
 # Internal crates
 dbmng-database = { path = "crates/database" }
-dbmng-postgres = { path = "crates/postgres" }
-dbmng-mysql = { path = "crates/mysql" }
+dbmng-postgres = { path = "crates/providers/postgres" }
+dbmng-mysql = { path = "crates/providers/mysql" }
 dbmng-sql-engine = { path = "crates/sql-engine" }
 dbmng-result-engine = { path = "crates/result-engine" }
 dbmng-storage = { path = "crates/storage" }
