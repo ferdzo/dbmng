@@ -165,6 +165,7 @@ pub struct DbmngWorkspace {
     palette_open: bool,
     palette_input: Entity<InputState>,
     palette_query: String,
+    palette_selected_idx: usize,
 
     // Tabs & SQL intelligence
     tabs: Vec<QueryTab>,
@@ -219,6 +220,7 @@ impl DbmngWorkspace {
         let sub_palette_input = cx.subscribe(&palette_input, |this, input, event, cx| match event {
             InputEvent::Change => {
                 this.palette_query = input.read(cx).value().to_string();
+                this.palette_selected_idx = 0;
                 cx.notify();
             }
             InputEvent::PressEnter { .. } => {
@@ -269,6 +271,7 @@ impl DbmngWorkspace {
             palette_open: false,
             palette_input,
             palette_query: String::new(),
+            palette_selected_idx: 0,
             tabs: Vec::new(),
             active_tab_idx: 0,
             completion_state,
@@ -1739,12 +1742,126 @@ impl DbmngWorkspace {
     fn render_command_palette(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
         let entries = self.palette_entries();
+        let total_count = entries.len();
+        let selected_idx = if total_count == 0 {
+            0
+        } else {
+            self.palette_selected_idx.min(total_count - 1)
+        };
+
+        // Group entries in stable section order so the palette is immediately scannable
+        let groups: &[(&str, &str)] = &[
+            ("CONN", "CONNECTIONS"),
+            ("TABLE", "TABLES"),
+            ("SAVED", "SAVED QUERIES"),
+            ("CMD", "COMMANDS"),
+        ];
+
+        let mut list_items: Vec<AnyElement> = Vec::new();
+        let mut flat_idx = 0usize;
+        for &(badge_key, group_title) in groups {
+            let group_entries: Vec<&PaletteEntry> =
+                entries.iter().filter(|e| e.badge == badge_key).collect();
+            if group_entries.is_empty() {
+                continue;
+            }
+            list_items.push(
+                div()
+                    .px(px(10.0))
+                    .pt(if list_items.is_empty() {
+                        px(4.0)
+                    } else {
+                        px(10.0)
+                    })
+                    .pb(px(4.0))
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.fg_muted)
+                    .child(group_title)
+                    .into_any_element(),
+            );
+            for entry in group_entries {
+                let idx = flat_idx;
+                flat_idx += 1;
+                let is_sel = idx == selected_idx;
+                let act = entry.action.clone();
+                let label = entry.label.clone();
+                let detail = entry.detail.clone();
+                list_items.push(
+                    div()
+                        .id(ElementId::Name(format!("pal-{idx}").into()))
+                        .px(px(10.0))
+                        .py(px(7.0))
+                        .rounded(px(4.0))
+                        .border_l_2()
+                        .border_color(if is_sel {
+                            p.accent
+                        } else {
+                            hsla(0.0, 0.0, 0.0, 0.0)
+                        })
+                        .bg(if is_sel {
+                            p.selected
+                        } else {
+                            hsla(0.0, 0.0, 0.0, 0.0)
+                        })
+                        .hover(|s| s.bg(if is_sel { p.selected } else { p.hover }))
+                        .active(|s| s.bg(p.pressed))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.run_palette_action(act.clone(), window, cx);
+                        }))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(13.0))
+                                .font_weight(if is_sel {
+                                    FontWeight::MEDIUM
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(p.fg_primary)
+                                .child(label),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .flex_shrink_0()
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(p.fg_muted)
+                                        .child(detail),
+                                )
+                                .when(is_sel, |el| {
+                                    el.child(
+                                        div()
+                                            .px(px(4.0))
+                                            .py(px(1.0))
+                                            .rounded(px(3.0))
+                                            .bg(p.elevated)
+                                            .text_size(px(10.0))
+                                            .text_color(p.accent)
+                                            .child("↵"),
+                                    )
+                                }),
+                        )
+                        .into_any_element(),
+                );
+            }
+        }
 
         div()
             .id("command-palette-backdrop")
             .absolute()
             .inset_0()
-            .bg(hsla(0.0, 0.0, 0.0, 0.42))
+            .bg(hsla(0.0, 0.0, 0.0, 0.45))
             .flex()
             .justify_center()
             .items_start()
@@ -1756,88 +1873,63 @@ impl DbmngWorkspace {
             .child(
                 div()
                     .id("command-palette-box")
-                    .w(px(540.0))
+                    .w(px(560.0))
+                    .max_w(relative(0.92))
                     .bg(p.overlay)
                     .border_1()
                     .border_color(p.border_strong)
                     .rounded(px(6.0))
                     .shadow_lg()
                     .overflow_hidden()
+                    .flex()
+                    .flex_col()
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .child(
                         div()
                             .p_2()
                             .border_b_1()
-                            .border_color(p.border_default)
+                            .border_color(p.border_subtle)
                             .child(Input::new(&self.palette_input)),
                     )
                     .child(
                         div()
-                            .max_h(px(360.0))
+                            .max_h(px(340.0))
                             .overflow_y_scrollbar()
-                            .p_1()
+                            .px(px(6.0))
+                            .py(px(6.0))
                             .flex()
                             .flex_col()
-                            .gap(px(2.0))
-                            .when(entries.is_empty(), |el| {
+                            .gap(px(1.0))
+                            .when(list_items.is_empty(), |el| {
                                 el.child(
                                     div()
-                                        .p_3()
-                                        .text_size(px(12.0))
+                                        .p_4()
+                                        .text_size(px(12.5))
                                         .text_color(p.fg_muted)
                                         .child("No matching connections, tables, or commands."),
                                 )
                             })
-                            .children(entries.into_iter().enumerate().map(|(idx, entry)| {
-                                let act = entry.action.clone();
-                                div()
-                                    .id(ElementId::Name(format!("pal-{idx}").into()))
-                                    .px_2()
-                                    .py(px(6.0))
-                                    .rounded(px(4.0))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(p.selected))
-                                    .active(|s| s.bg(p.pressed))
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_3()
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.run_palette_action(act.clone(), window, cx);
-                                    }))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .min_w_0()
-                                            .child(
-                                                div()
-                                                    .px(px(5.0))
-                                                    .py(px(1.0))
-                                                    .rounded(px(3.0))
-                                                    .bg(p.elevated)
-                                                    .text_size(px(10.0))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(p.accent)
-                                                    .child(entry.badge),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(12.5))
-                                                    .text_color(p.fg_primary)
-                                                    .truncate()
-                                                    .child(entry.label),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(11.0))
-                                            .text_color(p.fg_muted)
-                                            .truncate()
-                                            .child(entry.detail),
-                                    )
-                            })),
+                            .children(list_items),
+                    )
+                    // Clear bottom boundary & navigation hint bar
+                    .child(
+                        div()
+                            .h(px(28.0))
+                            .px_3()
+                            .bg(p.toolbar)
+                            .border_t_1()
+                            .border_color(p.border_subtle)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .text_size(px(11.0))
+                            .text_color(p.fg_muted)
+                            .child("Click to open · Scroll for more · Esc to close")
+                            .child(format!(
+                                "{} {}",
+                                total_count,
+                                if total_count == 1 { "item" } else { "items" }
+                            )),
                     ),
             )
     }
@@ -2354,10 +2446,10 @@ impl DbmngWorkspace {
             .border_color(p.border_subtle)
             .flex()
             .flex_col()
-            // Sidebar header (32px)
+            // Sidebar header (36px, stronger section hierarchy)
             .child(
                 div()
-                    .h(px(32.0))
+                    .h(px(36.0))
                     .px_3()
                     .border_b_1()
                     .border_color(p.border_subtle)
@@ -2366,9 +2458,9 @@ impl DbmngWorkspace {
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(px(11.5))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.fg_muted)
+                            .text_color(p.fg_secondary)
                             .child(heading),
                     )
                     .child(
@@ -2455,14 +2547,29 @@ impl DbmngWorkspace {
                         .flex_col()
                         .gap_2()
                         .child(
-                            Button::new("empty-new-conn")
-                                .primary()
-                                .xsmall()
-                                .icon(IconName::Plus)
-                                .label("New Connection")
+                            div()
+                                .id("empty-new-conn")
+                                .focusable()
+                                .h(px(28.0))
+                                .px(px(10.0))
+                                .rounded(px(4.0))
+                                .bg(p.accent)
+                                .hover(|s| s.bg(p.accent.opacity(0.9)))
+                                .active(|s| s.bg(p.accent.opacity(0.8)))
+                                .focus(|s| s.border_1().border_color(p.fg_primary))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(5.0))
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.fg_inverse)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_connection_modal(None, window, cx);
-                                })),
+                                }))
+                                .child(Icon::new(IconName::Plus).size(px(13.0)))
+                                .child("New Connection"),
                         )
                         .child(
                             Button::new("empty-seed-docker")
@@ -3094,16 +3201,28 @@ impl DbmngWorkspace {
 
         if filtered.is_empty() {
             return div()
-                .p_3()
-                .text_xs()
-                .text_color(p.fg_muted)
-                .child("No saved queries. Press Ctrl+S to save the current SQL tab.")
+                .p_4()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.fg_primary)
+                        .child("No saved queries"),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(p.fg_muted)
+                        .child("Press Ctrl+S in any SQL tab to save a query here."),
+                )
                 .into_any_element();
         }
         div()
             .flex()
             .flex_col()
-            .gap(px(2.0))
             .children(filtered.into_iter().map(|q| {
                 let name = q.name.clone();
                 let sql = q.sql.clone();
@@ -3111,14 +3230,26 @@ impl DbmngWorkspace {
                 let name_m = q.name.clone();
                 let sql_m = q.sql.clone();
                 let sql_copy = q.sql.clone();
+                let updated_label = q.updated_at.format("%b %d · %H:%M").to_string();
+                let preview = q
+                    .sql
+                    .lines()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty() && !l.starts_with("--"))
+                    .unwrap_or_else(|| q.sql.trim())
+                    .to_string();
                 let view_sq = cx.entity().downgrade();
                 div()
                     .id(ElementId::Name(format!("sq-{}", q.id).into()))
                     .px_2()
-                    .py(px(6.0))
-                    .rounded(px(4.0))
+                    .py(px(8.0))
+                    .border_b_1()
+                    .border_color(p.border_subtle)
                     .cursor_pointer()
                     .hover(|s| s.bg(p.hover))
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.0))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.add_tab(name.clone(), sql.clone(), window, cx);
                         if let Some(tab) = this.tabs.last_mut() {
@@ -3127,18 +3258,33 @@ impl DbmngWorkspace {
                     }))
                     .child(
                         div()
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(p.fg_primary)
-                            .truncate()
-                            .child(q.name.clone()),
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.fg_primary)
+                                    .child(q.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(10.5))
+                                    .text_color(p.fg_muted)
+                                    .child(updated_label),
+                            ),
                     )
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(px(11.5))
                             .text_color(p.fg_muted)
                             .truncate()
-                            .child(q.sql.replace('\n', " ")),
+                            .child(preview),
                     )
                     .context_menu(move |menu, _, _| {
                         let v1 = view_sq.clone();
@@ -3183,25 +3329,49 @@ impl DbmngWorkspace {
 
         if filtered.is_empty() {
             return div()
-                .p_3()
-                .text_xs()
-                .text_color(p.fg_muted)
-                .child("No query history yet.")
+                .p_4()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.fg_primary)
+                        .child("No query history"),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(p.fg_muted)
+                        .child("Executed queries will appear here with timing and status."),
+                )
                 .into_any_element();
         }
         div()
             .flex()
             .flex_col()
-            .gap(px(2.0))
             .children(filtered.into_iter().map(|h| {
                 let sql = h.sql.clone();
+                let time_label = h.executed_at.format("%H:%M:%S").to_string();
+                let preview = h
+                    .sql
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ");
                 div()
                     .id(ElementId::Name(format!("hist-{}", h.id).into()))
                     .px_2()
-                    .py(px(6.0))
-                    .rounded(px(4.0))
+                    .py(px(8.0))
+                    .border_b_1()
+                    .border_color(p.border_subtle)
                     .cursor_pointer()
                     .hover(|s| s.bg(p.hover))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.add_tab("History".into(), sql.clone(), window, cx);
                     }))
@@ -3210,12 +3380,29 @@ impl DbmngWorkspace {
                             .flex()
                             .items_center()
                             .justify_between()
+                            .gap_2()
                             .text_size(px(11.0))
                             .child(
                                 div()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(if h.success { p.success } else { p.error })
-                                    .child(if h.success { "OK" } else { "ERR" }),
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(
+                                        div()
+                                            .px(px(5.0))
+                                            .py(px(1.0))
+                                            .rounded(px(3.0))
+                                            .bg(if h.success {
+                                                p.success.opacity(0.14)
+                                            } else {
+                                                p.error.opacity(0.16)
+                                            })
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_size(px(10.0))
+                                            .text_color(if h.success { p.success } else { p.error })
+                                            .child(if h.success { "OK" } else { "ERR" }),
+                                    )
+                                    .child(div().text_color(p.fg_muted).child(time_label)),
                             )
                             .child(
                                 div()
@@ -3225,10 +3412,10 @@ impl DbmngWorkspace {
                     )
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(px(12.5))
                             .text_color(p.fg_primary)
                             .truncate()
-                            .child(h.sql.replace('\n', " ")),
+                            .child(preview),
                     )
             }))
             .into_any_element()
@@ -3573,43 +3760,55 @@ impl DbmngWorkspace {
                                     .unwrap_or_else(|| "default".into());
                                 el.child(
                                     div()
-                                        .id("ed-context-pill")
-                                        .focusable()
-                                        .h(px(24.0))
-                                        .px(px(6.0))
+                                        .relative()
                                         .min_w_0()
-                                        .rounded(px(4.0))
-                                        .hover(|s| s.bg(p.hover))
-                                        .focus(|s| s.border_1().border_color(p.accent))
-                                        .cursor_pointer()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(5.0))
-                                        .text_size(px(11.5))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.namespace_menu_open = !this.namespace_menu_open;
-                                            cx.notify();
-                                        }))
-                                        .child(self.render_engine_mark(live.config.engine))
                                         .child(
                                             div()
+                                                .id("ed-context-pill")
+                                                .focusable()
+                                                .h(px(24.0))
+                                                .px(px(6.0))
                                                 .min_w_0()
-                                                .truncate()
-                                                .text_color(p.fg_secondary)
-                                                .child(live.config.name.clone()),
+                                                .rounded(px(4.0))
+                                                .hover(|s| s.bg(p.hover))
+                                                .focus(|s| s.border_1().border_color(p.accent))
+                                                .cursor_pointer()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(5.0))
+                                                .text_size(px(11.5))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.namespace_menu_open =
+                                                        !this.namespace_menu_open;
+                                                    cx.notify();
+                                                }))
+                                                .child(self.render_engine_mark(live.config.engine))
+                                                .child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .text_color(p.fg_secondary)
+                                                        .child(live.config.name.clone()),
+                                                )
+                                                .child(div().text_color(p.fg_muted).child("/"))
+                                                .child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .text_color(p.fg_primary)
+                                                        .child(ns_label),
+                                                )
+                                                .child(
+                                                    Icon::new(IconName::ChevronDown)
+                                                        .size(px(11.0))
+                                                        .text_color(p.fg_muted),
+                                                ),
                                         )
-                                        .child(div().text_color(p.fg_muted).child("/"))
-                                        .child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .text_color(p.fg_primary)
-                                                .child(ns_label),
-                                        )
-                                        .child(
-                                            Icon::new(IconName::ChevronDown)
-                                                .size(px(11.0))
-                                                .text_color(p.fg_muted),
-                                        ),
+                                        .when(self.namespace_menu_open, |el| {
+                                            el.child(
+                                                deferred(self.render_namespace_menu(cx))
+                                                    .with_priority(1),
+                                            )
+                                        }),
                                 )
                             })
                             .when(active_live.is_none(), |el| {
@@ -3706,15 +3905,17 @@ impl DbmngWorkspace {
             String::new()
         };
 
+        let has_rows = col_count > 0;
+
         div()
             .size_full()
             .bg(p.grid_bg)
             .flex()
             .flex_col()
-            // 1. Result / Messages Tab Bar (32px, single top divider)
+            // Single unified 36px Results header (tabs + stats on left; contextual actions on right only when rows exist)
             .child(
                 div()
-                    .h(px(32.0))
+                    .h(px(36.0))
                     .px_3()
                     .bg(p.panel)
                     .border_t_1()
@@ -3723,25 +3924,36 @@ impl DbmngWorkspace {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap_3()
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap_4()
+                            .flex_shrink_0()
                             .child(
                                 div()
                                     .id("res-tab-result")
+                                    .h(px(36.0))
                                     .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .border_b_2()
+                                    .border_color(if tab.results_tab == ResultsViewTab::Result {
+                                        p.accent
+                                    } else {
+                                        hsla(0.0, 0.0, 0.0, 0.0)
+                                    })
                                     .text_size(px(12.5))
                                     .font_weight(if tab.results_tab == ResultsViewTab::Result {
                                         FontWeight::SEMIBOLD
                                     } else {
-                                        FontWeight::NORMAL
+                                        FontWeight::MEDIUM
                                     })
                                     .text_color(if tab.results_tab == ResultsViewTab::Result {
-                                        p.accent
+                                        p.fg_primary
                                     } else {
-                                        p.fg_secondary
+                                        p.fg_muted
                                     })
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         if let Some(t) = this.tabs.get_mut(this.active_tab_idx) {
@@ -3754,20 +3966,27 @@ impl DbmngWorkspace {
                             .child(
                                 div()
                                     .id("res-tab-messages")
+                                    .h(px(36.0))
                                     .cursor_pointer()
                                     .flex()
                                     .items_center()
-                                    .gap(px(5.0))
+                                    .gap(px(6.0))
+                                    .border_b_2()
+                                    .border_color(if tab.results_tab == ResultsViewTab::Messages {
+                                        p.accent
+                                    } else {
+                                        hsla(0.0, 0.0, 0.0, 0.0)
+                                    })
                                     .text_size(px(12.5))
                                     .font_weight(if tab.results_tab == ResultsViewTab::Messages {
                                         FontWeight::SEMIBOLD
                                     } else {
-                                        FontWeight::NORMAL
+                                        FontWeight::MEDIUM
                                     })
                                     .text_color(if tab.results_tab == ResultsViewTab::Messages {
-                                        p.accent
+                                        p.fg_primary
                                     } else {
-                                        p.fg_secondary
+                                        p.fg_muted
                                     })
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         if let Some(t) = this.tabs.get_mut(this.active_tab_idx) {
@@ -3795,18 +4014,118 @@ impl DbmngWorkspace {
                                                 .child(msg_count.to_string()),
                                         )
                                     }),
-                            ),
+                            )
+                            .when(!stats_text.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(p.fg_muted)
+                                        .child(stats_text),
+                                )
+                            }),
                     )
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .text_color(p.fg_muted)
-                                    .child(stats_text),
+                            .gap_1()
+                            .min_w_0()
+                            .when(
+                                tab.results_tab == ResultsViewTab::Result && has_rows,
+                                |el| {
+                                    el.child(
+                                        div()
+                                            .w(px(180.0))
+                                            .mr_1()
+                                            .child(Input::new(&tab.filter_input).xsmall()),
+                                    )
+                                    .child(
+                                        Button::new("res-copy-cell")
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(IconName::Copy)
+                                            .tooltip("Copy Selected Cell")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.copy_selected_cell(cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("res-copy-row")
+                                            .ghost()
+                                            .xsmall()
+                                            .label("Row")
+                                            .tooltip("Copy Selected Row (TSV)")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.copy_selected_row(cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("res-export-csv")
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(IconName::Download)
+                                            .tooltip("Export Result to CSV")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.export_csv(cx);
+                                            })),
+                                    )
+                                    .child(div().w(px(1.0)).h(px(14.0)).bg(p.border_subtle).mx_1())
+                                    .child(
+                                        Button::new("res-prev")
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(IconName::ChevronLeft)
+                                            .tooltip("Previous Page")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                if let Some(tab) =
+                                                    this.tabs.get(this.active_tab_idx)
+                                                {
+                                                    tab.table.update(cx, |t, cx| {
+                                                        let prev = t
+                                                            .delegate()
+                                                            .buffer
+                                                            .current_page
+                                                            .saturating_sub(1);
+                                                        t.delegate_mut().buffer.set_page(prev);
+                                                        t.refresh(cx);
+                                                    });
+                                                    cx.notify();
+                                                }
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(p.fg_secondary)
+                                            .px_1()
+                                            .child(if page_row_count == 0 {
+                                                "0–0".to_string()
+                                            } else {
+                                                format!("{}–{}", page_start + 1, page_end)
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new("res-next")
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(IconName::ChevronRight)
+                                            .tooltip("Next Page")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                if let Some(tab) =
+                                                    this.tabs.get(this.active_tab_idx)
+                                                {
+                                                    tab.table.update(cx, |t, cx| {
+                                                        let next =
+                                                            t.delegate().buffer.current_page + 1;
+                                                        t.delegate_mut().buffer.set_page(next);
+                                                        t.refresh(cx);
+                                                    });
+                                                    cx.notify();
+                                                }
+                                            })),
+                                    )
+                                    .child(div().w(px(1.0)).h(px(14.0)).bg(p.border_subtle).mx_1())
+                                },
                             )
                             .child(
                                 Button::new("res-hide-panel")
@@ -3821,130 +4140,66 @@ impl DbmngWorkspace {
                             ),
                     ),
             )
-            // 2. Results Toolbar (32px, shown on Result tab)
-            .when(tab.results_tab == ResultsViewTab::Result, |el| {
-                el.child(
-                    div()
-                        .h(px(32.0))
-                        .px_3()
-                        .bg(p.panel)
-                        .border_b_1()
-                        .border_color(p.border_default)
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            div()
-                                .w(px(220.0))
-                                .child(Input::new(&tab.filter_input).xsmall()),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(
-                                    Button::new("res-copy-cell")
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(IconName::Copy)
-                                        .label("Copy Cell")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.copy_selected_cell(cx);
-                                        })),
-                                )
-                                .child(
-                                    Button::new("res-copy-row")
-                                        .ghost()
-                                        .xsmall()
-                                        .label("Copy Row")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.copy_selected_row(cx);
-                                        })),
-                                )
-                                .child(
-                                    Button::new("res-export-csv")
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(IconName::Download)
-                                        .label("Export CSV")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.export_csv(cx);
-                                        })),
-                                )
-                                .child(div().w(px(1.0)).h(px(16.0)).bg(p.border_default).mx_1())
-                                .child(
-                                    Button::new("res-prev")
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(IconName::ChevronLeft)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            if let Some(tab) = this.tabs.get(this.active_tab_idx) {
-                                                tab.table.update(cx, |t, cx| {
-                                                    let prev = t
-                                                        .delegate()
-                                                        .buffer
-                                                        .current_page
-                                                        .saturating_sub(1);
-                                                    t.delegate_mut().buffer.set_page(prev);
-                                                    t.refresh(cx);
-                                                });
-                                                cx.notify();
-                                            }
-                                        })),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .text_color(p.fg_secondary)
-                                        .px_1()
-                                        .child(if page_row_count == 0 {
-                                            "0–0".to_string()
-                                        } else {
-                                            format!("{}–{}", page_start + 1, page_end)
-                                        }),
-                                )
-                                .child(
-                                    Button::new("res-next")
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(IconName::ChevronRight)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            if let Some(tab) = this.tabs.get(this.active_tab_idx) {
-                                                tab.table.update(cx, |t, cx| {
-                                                    let next = t.delegate().buffer.current_page + 1;
-                                                    t.delegate_mut().buffer.set_page(next);
-                                                    t.refresh(cx);
-                                                });
-                                                cx.notify();
-                                            }
-                                        })),
-                                ),
-                        ),
-                )
-            })
-            // 3. Body: Messages view OR gpui-kit native DataTable (resizable, sortable, virtualized)
+            // Body: Messages view OR centered empty state OR gpui-kit native DataTable
             .child(div().flex_1().min_h_0().flex().flex_col().child(
                 if tab.results_tab == ResultsViewTab::Messages {
                     self.render_messages_view(tab, cx).into_any_element()
-                } else if col_count == 0 {
-                    let msg = match status {
-                        ExecutionStatus::Idle => {
-                            "Execute a query (Ctrl+Enter) or double-click a table in the sidebar."
-                        }
-                        ExecutionStatus::Running => "Executing query...",
-                        ExecutionStatus::Cancelled => "Query cancelled.",
-                        ExecutionStatus::Completed => "Statement completed with no result rows.",
-                        ExecutionStatus::Failed => {
-                            "Query failed — check the Messages tab for details."
-                        }
+                } else if !has_rows {
+                    let (icon, icon_color, title, subtitle) = match status {
+                        ExecutionStatus::Idle => (
+                            IconName::Play,
+                            p.fg_muted,
+                            "No results yet",
+                            "Press Ctrl+Enter to run the statement at cursor, or double-click a table in the sidebar.",
+                        ),
+                        ExecutionStatus::Running => (
+                            IconName::Clock,
+                            p.accent,
+                            "Executing query...",
+                            "Streaming rows from database server. Press Esc to cancel.",
+                        ),
+                        ExecutionStatus::Cancelled => (
+                            IconName::Square,
+                            p.warning,
+                            "Query cancelled",
+                            "Execution was stopped before returning rows.",
+                        ),
+                        ExecutionStatus::Completed => (
+                            IconName::Check,
+                            p.success,
+                            "Statement completed",
+                            "The command succeeded with no result rows to display.",
+                        ),
+                        ExecutionStatus::Failed => (
+                            IconName::CircleAlert,
+                            p.error,
+                            "Query failed",
+                            "Open the Messages tab to inspect the database error.",
+                        ),
                     };
                     div()
-                        .p_4()
-                        .text_size(px(12.5))
-                        .text_color(p.fg_muted)
-                        .child(msg)
+                        .flex_1()
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(6.0))
+                        .px_6()
+                        .child(Icon::new(icon).size(px(20.0)).text_color(icon_color))
+                        .child(
+                            div()
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.fg_primary)
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(p.fg_muted)
+                                .child(subtitle),
+                        )
                         .into_any_element()
                 } else {
                     DataTable::new(&tab.table)
@@ -4104,76 +4359,70 @@ impl DbmngWorkspace {
         }
 
         div()
-            .id("ns-menu-scrim")
+            .id("ns-menu-popup")
             .absolute()
-            .inset_0()
-            .on_click(cx.listener(|this, _, _, cx| {
+            .top(px(28.0))
+            .right_0()
+            .min_w(px(200.0))
+            .max_h(px(280.0))
+            .bg(p.overlay)
+            .border_1()
+            .border_color(p.border_strong)
+            .rounded(px(6.0))
+            .p_1()
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.namespace_menu_open = false;
                 cx.notify();
             }))
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .overflow_y_scrollbar()
             .child(
                 div()
-                    .id("ns-menu-popup")
-                    .absolute()
-                    .top(px(106.0))
-                    .right(px(16.0))
-                    .min_w(px(200.0))
-                    .max_h(px(280.0))
-                    .bg(p.overlay)
-                    .border_1()
-                    .border_color(p.border_strong)
-                    .rounded(px(6.0))
-                    .p_1()
-                    .shadow_lg()
-                    .flex()
-                    .flex_col()
-                    .on_click(|_, _, cx| cx.stop_propagation())
-                    .overflow_y_scrollbar()
-                    .child(
-                        div()
-                            .px_2()
-                            .py_1()
-                            .text_size(px(10.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.fg_muted)
-                            .child(match live.catalog.namespace_model {
-                                NamespaceModel::DatabaseAndSchema => "SWITCH SCHEMA",
-                                NamespaceModel::DatabaseAsSchema => "SWITCH DATABASE",
-                            }),
-                    )
-                    .children(options.into_iter().map(|ns| {
-                        let is_curr = ns == current_ns;
-                        let ns_click = ns.clone();
-                        div()
-                            .id(ElementId::Name(format!("ns-opt-{ns}").into()))
-                            .px_2()
-                            .py(px(5.0))
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .bg(if is_curr {
-                                p.selected
-                            } else {
-                                hsla(0.0, 0.0, 0.0, 0.0)
-                            })
-                            .hover(|s| s.bg(p.selected))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .text_size(px(12.0))
-                            .text_color(p.fg_primary)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.set_active_namespace(conn_id, ns_click.clone(), cx);
-                            }))
-                            .child(ns)
-                            .when(is_curr, |el| {
-                                el.child(
-                                    Icon::new(IconName::Check)
-                                        .size(px(12.0))
-                                        .text_color(p.accent),
-                                )
-                            })
-                    })),
+                    .px_2()
+                    .py_1()
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.fg_muted)
+                    .child(match live.catalog.namespace_model {
+                        NamespaceModel::DatabaseAndSchema => "SWITCH SCHEMA",
+                        NamespaceModel::DatabaseAsSchema => "SWITCH DATABASE",
+                    }),
             )
+            .children(options.into_iter().map(|ns| {
+                let is_curr = ns == current_ns;
+                let ns_click = ns.clone();
+                div()
+                    .id(ElementId::Name(format!("ns-opt-{ns}").into()))
+                    .px_2()
+                    .py(px(5.0))
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .bg(if is_curr {
+                        p.selected
+                    } else {
+                        hsla(0.0, 0.0, 0.0, 0.0)
+                    })
+                    .hover(|s| s.bg(p.selected))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_size(px(12.0))
+                    .text_color(p.fg_primary)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_active_namespace(conn_id, ns_click.clone(), cx);
+                    }))
+                    .child(ns)
+                    .when(is_curr, |el| {
+                        el.child(
+                            Icon::new(IconName::Check)
+                                .size(px(12.0))
+                                .text_color(p.accent),
+                        )
+                    })
+            }))
             .into_any_element()
     }
 
@@ -4247,14 +4496,22 @@ impl DbmngWorkspace {
                                     })),
                             )
                             .child(
-                                Button::new("save-dlg-confirm")
-                                    .primary()
-                                    .small()
-                                    .label(if close_after_save {
-                                        "Save & Close"
-                                    } else {
-                                        "Save"
-                                    })
+                                div()
+                                    .id("save-dlg-confirm")
+                                    .focusable()
+                                    .h(px(28.0))
+                                    .px(px(12.0))
+                                    .rounded(px(4.0))
+                                    .bg(p.accent)
+                                    .hover(|s| s.bg(p.accent.opacity(0.9)))
+                                    .active(|s| s.bg(p.accent.opacity(0.8)))
+                                    .focus(|s| s.border_1().border_color(p.fg_primary))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.fg_inverse)
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         let name = this.save_name_input.read(cx).value().to_string();
                                         this.commit_save_query(
@@ -4265,7 +4522,12 @@ impl DbmngWorkspace {
                                             window,
                                             cx,
                                         );
-                                    })),
+                                    }))
+                                    .child(if close_after_save {
+                                        "Save & Close"
+                                    } else {
+                                        "Save"
+                                    }),
                             ),
                     ),
             )
@@ -4359,14 +4621,27 @@ impl DbmngWorkspace {
                                             })),
                                     )
                                     .child(
-                                        Button::new("close-dlg-save")
-                                            .primary()
-                                            .small()
-                                            .label("Save & Close")
+                                        div()
+                                            .id("close-dlg-save")
+                                            .focusable()
+                                            .h(px(28.0))
+                                            .px(px(12.0))
+                                            .rounded(px(4.0))
+                                            .bg(p.accent)
+                                            .hover(|s| s.bg(p.accent.opacity(0.9)))
+                                            .active(|s| s.bg(p.accent.opacity(0.8)))
+                                            .focus(|s| s.border_1().border_color(p.fg_primary))
+                                            .cursor_pointer()
+                                            .flex()
+                                            .items_center()
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(p.fg_inverse)
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.pending_close_tab = None;
                                                 this.open_save_dialog(tab_idx, true, window, cx);
-                                            })),
+                                            }))
+                                            .child("Save & Close"),
                                     ),
                             ),
                     ),
@@ -4625,9 +4900,6 @@ impl Render for DbmngWorkspace {
                     })),
             )
             .child(self.render_status_bar(cx))
-            .when(self.namespace_menu_open, |el| {
-                el.child(self.render_namespace_menu(cx))
-            })
             .when(self.palette_open, |el| el.child(self.render_command_palette(cx)))
             .when(self.save_dialog_tab.is_some(), |el| {
                 el.child(self.render_save_query_modal(cx))
