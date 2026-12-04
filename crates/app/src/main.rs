@@ -1,6 +1,7 @@
 mod completion;
 mod connection_modal;
 mod runtime;
+mod theme;
 mod workspace;
 
 use std::sync::{Arc, Mutex};
@@ -26,7 +27,7 @@ fn main() {
     let credentials = Arc::new(CredentialStore::new(default_data_dir()));
 
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
             bind_workspace_keys(cx);

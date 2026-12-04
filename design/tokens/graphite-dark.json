@@ -1,0 +1,123 @@
+{
+  "name": "Graphite",
+  "version": "0.1.0",
+  "appearance": "dark",
+  "color": {
+    "surface": {
+      "canvas": "#111317",
+      "editor": "#15171B",
+      "panel": "#1B1E24",
+      "toolbar": "#20242B",
+      "elevated": "#282D36",
+      "overlay": "#303641"
+    },
+    "foreground": {
+      "primary": "#E1E5EC",
+      "secondary": "#A6AFBD",
+      "muted": "#7C8797",
+      "disabled": "#505966",
+      "inverse": "#15171B"
+    },
+    "border": {
+      "subtle": "#242932",
+      "default": "#2D333D",
+      "strong": "#3A424F",
+      "focus": "#8EAFE6"
+    },
+    "interaction": {
+      "accent": "#8EAFE6",
+      "hover": "#20242B",
+      "pressed": "#303641",
+      "selected": "#2C3C54",
+      "selected_inactive": "#252C36"
+    },
+    "status": {
+      "success": "#8BBF9F",
+      "warning": "#D7B477",
+      "error": "#DB8585",
+      "info": "#8AB9D4",
+      "disconnected": "#7C8797"
+    },
+    "syntax": {
+      "keyword": "#B5A0D9",
+      "string": "#8BBF9F",
+      "number": "#D7B477",
+      "function": "#8AB9D4",
+      "identifier": "#E1E5EC",
+      "type": "#8EAFE6",
+      "operator": "#A6AFBD",
+      "comment": "#7C8797",
+      "constant": "#D7B477"
+    },
+    "grid": {
+      "background": "#15171B",
+      "alternate_row": "#191C21",
+      "header": "#20242B",
+      "line": "#292E37",
+      "selected": "#2C3C54",
+      "null": "#7C8797",
+      "number": "#B5CBE6"
+    }
+  },
+  "typography": {
+    "family": {
+      "ui": "Inter",
+      "mono": "JetBrains Mono"
+    },
+    "size": {
+      "caption": 11,
+      "label": 12,
+      "body": 13,
+      "heading": 15,
+      "title": 18,
+      "editor": 14,
+      "grid": 12
+    },
+    "weight": {
+      "regular": 400,
+      "medium": 500,
+      "semibold": 600
+    },
+    "line_height": {
+      "ui": 1.4,
+      "editor": 1.55
+    }
+  },
+  "spacing": {
+    "xxs": 2,
+    "xs": 4,
+    "sm": 8,
+    "md": 12,
+    "lg": 16,
+    "xl": 24,
+    "xxl": 32
+  },
+  "radius": {
+    "none": 0,
+    "small": 3,
+    "default": 4,
+    "popup": 6
+  },
+  "dimensions": {
+    "activity_bar_width": 44,
+    "sidebar_width": 260,
+    "sidebar_min_width": 180,
+    "title_bar_height": 36,
+    "tab_height": 34,
+    "toolbar_height": 36,
+    "status_bar_height": 24,
+    "tree_row_height": 26,
+    "grid_row_height": 26,
+    "grid_header_height": 36,
+    "input_height": 30,
+    "button_height": 28,
+    "icon_size": 16,
+    "divider_width": 1,
+    "tree_indent": 16
+  },
+  "motion": {
+    "immediate": 0,
+    "fast": 80,
+    "normal": 150
+  }
+}
