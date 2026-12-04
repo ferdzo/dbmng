@@ -1,0 +1,140 @@
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+/// Supported database engines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DatabaseEngine {
+    Postgres,
+    MySql,
+}
+
+impl DatabaseEngine {
+    pub fn display_name(&self) -> &'static str {
+        match self {
+            DatabaseEngine::Postgres => "PostgreSQL",
+            DatabaseEngine::MySql => "MySQL",
+        }
+    }
+
+    pub fn default_port(&self) -> u16 {
+        match self {
+            DatabaseEngine::Postgres => 5432,
+            DatabaseEngine::MySql => 3306,
+        }
+    }
+
+    pub fn quote_identifier(&self, ident: &str) -> String {
+        match self {
+            DatabaseEngine::Postgres => format!("\"{}\"", ident.replace('"', "\"\"")),
+            DatabaseEngine::MySql => format!("`{}`", ident.replace('`', "``")),
+        }
+    }
+}
+
+impl std::fmt::Display for DatabaseEngine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.display_name())
+    }
+}
+
+/// TLS verification mode for database connections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TlsMode {
+    #[default]
+    Disable,
+    Prefer,
+    Require,
+    VerifyCa,
+    VerifyFull,
+}
+
+impl TlsMode {
+    pub fn display_name(&self) -> &'static str {
+        match self {
+            TlsMode::Disable => "Disable",
+            TlsMode::Prefer => "Prefer",
+            TlsMode::Require => "Require",
+            TlsMode::VerifyCa => "Verify CA",
+            TlsMode::VerifyFull => "Verify Full",
+        }
+    }
+}
+
+/// TLS configuration for a connection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct TlsConfig {
+    pub mode: TlsMode,
+    pub ca_cert_path: Option<String>,
+    pub client_cert_path: Option<String>,
+    pub client_key_path: Option<String>,
+}
+
+/// Persisted connection configuration.
+///
+/// Passwords and secrets are deliberately excluded from this struct and stored
+/// separately via the credential store (`crates/storage`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectionConfig {
+    pub id: Uuid,
+    pub name: String,
+    pub engine: DatabaseEngine,
+    pub host: String,
+    pub port: u16,
+    pub database: Option<String>,
+    pub username: String,
+    pub tls: TlsConfig,
+    pub connect_timeout_secs: u64,
+    pub read_only: bool,
+    pub color_tag: Option<String>,
+}
+
+impl ConnectionConfig {
+    pub fn new(
+        name: impl Into<String>,
+        engine: DatabaseEngine,
+        host: impl Into<String>,
+        port: u16,
+        username: impl Into<String>,
+        database: Option<String>,
+    ) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            name: name.into(),
+            engine,
+            host: host.into(),
+            port,
+            database,
+            username: username.into(),
+            tls: TlsConfig::default(),
+            connect_timeout_secs: 10,
+            read_only: false,
+            color_tag: None,
+        }
+    }
+
+    /// Credential storage key for this connection.
+    pub fn credential_key(&self) -> String {
+        format!("dbmng:conn:{}", self.id)
+    }
+
+    pub fn summary(&self) -> String {
+        let db = self.database.as_deref().unwrap_or("(default)");
+        format!("{}@{}:{}/{}", self.username, self.host, self.port, db)
+    }
+}
+
+/// Runtime credentials resolved from secure local storage right before connecting.
+#[derive(Debug, Clone, Default)]
+pub struct ConnectionCredentials {
+    pub password: Option<String>,
+}
+
+impl ConnectionCredentials {
+    pub fn with_password(password: impl Into<String>) -> Self {
+        Self {
+            password: Some(password.into()),
+        }
+    }
+}
