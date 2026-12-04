@@ -1367,9 +1367,10 @@ impl DbmngWorkspace {
                             })),
                     ),
             )
-            .child(
+            .child({
+                let conn_h = ((self.connections.len().max(1) as f32) * 30.0 + 10.0).min(180.0);
                 div()
-                    .max_h(px(190.0))
+                    .h(px(conn_h))
                     .overflow_y_scrollbar()
                     .p_1()
                     .flex()
@@ -1533,8 +1534,8 @@ impl DbmngWorkspace {
                                     );
                                 m
                             })
-                    })),
-            )
+                    }))
+            })
             // Sidebar sub-tabs: Explorer | Saved | History
             .child(
                 div()
@@ -2167,24 +2168,33 @@ impl DbmngWorkspace {
                     ),
             )
             // SQL Code Editor
-            .child(div().flex_1().min_h_0().p_1().when_some(active_tab, |el, tab| {
-                let editor_entity = tab.editor.clone();
-                el.child(
-                    Editor::new(&tab.editor)
-                        .bordered(false)
-                        .context_menu(move |menu, _, cx| {
-                            let caps = editor_entity.read(cx).context_menu_capabilities();
-                            let menu = default_context_menu(menu, caps);
-                            menu.separator()
-                                .menu("Undo", Box::new(Undo))
-                                .menu("Redo", Box::new(Redo))
-                                .separator()
-                                .menu("Run Statement at Cursor", Box::new(RunStatement))
-                                .menu("Run All Statements", Box::new(RunAll))
-                                .menu("Save Query", Box::new(SaveQueryAction))
-                        }),
-                )
-            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .when_some(active_tab, |el, tab| {
+                        let editor_entity = tab.editor.clone();
+                        el.child(
+                            Editor::new(&tab.editor)
+                                .h(relative(1.0))
+                                .bordered(false)
+                                .context_menu(move |menu, _, cx| {
+                                    let caps = editor_entity.read(cx).context_menu_capabilities();
+                                    let menu = default_context_menu(menu, caps);
+                                    menu.separator()
+                                        .menu("Undo", Box::new(Undo))
+                                        .menu("Redo", Box::new(Redo))
+                                        .separator()
+                                        .menu("Run Statement at Cursor", Box::new(RunStatement))
+                                        .menu("Run All Statements", Box::new(RunAll))
+                                        .menu("Save Query", Box::new(SaveQueryAction))
+                                }),
+                        )
+                    }),
+            )
             // Non-blocking advisory diagnostics strip
             .when_some(active_tab.filter(|t| !t.diagnostics.is_empty()), |el, tab| {
                 let first = &tab.diagnostics[0];
@@ -2230,7 +2240,7 @@ impl DbmngWorkspace {
             // Result toolbar
             .child(
                 div()
-                    .h(px(34.0))
+                    .h(px(36.0))
                     .px_3()
                     .bg(theme.secondary)
                     .border_y_1()
@@ -2244,7 +2254,7 @@ impl DbmngWorkspace {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(div().w(px(200.0)).child(Input::new(&tab.filter_input)))
+                            .child(div().w(px(210.0)).child(Input::new(&tab.filter_input).xsmall()))
                             .child(
                                 div()
                                     .text_xs()
