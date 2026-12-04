@@ -1802,23 +1802,8 @@ impl DbmngWorkspace {
                                 .child("Ctrl K"),
                         ),
                 )
-                // Right: quick theme toggle (followed automatically by TitleBar's Min/Max/Close buttons)
-                .child(
-                    div().pr_2().child(
-                        Button::new("tb-theme-toggle")
-                            .ghost()
-                            .xsmall()
-                            .icon(if p.is_dark {
-                                IconName::Sun
-                            } else {
-                                IconName::Moon
-                            })
-                            .tooltip("Toggle Dark / Light Theme")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_theme(window, cx);
-                            })),
-                    ),
-                ),
+                // Right spacer so the command bar stays balanced next to TitleBar's window controls
+                .child(div().w(px(64.0))),
         )
     }
 
