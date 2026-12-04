@@ -1692,8 +1692,8 @@ impl DbmngWorkspace {
 
     fn render_engine_mark(&self, engine: DatabaseEngine) -> impl IntoElement {
         let path = match engine {
-            DatabaseEngine::Postgres => "engines/postgresql.png",
-            DatabaseEngine::MySql => "engines/mysql.png",
+            DatabaseEngine::Postgres => "engines/postgresql.svg",
+            DatabaseEngine::MySql => "engines/mysql.svg",
         };
         div()
             .w(px(16.0))

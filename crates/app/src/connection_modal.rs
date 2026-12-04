@@ -390,8 +390,8 @@ impl Render for ConnectionModal {
 
         let engine_badge = |engine: DatabaseEngine, size_px: f32| {
             let path = match engine {
-                DatabaseEngine::Postgres => "engines/postgresql.png",
-                DatabaseEngine::MySql => "engines/mysql.png",
+                DatabaseEngine::Postgres => "engines/postgresql.svg",
+                DatabaseEngine::MySql => "engines/mysql.svg",
             };
             div()
                 .w(px(size_px))
