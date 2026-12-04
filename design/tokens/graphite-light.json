@@ -4,58 +4,58 @@
   "appearance": "light",
   "color": {
     "surface": {
-      "canvas": "#FFFFFF",
-      "editor": "#F8F9FB",
-      "panel": "#EFF1F5",
-      "toolbar": "#E9EDF3",
-      "elevated": "#E3E8EF",
-      "overlay": "#FFFFFF"
+      "canvas": "#E6E6E6",
+      "editor": "#F2F2F2",
+      "panel": "#EAEAEA",
+      "toolbar": "#E2E2E2",
+      "elevated": "#DADADA",
+      "overlay": "#F5F5F5"
     },
     "foreground": {
-      "primary": "#242A34",
-      "secondary": "#485365",
-      "muted": "#616D7E",
-      "disabled": "#939EAC",
+      "primary": "#1F1F1F",
+      "secondary": "#4A4A4A",
+      "muted": "#6E6E6E",
+      "disabled": "#9A9A9A",
       "inverse": "#FFFFFF"
     },
     "border": {
-      "subtle": "#E3E7EE",
-      "default": "#D2D8E2",
-      "strong": "#ABB6C6",
-      "focus": "#426DAF"
+      "subtle": "#DCDCDC",
+      "default": "#CECECE",
+      "strong": "#B3B3B3",
+      "focus": "#4A6FA5"
     },
     "interaction": {
-      "accent": "#426DAF",
-      "hover": "#E6EAF1",
-      "pressed": "#D8DFEA",
-      "selected": "#DFE9FA",
-      "selected_inactive": "#E4E8EF"
+      "accent": "#4A6FA5",
+      "hover": "#DFDFDF",
+      "pressed": "#D2D2D2",
+      "selected": "#DCDFE4",
+      "selected_inactive": "#E0E0E0"
     },
     "status": {
       "success": "#36734C",
       "warning": "#875B17",
       "error": "#A63B41",
       "info": "#286B8A",
-      "disconnected": "#616D7E"
+      "disconnected": "#6E6E6E"
     },
     "syntax": {
       "keyword": "#7652A4",
       "string": "#36734C",
       "number": "#875B17",
       "function": "#286B8A",
-      "identifier": "#242A34",
-      "type": "#426DAF",
-      "operator": "#485365",
-      "comment": "#616D7E",
+      "identifier": "#1F1F1F",
+      "type": "#4A6FA5",
+      "operator": "#4A4A4A",
+      "comment": "#6E6E6E",
       "constant": "#875B17"
     },
     "grid": {
-      "background": "#F8F9FB",
-      "alternate_row": "#F0F3F7",
-      "header": "#E9EDF3",
-      "line": "#DEE3EB",
-      "selected": "#DFE9FA",
-      "null": "#616D7E",
+      "background": "#F2F2F2",
+      "alternate_row": "#EBEBEB",
+      "header": "#E4E4E4",
+      "line": "#DADADA",
+      "selected": "#DCDFE4",
+      "null": "#6E6E6E",
       "number": "#345D91"
     }
   },
