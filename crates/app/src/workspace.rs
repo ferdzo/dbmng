@@ -147,6 +147,7 @@ pub struct DbmngWorkspace {
     sidebar_open: bool,
     results_open: bool,
     open_menu: Option<TopMenu>,
+    namespace_menu_open: bool,
     closed_tabs: Vec<ClosedTabSnapshot>,
     sidebar_filter_input: Entity<InputState>,
     sidebar_filter: String,
@@ -265,6 +266,7 @@ impl DbmngWorkspace {
             sidebar_open: true,
             results_open: true,
             open_menu: None,
+            namespace_menu_open: false,
             closed_tabs: Vec::new(),
             sidebar_filter_input,
             sidebar_filter: String::new(),
@@ -741,9 +743,89 @@ impl DbmngWorkspace {
         .detach();
     }
 
+    fn set_active_namespace(
+        &mut self,
+        conn_id: Uuid,
+        namespace: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.namespace_menu_open = false;
+        let Some(live) = self.live_connections.get_mut(&conn_id) else {
+            return;
+        };
+        let engine = live.config.engine;
+        let sql = match engine {
+            DatabaseEngine::Postgres => {
+                format!("SET search_path TO {}", engine.quote_identifier(&namespace))
+            }
+            DatabaseEngine::MySql => {
+                format!("USE {}", engine.quote_identifier(&namespace))
+            }
+        };
+
+        if let Some(info) = live.session_info.as_mut() {
+            info.current_namespace = Some(namespace.clone());
+            if engine == DatabaseEngine::MySql {
+                info.current_database = Some(namespace.clone());
+            }
+        }
+        let session = Arc::clone(&live.session);
+        let rt = Arc::clone(&self.runtime);
+        let ns_label = namespace.clone();
+        self.status_message = Some(format!("Switched schema to {ns_label}"));
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            rt.rt.spawn(async move {
+                let res = match session.execute_query(&sql, QueryOptions::default()).await {
+                    Ok(mut h) => {
+                        let mut err = None;
+                        while let Some(ev) = h.events.recv().await {
+                            if let QueryEvent::Error(e) = ev {
+                                err = Some(e);
+                                break;
+                            }
+                            if matches!(ev, QueryEvent::Complete { .. }) {
+                                break;
+                            }
+                        }
+                        match err {
+                            Some(e) => Err(e),
+                            None => Ok(()),
+                        }
+                    }
+                    Err(e) => Err(e),
+                };
+                let info = session.session_info().await.ok();
+                let _ = tx.send((res, info));
+            });
+
+            if let Ok((res, info)) = rx.await {
+                let _ = this.update(cx, |ws, cx| {
+                    if let Some(live) = ws.live_connections.get_mut(&conn_id) {
+                        if let Some(i) = info {
+                            live.session_info = Some(i);
+                        }
+                    }
+                    if let Err(e) = res {
+                        ws.status_message = Some(format!("Failed to switch schema: {e}"));
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     fn toggle_expand_database(&mut self, conn_id: Uuid, db_name: String, cx: &mut Context<Self>) {
         self.active_connection_id = Some(conn_id);
         self.selected_tree_key = Some(format!("db:{conn_id}:{db_name}"));
+        if let Some(live) = self.live_connections.get(&conn_id) {
+            if live.catalog.namespace_model == NamespaceModel::DatabaseAsSchema {
+                self.set_active_namespace(conn_id, db_name.clone(), cx);
+            }
+        }
         let key = (conn_id, db_name.clone());
         if !self.expanded_dbs.insert(key.clone()) {
             self.expanded_dbs.remove(&key);
@@ -835,6 +917,7 @@ impl DbmngWorkspace {
     ) {
         self.active_connection_id = Some(conn_id);
         self.selected_tree_key = Some(format!("ns:{conn_id}:{db_name}:{ns_name}"));
+        self.set_active_namespace(conn_id, ns_name.clone(), cx);
         let key = (conn_id, db_name.clone(), ns_name.clone());
         if !self.expanded_namespaces.insert(key.clone()) {
             self.expanded_namespaces.remove(&key);
@@ -3306,14 +3389,21 @@ impl DbmngWorkspace {
                                     .unwrap_or_else(|| "default".into());
                                 el.child(
                                     div()
+                                        .id("ed-context-pill")
                                         .h(px(24.0))
                                         .px(px(8.0))
                                         .rounded(px(5.0))
                                         .bg(p.elevated.opacity(0.75))
+                                        .hover(|s| s.bg(p.hover))
+                                        .cursor_pointer()
                                         .flex()
                                         .items_center()
                                         .gap(px(6.0))
                                         .text_size(px(11.5))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.namespace_menu_open = !this.namespace_menu_open;
+                                            cx.notify();
+                                        }))
                                         .child(self.render_engine_mark(live.config.engine))
                                         .child(
                                             div()
@@ -3322,7 +3412,12 @@ impl DbmngWorkspace {
                                                 .child(live.config.name.clone()),
                                         )
                                         .child(div().text_color(p.fg_muted).child("/"))
-                                        .child(div().text_color(p.fg_secondary).child(ns_label)),
+                                        .child(div().text_color(p.accent).child(ns_label))
+                                        .child(
+                                            Icon::new(IconName::ChevronDown)
+                                                .size(px(11.0))
+                                                .text_color(p.fg_muted),
+                                        ),
                                 )
                             })
                             .when(active_live.is_none(), |el| {
@@ -3777,6 +3872,117 @@ impl DbmngWorkspace {
             .children(items)
     }
 
+    fn render_namespace_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette;
+        let Some(conn_id) = self.active_connection_id else {
+            return div().into_any_element();
+        };
+        let Some(live) = self.live_connections.get(&conn_id) else {
+            return div().into_any_element();
+        };
+
+        let current_ns = live
+            .session_info
+            .as_ref()
+            .and_then(|i| i.current_namespace.clone())
+            .or_else(|| live.config.database.clone())
+            .unwrap_or_default();
+
+        let mut options: Vec<String> = Vec::new();
+        match live.catalog.namespace_model {
+            NamespaceModel::DatabaseAsSchema => {
+                for db in &live.catalog.databases {
+                    options.push(db.name.clone());
+                }
+            }
+            NamespaceModel::DatabaseAndSchema => {
+                for ns_list in live.catalog.namespaces.values() {
+                    for ns in ns_list {
+                        if !ns.is_system && !options.contains(&ns.name) {
+                            options.push(ns.name.clone());
+                        }
+                    }
+                }
+                if options.is_empty() && !current_ns.is_empty() {
+                    options.push(current_ns.clone());
+                }
+            }
+        }
+
+        div()
+            .id("ns-menu-scrim")
+            .absolute()
+            .inset_0()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.namespace_menu_open = false;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .id("ns-menu-popup")
+                    .absolute()
+                    .top(px(106.0))
+                    .right(px(16.0))
+                    .min_w(px(200.0))
+                    .max_h(px(280.0))
+                    .bg(p.overlay)
+                    .border_1()
+                    .border_color(p.border_strong)
+                    .rounded(px(6.0))
+                    .p_1()
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .overflow_y_scrollbar()
+                    .child(
+                        div()
+                            .px_2()
+                            .py_1()
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.fg_muted)
+                            .child(match live.catalog.namespace_model {
+                                NamespaceModel::DatabaseAndSchema => "SWITCH SCHEMA",
+                                NamespaceModel::DatabaseAsSchema => "SWITCH DATABASE",
+                            }),
+                    )
+                    .children(options.into_iter().map(|ns| {
+                        let is_curr = ns == current_ns;
+                        let ns_click = ns.clone();
+                        div()
+                            .id(ElementId::Name(format!("ns-opt-{ns}").into()))
+                            .px_2()
+                            .py(px(5.0))
+                            .rounded(px(4.0))
+                            .cursor_pointer()
+                            .bg(if is_curr {
+                                p.selected
+                            } else {
+                                hsla(0.0, 0.0, 0.0, 0.0)
+                            })
+                            .hover(|s| s.bg(p.selected))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .text_size(px(12.0))
+                            .text_color(p.fg_primary)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_active_namespace(conn_id, ns_click.clone(), cx);
+                            }))
+                            .child(ns)
+                            .when(is_curr, |el| {
+                                el.child(
+                                    Icon::new(IconName::Check)
+                                        .size(px(12.0))
+                                        .text_color(p.accent),
+                                )
+                            })
+                    })),
+            )
+            .into_any_element()
+    }
+
     fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
         let active_live = self
@@ -3884,7 +4090,10 @@ impl Render for DbmngWorkspace {
                 this.run_all_statements(cx);
             }))
             .on_action(cx.listener(|this, _: &CancelQuery, _, cx| {
-                if this.open_menu.is_some() {
+                if this.namespace_menu_open {
+                    this.namespace_menu_open = false;
+                    cx.notify();
+                } else if this.open_menu.is_some() {
                     this.open_menu = None;
                     cx.notify();
                 } else if this.palette_open {
@@ -3994,6 +4203,9 @@ impl Render for DbmngWorkspace {
             .child(self.render_status_bar(cx))
             .when_some(self.open_menu, |el, menu| {
                 el.child(self.render_top_menu_dropdown(menu, cx))
+            })
+            .when(self.namespace_menu_open, |el| {
+                el.child(self.render_namespace_menu(cx))
             })
             .when(self.palette_open, |el| el.child(self.render_command_palette(cx)))
             .when_some(self.connection_modal.clone(), |el, modal| el.child(modal)),
