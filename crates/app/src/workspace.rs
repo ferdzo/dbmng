@@ -1691,9 +1691,9 @@ impl DbmngWorkspace {
     // --- Graphite v0.2.0 UI Rendering ---
 
     fn render_engine_mark(&self, engine: DatabaseEngine) -> impl IntoElement {
-        let (path, brand_color): (&str, Hsla) = match engine {
-            DatabaseEngine::Postgres => ("engines/postgresql.svg", rgb(0x5294E2).into()),
-            DatabaseEngine::MySql => ("engines/mysql.svg", rgb(0x00A8C6).into()),
+        let path = match engine {
+            DatabaseEngine::Postgres => "engines/postgresql.png",
+            DatabaseEngine::MySql => "engines/mysql.png",
         };
         div()
             .w(px(16.0))
@@ -1702,7 +1702,7 @@ impl DbmngWorkspace {
             .items_center()
             .justify_center()
             .flex_shrink_0()
-            .child(svg().path(path).size(px(16.0)).text_color(brand_color))
+            .child(img(path).size(px(16.0)).object_fit(ObjectFit::Contain))
     }
 
     fn render_titlebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
