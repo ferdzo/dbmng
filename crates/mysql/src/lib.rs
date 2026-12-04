@@ -1,1 +1,382 @@
-//! Native MySQL provider for dbmng.
+//! Native MySQL database provider using `mysql_async`.
+
+pub mod catalog;
+pub mod error;
+pub mod types;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+
+use async_trait::async_trait;
+use dbmng_database::{
+    CatalogProvider, ConnectionConfig, ConnectionCredentials, DatabaseCapabilities, DatabaseEngine,
+    DatabaseInfo, DatabaseProvider, DatabaseSession, DbResult, NamespaceInfo, QueryCanceller,
+    QueryEvent, QueryExecutionHandle, QueryOptions, RoutineInfo, SessionInfo, TableDetails,
+    TableInfo, TlsMode, TransactionState,
+};
+use futures::StreamExt;
+use mysql_async::prelude::Queryable;
+use mysql_async::{Conn, Opts, OptsBuilder, Row, SslOpts};
+use tokio::sync::{mpsc, Mutex, RwLock};
+use tracing::debug;
+
+use crate::error::map_mysql_error;
+use crate::types::{columns_to_meta, decode_row};
+
+/// Cancels an active MySQL query via `KILL QUERY <connection_id>` on a control connection.
+struct MySqlCanceller {
+    control_opts: Opts,
+    connection_id: u64,
+}
+
+#[async_trait]
+impl QueryCanceller for MySqlCanceller {
+    async fn cancel(&self) -> DbResult<()> {
+        let mut ctrl = Conn::new(self.control_opts.clone())
+            .await
+            .map_err(map_mysql_error)?;
+        ctrl.query_drop(format!("KILL QUERY {}", self.connection_id))
+            .await
+            .map_err(map_mysql_error)?;
+        let _ = ctrl.disconnect().await;
+        Ok(())
+    }
+}
+
+/// Persistent MySQL session.
+pub struct MySqlSession {
+    conn: Arc<Mutex<Conn>>,
+    opts: Opts,
+    connection_id: u64,
+    tx_state: Arc<RwLock<TransactionState>>,
+}
+
+impl MySqlSession {
+    fn update_tx_state_for_sql(sql: &str, tx_state: &mut TransactionState) {
+        let trimmed = sql.trim_start().to_ascii_uppercase();
+        if trimmed.starts_with("BEGIN") || trimmed.starts_with("START TRANSACTION") {
+            *tx_state = TransactionState::InTransaction;
+        } else if trimmed.starts_with("COMMIT") {
+            *tx_state = TransactionState::Idle;
+        } else if trimmed.starts_with("ROLLBACK") && !trimmed.contains("TO SAVEPOINT") {
+            *tx_state = TransactionState::Idle;
+        }
+    }
+}
+
+#[async_trait]
+impl CatalogProvider for MySqlSession {
+    async fn list_databases(&self) -> DbResult<Vec<DatabaseInfo>> {
+        let mut conn = self.conn.lock().await;
+        catalog::list_databases(&mut conn).await
+    }
+
+    async fn list_namespaces(&self, database: &str) -> DbResult<Vec<NamespaceInfo>> {
+        catalog::list_namespaces(database).await
+    }
+
+    async fn list_tables(&self, database: &str, namespace: &str) -> DbResult<Vec<TableInfo>> {
+        let mut conn = self.conn.lock().await;
+        catalog::list_tables(&mut conn, database, namespace).await
+    }
+
+    async fn list_routines(&self, database: &str, namespace: &str) -> DbResult<Vec<RoutineInfo>> {
+        let mut conn = self.conn.lock().await;
+        catalog::list_routines(&mut conn, database, namespace).await
+    }
+
+    async fn get_table_details(
+        &self,
+        database: &str,
+        namespace: &str,
+        table: &str,
+    ) -> DbResult<TableDetails> {
+        let mut conn = self.conn.lock().await;
+        catalog::get_table_details(&mut conn, database, namespace, table).await
+    }
+}
+
+#[async_trait]
+impl DatabaseSession for MySqlSession {
+    fn engine(&self) -> DatabaseEngine {
+        DatabaseEngine::MySql
+    }
+
+    fn capabilities(&self) -> DatabaseCapabilities {
+        DatabaseCapabilities::mysql()
+    }
+
+    async fn session_info(&self) -> DbResult<SessionInfo> {
+        let mut conn = self.conn.lock().await;
+        let row: Option<(String, Option<String>, u64)> = conn
+            .query_first("SELECT VERSION(), DATABASE(), CONNECTION_ID()")
+            .await
+            .map_err(map_mysql_error)?;
+        let (server_version, current_database, conn_id) =
+            row.unwrap_or_else(|| ("MySQL".into(), None, self.connection_id));
+
+        Ok(SessionInfo {
+            server_version,
+            current_namespace: current_database.clone(),
+            current_database,
+            transaction_state: *self.tx_state.read().await,
+            backend_pid: Some(conn_id),
+        })
+    }
+
+    async fn ping(&self) -> DbResult<()> {
+        let mut conn = self.conn.lock().await;
+        conn.ping().await.map_err(map_mysql_error)
+    }
+
+    async fn execute_query(
+        &self,
+        sql: &str,
+        options: QueryOptions,
+    ) -> DbResult<QueryExecutionHandle> {
+        let (tx, rx) = mpsc::channel(options.channel_capacity.max(1));
+        let conn_arc = Arc::clone(&self.conn);
+        let sql_owned = sql.to_string();
+        let tx_state = Arc::clone(&self.tx_state);
+
+        let canceller: Arc<dyn QueryCanceller> = Arc::new(MySqlCanceller {
+            control_opts: self.opts.clone(),
+            connection_id: self.connection_id,
+        });
+
+        tokio::spawn(async move {
+            let started = Instant::now();
+            let batch_size = options.batch_size.max(1);
+            let mut conn = conn_arc.lock().await;
+
+            match conn.query_iter(&sql_owned).await {
+                Ok(mut result_set) => {
+                    let cols_meta = columns_to_meta(result_set.columns_ref());
+                    if cols_meta.is_empty() {
+                        let affected = result_set.affected_rows();
+                        let _ = result_set.drop_result().await;
+                        {
+                            let mut guard = tx_state.write().await;
+                            Self::update_tx_state_for_sql(&sql_owned, &mut guard);
+                        }
+                        let _ = tx
+                            .send(QueryEvent::Complete {
+                                rows_affected: Some(affected),
+                                total_rows_streamed: 0,
+                                duration_ms: started.elapsed().as_millis() as u64,
+                            })
+                            .await;
+                        return;
+                    }
+
+                    if tx.send(QueryEvent::Columns(cols_meta)).await.is_err() {
+                        let _ = result_set.drop_result().await;
+                        return;
+                    }
+
+                    let mut total_rows = 0usize;
+                    let mut batch = Vec::with_capacity(batch_size);
+                    let mut stopped_early = false;
+
+                    match result_set.stream::<Row>().await {
+                        Ok(Some(mut stream)) => {
+                            while let Some(item) = stream.next().await {
+                                match item {
+                                    Ok(row) => {
+                                        batch.push(decode_row(row));
+                                        total_rows += 1;
+
+                                        if batch.len() >= batch_size {
+                                            let to_send = std::mem::replace(
+                                                &mut batch,
+                                                Vec::with_capacity(batch_size),
+                                            );
+                                            if tx.send(QueryEvent::RowsBatch(to_send)).await.is_err()
+                                            {
+                                                debug!("MySQL receiver dropped; stopping stream");
+                                                stopped_early = true;
+                                                break;
+                                            }
+                                        }
+
+                                        if let Some(limit) = options.max_rows
+                                            && total_rows >= limit
+                                        {
+                                            stopped_early = true;
+                                            break;
+                                        }
+                                    }
+                                    Err(e) => {
+                                        let _ =
+                                            tx.send(QueryEvent::Error(map_mysql_error(e))).await;
+                                        return;
+                                    }
+                                }
+                            }
+                            drop(stream);
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            let _ = tx.send(QueryEvent::Error(map_mysql_error(e))).await;
+                            return;
+                        }
+                    }
+
+                    // Drain any remaining unread rows on the wire if we stopped early so the
+                    // persistent connection stays clean for subsequent queries.
+                    let _ = result_set.drop_result().await;
+
+                    if !batch.is_empty() && !stopped_early {
+                        if tx.send(QueryEvent::RowsBatch(batch)).await.is_err() {
+                            return;
+                        }
+                    } else if !batch.is_empty() && stopped_early && options.max_rows.is_some() {
+                        let _ = tx.send(QueryEvent::RowsBatch(batch)).await;
+                    }
+
+                    let _ = tx
+                        .send(QueryEvent::Complete {
+                            rows_affected: None,
+                            total_rows_streamed: total_rows,
+                            duration_ms: started.elapsed().as_millis() as u64,
+                        })
+                        .await;
+                }
+                Err(e) => {
+                    let _ = tx.send(QueryEvent::Error(map_mysql_error(e))).await;
+                }
+            }
+        });
+
+        Ok(QueryExecutionHandle {
+            events: rx,
+            canceller: Some(canceller),
+        })
+    }
+
+    async fn begin_transaction(&self) -> DbResult<()> {
+        let mut conn = self.conn.lock().await;
+        conn.query_drop("START TRANSACTION")
+            .await
+            .map_err(map_mysql_error)?;
+        *self.tx_state.write().await = TransactionState::InTransaction;
+        Ok(())
+    }
+
+    async fn commit_transaction(&self) -> DbResult<()> {
+        let mut conn = self.conn.lock().await;
+        conn.query_drop("COMMIT").await.map_err(map_mysql_error)?;
+        *self.tx_state.write().await = TransactionState::Idle;
+        Ok(())
+    }
+
+    async fn rollback_transaction(&self) -> DbResult<()> {
+        let mut conn = self.conn.lock().await;
+        conn.query_drop("ROLLBACK").await.map_err(map_mysql_error)?;
+        *self.tx_state.write().await = TransactionState::Idle;
+        Ok(())
+    }
+
+    async fn close(&self) -> DbResult<()> {
+        Ok(())
+    }
+}
+
+/// MySQL database provider.
+#[derive(Debug, Default)]
+pub struct MySqlProvider;
+
+impl MySqlProvider {
+    pub fn new() -> Self {
+        Self
+    }
+
+    fn build_opts(
+        config: &ConnectionConfig,
+        credentials: &ConnectionCredentials,
+    ) -> Opts {
+        let mut builder = OptsBuilder::default()
+            .ip_or_hostname(&config.host)
+            .tcp_port(config.port)
+            .user(Some(&config.username))
+            .pass(credentials.password.as_deref())
+            .db_name(config.database.as_deref().filter(|s| !s.is_empty()));
+
+        match config.tls.mode {
+            TlsMode::Disable => {
+                builder = builder.ssl_opts(None::<SslOpts>);
+            }
+            TlsMode::Prefer | TlsMode::Require => {
+                let ssl = SslOpts::default()
+                    .with_danger_accept_invalid_certs(true)
+                    .with_danger_skip_domain_validation(true);
+                builder = builder.ssl_opts(Some(ssl));
+            }
+            TlsMode::VerifyCa => {
+                let mut ssl = SslOpts::default().with_danger_skip_domain_validation(true);
+                if let Some(ca) = &config.tls.ca_cert_path {
+                    ssl = ssl.with_root_certs(vec![PathBuf::from(ca).into()]);
+                }
+                builder = builder.ssl_opts(Some(ssl));
+            }
+            TlsMode::VerifyFull => {
+                let mut ssl = SslOpts::default();
+                if let Some(ca) = &config.tls.ca_cert_path {
+                    ssl = ssl.with_root_certs(vec![PathBuf::from(ca).into()]);
+                }
+                builder = builder.ssl_opts(Some(ssl));
+            }
+        }
+
+        Opts::from(builder)
+    }
+}
+
+#[async_trait]
+impl DatabaseProvider for MySqlProvider {
+    fn engine(&self) -> DatabaseEngine {
+        DatabaseEngine::MySql
+    }
+
+    fn capabilities(&self) -> DatabaseCapabilities {
+        DatabaseCapabilities::mysql()
+    }
+
+    async fn test_connection(
+        &self,
+        config: &ConnectionConfig,
+        credentials: &ConnectionCredentials,
+    ) -> DbResult<String> {
+        let opts = Self::build_opts(config, credentials);
+        let mut conn = Conn::new(opts).await.map_err(map_mysql_error)?;
+        let version: String = conn
+            .query_first("SELECT VERSION()")
+            .await
+            .map_err(map_mysql_error)?
+            .unwrap_or_else(|| "MySQL".into());
+        let _ = conn.disconnect().await;
+        Ok(version)
+    }
+
+    async fn connect(
+        &self,
+        config: &ConnectionConfig,
+        credentials: &ConnectionCredentials,
+    ) -> DbResult<Arc<dyn DatabaseSession>> {
+        let opts = Self::build_opts(config, credentials);
+        let mut conn = Conn::new(opts.clone()).await.map_err(map_mysql_error)?;
+        if config.read_only {
+            conn.query_drop("SET SESSION TRANSACTION READ ONLY")
+                .await
+                .map_err(map_mysql_error)?;
+        }
+        let connection_id = u64::from(conn.id());
+        Ok(Arc::new(MySqlSession {
+            conn: Arc::new(Mutex::new(conn)),
+            opts,
+            connection_id,
+            tx_state: Arc::new(RwLock::new(TransactionState::Idle)),
+        }))
+    }
+}
