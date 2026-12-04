@@ -1,16 +1,19 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use dbmng_database::{
     ConnectionConfig, ConnectionCredentials, DatabaseEngine, TlsConfig, TlsMode,
 };
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::ActiveTheme;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use uuid::Uuid;
 
 use crate::runtime::AppRuntime;
+use crate::theme::GraphitePalette;
 
 /// Event emitted when the connection dialog saves or closes.
 #[derive(Debug, Clone)]
@@ -18,15 +21,72 @@ pub enum ConnectionModalEvent {
     Saved {
         config: ConnectionConfig,
         password: Option<String>,
+        connect_immediately: bool,
     },
     Cancelled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FormTab {
+    General,
+    Tls,
+}
+
+#[derive(Debug, Clone)]
+struct ProviderDescriptor {
+    engine: DatabaseEngine,
+    name: &'static str,
+    badge: &'static str,
+    description: &'static str,
+    aliases: &'static [&'static str],
+    default_port: u16,
+    default_user: &'static str,
+}
+
+const PROVIDERS: &[ProviderDescriptor] = &[
+    ProviderDescriptor {
+        engine: DatabaseEngine::Postgres,
+        name: "PostgreSQL",
+        badge: "PG",
+        description: "Relational database",
+        aliases: &["postgres", "postgresql", "pg", "psql"],
+        default_port: 5432,
+        default_user: "postgres",
+    },
+    ProviderDescriptor {
+        engine: DatabaseEngine::MySql,
+        name: "MySQL",
+        badge: "MY",
+        description: "Relational database",
+        aliases: &["mysql", "mariadb", "my"],
+        default_port: 3306,
+        default_user: "root",
+    },
+];
+
+#[derive(Debug, Clone)]
+struct ProviderDraft {
+    name: String,
+    host: String,
+    port: String,
+    database: String,
+    username: String,
+    tls_mode: TlsMode,
+    read_only: bool,
+    ca_cert: String,
 }
 
 pub struct ConnectionModal {
     editing_id: Option<Uuid>,
     engine: DatabaseEngine,
+    form_tab: FormTab,
     tls_mode: TlsMode,
     read_only: bool,
+    palette: GraphitePalette,
+    drafts: HashMap<DatabaseEngine, ProviderDraft>,
+
+    search_input: Entity<InputState>,
+    search_query: String,
     name_input: Entity<InputState>,
     host_input: Entity<InputState>,
     port_input: Entity<InputState>,
@@ -34,9 +94,11 @@ pub struct ConnectionModal {
     username_input: Entity<InputState>,
     password_input: Entity<InputState>,
     ca_cert_input: Entity<InputState>,
+
     test_status: Option<Result<String, String>>,
     testing: bool,
     runtime: Arc<AppRuntime>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<ConnectionModalEvent> for ConnectionModal {}
@@ -44,6 +106,7 @@ impl EventEmitter<ConnectionModalEvent> for ConnectionModal {}
 impl ConnectionModal {
     pub fn new(
         existing: Option<(ConnectionConfig, Option<String>)>,
+        palette: GraphitePalette,
         runtime: Arc<AppRuntime>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -67,19 +130,23 @@ impl ConnectionModal {
                 (
                     None,
                     DatabaseEngine::Postgres,
-                    TlsMode::Disable,
+                    TlsMode::Prefer,
                     false,
                     "Local PostgreSQL".to_string(),
                     "127.0.0.1".to_string(),
-                    "15432".to_string(),
-                    "dbmng_dev".to_string(),
-                    "dbmng".to_string(),
-                    "dbmng_dev_password".to_string(),
+                    "5432".to_string(),
+                    String::new(),
+                    "postgres".to_string(),
+                    String::new(),
                     String::new(),
                 )
             };
 
-        let make_input = |val: String, placeholder: &'static str, masked: bool, window: &mut Window, cx: &mut Context<Self>| {
+        let make_input = |val: String,
+                          placeholder: &'static str,
+                          masked: bool,
+                          window: &mut Window,
+                          cx: &mut Context<Self>| {
             cx.new(|cx| {
                 let mut state = InputState::new(window, cx)
                     .placeholder(placeholder)
@@ -91,22 +158,99 @@ impl ConnectionModal {
             })
         };
 
+        let search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search database engines..."));
+        let sub_search = cx.subscribe(&search_input, |this, input, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.search_query = input.read(cx).value().to_string();
+                cx.notify();
+            }
+        });
+
         Self {
             editing_id,
             engine,
+            form_tab: FormTab::General,
             tls_mode,
             read_only,
+            palette,
+            drafts: HashMap::new(),
+            search_input,
+            search_query: String::new(),
             name_input: make_input(name, "Connection name", false, window, cx),
             host_input: make_input(host, "127.0.0.1", false, window, cx),
             port_input: make_input(port, "5432", false, window, cx),
-            database_input: make_input(database, "Database name", false, window, cx),
+            database_input: make_input(database, "Optional", false, window, cx),
             username_input: make_input(user, "Username", false, window, cx),
-            password_input: make_input(pwd, "Password (stored in OS keyring)", true, window, cx),
-            ca_cert_input: make_input(ca, "Optional CA cert PEM path", false, window, cx),
+            password_input: make_input(pwd, "Stored in OS keyring", true, window, cx),
+            ca_cert_input: make_input(ca, "Optional CA certificate PEM path", false, window, cx),
             test_status: None,
             testing: false,
             runtime,
+            _subscriptions: vec![sub_search],
         }
+    }
+
+    fn descriptor(&self) -> &'static ProviderDescriptor {
+        PROVIDERS
+            .iter()
+            .find(|p| p.engine == self.engine)
+            .unwrap_or(&PROVIDERS[0])
+    }
+
+    fn select_engine(&mut self, next: DatabaseEngine, window: &mut Window, cx: &mut Context<Self>) {
+        if self.engine == next || self.testing {
+            return;
+        }
+        // Save current non-secret draft for the previous provider
+        let current_draft = ProviderDraft {
+            name: self.name_input.read(cx).value().to_string(),
+            host: self.host_input.read(cx).value().to_string(),
+            port: self.port_input.read(cx).value().to_string(),
+            database: self.database_input.read(cx).value().to_string(),
+            username: self.username_input.read(cx).value().to_string(),
+            tls_mode: self.tls_mode,
+            read_only: self.read_only,
+            ca_cert: self.ca_cert_input.read(cx).value().to_string(),
+        };
+        self.drafts.insert(self.engine, current_draft);
+
+        self.engine = next;
+        let desc = self.descriptor();
+        let next_draft = self
+            .drafts
+            .get(&next)
+            .cloned()
+            .unwrap_or_else(|| ProviderDraft {
+                name: format!("Local {}", desc.name),
+                host: "127.0.0.1".into(),
+                port: desc.default_port.to_string(),
+                database: String::new(),
+                username: desc.default_user.into(),
+                tls_mode: TlsMode::Prefer,
+                read_only: false,
+                ca_cert: String::new(),
+            });
+
+        self.name_input
+            .update(cx, |s, cx| s.set_value(next_draft.name, window, cx));
+        self.host_input
+            .update(cx, |s, cx| s.set_value(next_draft.host, window, cx));
+        self.port_input
+            .update(cx, |s, cx| s.set_value(next_draft.port, window, cx));
+        self.database_input
+            .update(cx, |s, cx| s.set_value(next_draft.database, window, cx));
+        self.username_input
+            .update(cx, |s, cx| s.set_value(next_draft.username, window, cx));
+        // Never copy passwords across providers (Graphite v0.2.0 security rule)
+        self.password_input
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.ca_cert_input
+            .update(cx, |s, cx| s.set_value(next_draft.ca_cert, window, cx));
+        self.tls_mode = next_draft.tls_mode;
+        self.read_only = next_draft.read_only;
+        self.test_status = None;
+        cx.notify();
     }
 
     fn build_config(&self, cx: &App) -> (ConnectionConfig, ConnectionCredentials) {
@@ -168,24 +312,6 @@ impl ConnectionModal {
         (cfg, creds)
     }
 
-    fn set_engine(&mut self, engine: DatabaseEngine, window: &mut Window, cx: &mut Context<Self>) {
-        if self.engine == engine {
-            return;
-        }
-        self.engine = engine;
-        let current_port = self.port_input.read(cx).value().to_string();
-        if current_port == "5432" || current_port == "15432" || current_port == "3306" || current_port == "13306" {
-            let next_port = match engine {
-                DatabaseEngine::Postgres => "5432",
-                DatabaseEngine::MySql => "3306",
-            };
-            self.port_input
-                .update(cx, |s, cx| s.set_value(next_port, window, cx));
-        }
-        self.test_status = None;
-        cx.notify();
-    }
-
     fn cycle_tls(&mut self, cx: &mut Context<Self>) {
         self.tls_mode = match self.tls_mode {
             TlsMode::Disable => TlsMode::Prefer,
@@ -219,193 +345,429 @@ impl ConnectionModal {
         .detach();
     }
 
-    fn save(&mut self, cx: &mut Context<Self>) {
+    fn save(&mut self, connect_immediately: bool, cx: &mut Context<Self>) {
+        if self.testing {
+            return;
+        }
         let (config, creds) = self.build_config(cx);
         cx.emit(ConnectionModalEvent::Saved {
             config,
             password: creds.password,
+            connect_immediately,
         });
     }
 }
 
 impl Render for ConnectionModal {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
+        let p = self.palette;
+        let desc = self.descriptor();
         let title = if self.editing_id.is_some() {
             "Edit Connection"
         } else {
-            "New Database Connection"
+            "New Connection"
         };
 
-        let field_row = |label: &'static str, input: &Entity<InputState>| {
+        let query = self.search_query.trim().to_ascii_lowercase();
+        let visible_providers: Vec<&ProviderDescriptor> = PROVIDERS
+            .iter()
+            .filter(|prov| {
+                query.is_empty()
+                    || prov.name.to_ascii_lowercase().contains(&query)
+                    || prov.description.to_ascii_lowercase().contains(&query)
+                    || prov.aliases.iter().any(|a| a.contains(&query))
+            })
+            .collect();
+
+        let field = |label: &'static str, input: &Entity<InputState>| {
             div()
                 .flex()
                 .flex_col()
-                .gap_1()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(label),
-                )
-                .child(Input::new(input))
+                .gap(px(4.0))
+                .child(div().text_size(px(12.0)).text_color(p.fg_muted).child(label))
+                .child(Input::new(input).small())
+        };
+
+        let engine_badge = |badge: &'static str, size_px: f32| {
+            div()
+                .w(px(size_px))
+                .h(px(size_px))
+                .rounded(px(4.0))
+                .bg(p.elevated)
+                .border_1()
+                .border_color(p.border_strong)
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .text_size(px(if size_px >= 24.0 { 10.5 } else { 9.0 }))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.accent)
+                .child(badge)
         };
 
         div()
             .id("connection-modal-backdrop")
             .absolute()
             .inset_0()
-            .bg(hsla(0.0, 0.0, 0.0, 0.55))
+            .bg(hsla(0.0, 0.0, 0.0, 0.5))
             .flex()
             .items_center()
             .justify_center()
+            .on_click(cx.listener(|_, _, _, cx| {
+                cx.emit(ConnectionModalEvent::Cancelled);
+            }))
             .child(
                 div()
-                    .w(px(520.0))
-                    .bg(theme.background)
+                    .id("connection-modal-dialog")
+                    .w(px(720.0))
+                    .max_w(relative(0.94))
+                    .bg(p.panel)
                     .border_1()
-                    .border_color(theme.border)
-                    .rounded(px(8.0))
-                    .p_5()
+                    .border_color(p.border_default)
+                    .rounded(px(6.0))
+                    .overflow_hidden()
+                    .shadow_lg()
                     .flex()
                     .flex_col()
-                    .gap_3()
-                    .shadow_lg()
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    // Header
                     .child(
                         div()
+                            .h(px(40.0))
+                            .px(px(14.0))
+                            .bg(p.toolbar)
+                            .border_b_1()
+                            .border_color(p.border_default)
                             .flex()
                             .items_center()
                             .justify_between()
                             .child(
                                 div()
-                                    .text_base()
+                                    .text_size(px(13.5))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.foreground)
+                                    .text_color(p.fg_primary)
                                     .child(title),
                             )
                             .child(
                                 Button::new("modal-close")
                                     .ghost()
-                                    .label("✕")
+                                    .xsmall()
+                                    .icon(IconName::X)
                                     .on_click(cx.listener(|_, _, _, cx| {
                                         cx.emit(ConnectionModalEvent::Cancelled);
                                     })),
                             ),
                     )
-                    // Engine selector
+                    // Two-pane body (220px provider picker | flexible form)
                     .child(
                         div()
+                            .min_h(px(360.0))
                             .flex()
-                            .items_center()
-                            .gap_2()
+                            // Left: searchable provider picker
                             .child(
                                 div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .w(px(60.0))
-                                    .child("Engine"),
-                            )
-                            .child(
-                                Button::new("eng-pg")
-                                    .label("PostgreSQL")
-                                    .when(self.engine == DatabaseEngine::Postgres, |b| b.primary())
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.set_engine(DatabaseEngine::Postgres, window, cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("eng-my")
-                                    .label("MySQL")
-                                    .when(self.engine == DatabaseEngine::MySql, |b| b.primary())
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.set_engine(DatabaseEngine::MySql, window, cx);
-                                    })),
-                            ),
-                    )
-                    .child(field_row("Connection Name", &self.name_input))
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(div().flex_1().child(field_row("Host", &self.host_input)))
-                            .child(div().w(px(110.0)).child(field_row("Port", &self.port_input))),
-                    )
-                    .child(field_row("Database", &self.database_input))
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .child(field_row("Username", &self.username_input)),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .child(field_row("Password", &self.password_input)),
-                            ),
-                    )
-                    // TLS & Read-only row
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .child(
-                                Button::new("tls-cycle")
-                                    .label(format!("TLS: {}", self.tls_mode.display_name()))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.cycle_tls(cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("ro-toggle")
-                                    .label(if self.read_only {
-                                        "Read-Only: ON"
-                                    } else {
-                                        "Read-Only: OFF"
+                                    .w(px(220.0))
+                                    .flex_shrink_0()
+                                    .p_3()
+                                    .bg(p.editor)
+                                    .border_r_1()
+                                    .border_color(p.border_default)
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2()
+                                    .child(Input::new(&self.search_input).small())
+                                    .child(
+                                        div()
+                                            .pt_1()
+                                            .px_1()
+                                            .text_size(px(10.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(p.fg_muted)
+                                            .child("DATABASE ENGINES"),
+                                    )
+                                    .when(visible_providers.is_empty(), |el| {
+                                        el.child(
+                                            div()
+                                                .p_2()
+                                                .text_size(px(12.0))
+                                                .text_color(p.fg_muted)
+                                                .child("No matching database engines."),
+                                        )
                                     })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.read_only = !this.read_only;
-                                        cx.notify();
+                                    .children(visible_providers.into_iter().map(|prov| {
+                                        let eng = prov.engine;
+                                        let is_sel = self.engine == eng;
+                                        div()
+                                            .id(ElementId::Name(
+                                                format!("prov-{}", prov.badge).into(),
+                                            ))
+                                            .h(px(48.0))
+                                            .px_2()
+                                            .rounded(px(4.0))
+                                            .border_1()
+                                            .border_color(if is_sel {
+                                                p.accent
+                                            } else {
+                                                hsla(0.0, 0.0, 0.0, 0.0)
+                                            })
+                                            .bg(if is_sel {
+                                                p.selected
+                                            } else {
+                                                hsla(0.0, 0.0, 0.0, 0.0)
+                                            })
+                                            .hover(|s| {
+                                                s.bg(if is_sel { p.selected } else { p.hover })
+                                            })
+                                            .cursor_pointer()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(10.0))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.select_engine(eng, window, cx);
+                                            }))
+                                            .child(engine_badge(prov.badge, 24.0))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .min_w_0()
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(12.5))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(p.fg_primary)
+                                                            .child(prov.name),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.0))
+                                                            .text_color(p.fg_muted)
+                                                            .child(prov.description),
+                                                    ),
+                                            )
                                     })),
+                            )
+                            // Right: provider configuration form
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .p_4()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_3()
+                                    // Form title with 24px engine mark
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(engine_badge(desc.badge, 24.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(15.0))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(p.fg_primary)
+                                                    .child(desc.name),
+                                            ),
+                                    )
+                                    // General | TLS tabs
+                                    .child(
+                                        div()
+                                            .pb_2()
+                                            .border_b_1()
+                                            .border_color(p.border_default)
+                                            .flex()
+                                            .items_center()
+                                            .gap_4()
+                                            .child(
+                                                div()
+                                                    .id("conn-tab-general")
+                                                    .cursor_pointer()
+                                                    .text_size(px(12.0))
+                                                    .font_weight(if self.form_tab == FormTab::General
+                                                    {
+                                                        FontWeight::SEMIBOLD
+                                                    } else {
+                                                        FontWeight::NORMAL
+                                                    })
+                                                    .text_color(if self.form_tab == FormTab::General
+                                                    {
+                                                        p.accent
+                                                    } else {
+                                                        p.fg_muted
+                                                    })
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.form_tab = FormTab::General;
+                                                        cx.notify();
+                                                    }))
+                                                    .child("General"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("conn-tab-tls")
+                                                    .cursor_pointer()
+                                                    .text_size(px(12.0))
+                                                    .font_weight(if self.form_tab == FormTab::Tls {
+                                                        FontWeight::SEMIBOLD
+                                                    } else {
+                                                        FontWeight::NORMAL
+                                                    })
+                                                    .text_color(if self.form_tab == FormTab::Tls {
+                                                        p.accent
+                                                    } else {
+                                                        p.fg_muted
+                                                    })
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.form_tab = FormTab::Tls;
+                                                        cx.notify();
+                                                    }))
+                                                    .child("TLS & Options"),
+                                            ),
+                                    )
+                                    // Form fields
+                                    .when(self.form_tab == FormTab::General, |el| {
+                                        el.child(field("Connection name", &self.name_input))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .gap_3()
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .child(field("Host", &self.host_input)),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .w(px(100.0))
+                                                            .child(field("Port", &self.port_input)),
+                                                    ),
+                                            )
+                                            .child(field("Database", &self.database_input))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .gap_3()
+                                                    .child(div().flex_1().child(field(
+                                                        "Username",
+                                                        &self.username_input,
+                                                    )))
+                                                    .child(div().flex_1().child(field(
+                                                        "Password",
+                                                        &self.password_input,
+                                                    ))),
+                                            )
+                                    })
+                                    .when(self.form_tab == FormTab::Tls, |el| {
+                                        el.child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(
+                                                    Button::new("tls-cycle")
+                                                        .small()
+                                                        .label(format!(
+                                                            "TLS Mode: {}",
+                                                            self.tls_mode.display_name()
+                                                        ))
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.cycle_tls(cx);
+                                                        })),
+                                                )
+                                                .child(
+                                                    Button::new("ro-toggle")
+                                                        .small()
+                                                        .label(if self.read_only {
+                                                            "Read-Only: ON"
+                                                        } else {
+                                                            "Read-Only: OFF"
+                                                        })
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.read_only = !this.read_only;
+                                                            cx.notify();
+                                                        })),
+                                                ),
+                                        )
+                                        .when(
+                                            matches!(
+                                                self.tls_mode,
+                                                TlsMode::VerifyCa | TlsMode::VerifyFull
+                                            ),
+                                            |el| {
+                                                el.child(field(
+                                                    "CA Certificate (PEM path)",
+                                                    &self.ca_cert_input,
+                                                ))
+                                            },
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .text_color(p.fg_muted)
+                                                .child(
+                                                    "Passwords are stored separately in the OS keyring and never logged.",
+                                                ),
+                                        )
+                                    })
+                                    // Test connection status banner
+                                    .when_some(self.test_status.clone(), |el, status| match status {
+                                        Ok(msg) => el.child(
+                                            div()
+                                                .p_2()
+                                                .rounded(px(4.0))
+                                                .bg(p.success.opacity(0.14))
+                                                .border_1()
+                                                .border_color(p.success.opacity(0.4))
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .text_size(px(11.5))
+                                                .text_color(p.fg_primary)
+                                                .child(
+                                                    Icon::new(IconName::Check)
+                                                        .size(px(13.0))
+                                                        .text_color(p.success),
+                                                )
+                                                .child(msg),
+                                        ),
+                                        Err(err) => el.child(
+                                            div()
+                                                .p_2()
+                                                .rounded(px(4.0))
+                                                .bg(p.error.opacity(0.14))
+                                                .border_1()
+                                                .border_color(p.error.opacity(0.4))
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .text_size(px(11.5))
+                                                .text_color(p.error)
+                                                .child(
+                                                    Icon::new(IconName::CircleAlert)
+                                                        .size(px(13.0))
+                                                        .text_color(p.error),
+                                                )
+                                                .child(err),
+                                        ),
+                                    }),
                             ),
                     )
-                    .when(
-                        matches!(self.tls_mode, TlsMode::VerifyCa | TlsMode::VerifyFull),
-                        |el| el.child(field_row("CA Certificate (PEM)", &self.ca_cert_input)),
-                    )
-                    // Test status banner
-                    .when_some(self.test_status.clone(), |el, status| match status {
-                        Ok(msg) => el.child(
-                            div()
-                                .p_2()
-                                .rounded(px(4.0))
-                                .bg(hsla(142.0 / 360.0, 0.5, 0.25, 0.25))
-                                .text_xs()
-                                .text_color(theme.foreground)
-                                .child(msg),
-                        ),
-                        Err(err) => el.child(
-                            div()
-                                .p_2()
-                                .rounded(px(4.0))
-                                .bg(hsla(0.0, 0.65, 0.4, 0.25))
-                                .text_xs()
-                                .text_color(theme.danger)
-                                .child(err),
-                        ),
-                    })
-                    // Footer buttons
+                    // Footer
                     .child(
                         div()
+                            .h(px(46.0))
+                            .px(px(14.0))
+                            .bg(p.toolbar)
+                            .border_t_1()
+                            .border_color(p.border_default)
                             .flex()
                             .items_center()
                             .justify_between()
-                            .pt_2()
                             .child(
                                 Button::new("btn-test-conn")
+                                    .small()
                                     .label(if self.testing {
                                         "Testing..."
                                     } else {
@@ -420,18 +782,25 @@ impl Render for ConnectionModal {
                             .child(
                                 div()
                                     .flex()
+                                    .items_center()
                                     .gap_2()
-                                    .child(Button::new("btn-cancel-conn").label("Cancel").on_click(
+                                    .child(Button::new("btn-cancel-conn").small().label("Cancel").on_click(
                                         cx.listener(|_, _, _, cx| {
                                             cx.emit(ConnectionModalEvent::Cancelled);
                                         }),
                                     ))
+                                    .child(Button::new("btn-save-only").small().label("Save").on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.save(false, cx);
+                                        }),
+                                    ))
                                     .child(
-                                        Button::new("btn-save-conn")
+                                        Button::new("btn-save-connect")
                                             .primary()
-                                            .label("Save Connection")
+                                            .small()
+                                            .label("Save & Connect")
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                this.save(cx);
+                                                this.save(true, cx);
                                             })),
                                     ),
                             ),
