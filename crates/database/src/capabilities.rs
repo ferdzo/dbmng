@@ -1,0 +1,61 @@
+use serde::{Deserialize, Serialize};
+
+/// Describes how a database engine organizes databases and namespaces (schemas).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NamespaceModel {
+    /// Two-level hierarchy: Database -> Schema -> Objects (e.g., PostgreSQL).
+    DatabaseAndSchema,
+    /// Single-level hierarchy where database and schema are synonymous (e.g., MySQL).
+    DatabaseAsSchema,
+}
+
+/// Capability flags reported by a database provider so the UI and SQL engine
+/// adapt cleanly without scattering engine-specific conditionals.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DatabaseCapabilities {
+    pub namespace_model: NamespaceModel,
+    pub supports_query_cancellation: bool,
+    pub supports_transactions: bool,
+    pub supports_savepoints: bool,
+    pub supports_returning: bool,
+    pub supports_views: bool,
+    pub supports_materialized_views: bool,
+    pub supports_functions: bool,
+    pub supports_procedures: bool,
+    pub supports_explain: bool,
+    pub identifier_quote: char,
+}
+
+impl DatabaseCapabilities {
+    pub fn postgres() -> Self {
+        Self {
+            namespace_model: NamespaceModel::DatabaseAndSchema,
+            supports_query_cancellation: true,
+            supports_transactions: true,
+            supports_savepoints: true,
+            supports_returning: true,
+            supports_views: true,
+            supports_materialized_views: true,
+            supports_functions: true,
+            supports_procedures: true,
+            supports_explain: true,
+            identifier_quote: '"',
+        }
+    }
+
+    pub fn mysql() -> Self {
+        Self {
+            namespace_model: NamespaceModel::DatabaseAsSchema,
+            supports_query_cancellation: true,
+            supports_transactions: true,
+            supports_savepoints: true,
+            supports_returning: false,
+            supports_views: true,
+            supports_materialized_views: false,
+            supports_functions: true,
+            supports_procedures: true,
+            supports_explain: true,
+            identifier_quote: '`',
+        }
+    }
+}
