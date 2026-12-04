@@ -355,10 +355,15 @@ impl Render for ConnectionModal {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
         let desc = self.descriptor();
-        let title = if self.editing_id.is_some() {
-            "Edit Connection"
+        let is_editing = self.editing_id.is_some();
+        let engine_label = desc
+            .as_ref()
+            .map(|d| d.display_name)
+            .unwrap_or(self.engine.display_name());
+        let title = if is_editing {
+            format!("Edit {engine_label} Connection")
         } else {
-            "New Connection"
+            "New Connection".to_string()
         };
 
         let query = self.search_query.trim().to_ascii_lowercase();
@@ -410,7 +415,7 @@ impl Render for ConnectionModal {
             .child(
                 div()
                     .id("connection-modal-dialog")
-                    .w(px(720.0))
+                    .w(if is_editing { px(480.0) } else { px(700.0) })
                     .max_w(relative(0.94))
                     .bg(p.panel)
                     .border_1()
@@ -424,124 +429,142 @@ impl Render for ConnectionModal {
                     // Header
                     .child(
                         div()
-                            .h(px(40.0))
-                            .px(px(14.0))
+                            .h(px(42.0))
+                            .px(px(16.0))
                             .bg(p.toolbar)
                             .border_b_1()
-                            .border_color(p.border_default)
+                            .border_color(p.border_subtle)
                             .flex()
                             .items_center()
                             .justify_between()
                             .child(
                                 div()
-                                    .text_size(px(13.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(p.fg_primary)
-                                    .child(title),
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .when(is_editing, |el| {
+                                        el.when_some(desc.as_ref(), |el, d| {
+                                            el.child(engine_badge(
+                                                d.icon_asset,
+                                                d.brand_color_hex,
+                                                18.0,
+                                            ))
+                                        })
+                                    })
+                                    .child(
+                                        div()
+                                            .text_size(px(14.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(p.fg_primary)
+                                            .child(title),
+                                    ),
                             )
                             .child(
                                 Button::new("modal-close")
                                     .ghost()
                                     .xsmall()
                                     .icon(IconName::X)
+                                    .tooltip("Close (Esc)")
                                     .on_click(cx.listener(|_, _, _, cx| {
                                         cx.emit(ConnectionModalEvent::Cancelled);
                                     })),
                             ),
                     )
-                    // Two-pane body (220px provider picker | flexible form)
+                    // Body: two-pane picker when creating, focused single-pane form when editing
                     .child(
                         div()
-                            .min_h(px(360.0))
+                            .min_h(px(340.0))
                             .flex()
-                            // Left: searchable provider picker
-                            .child(
-                                div()
-                                    .w(px(220.0))
-                                    .flex_shrink_0()
-                                    .p_3()
-                                    .bg(p.editor)
-                                    .border_r_1()
-                                    .border_color(p.border_default)
-                                    .flex()
-                                    .flex_col()
-                                    .gap_2()
-                                    .child(Input::new(&self.search_input).small())
-                                    .child(
-                                        div()
-                                            .pt_1()
-                                            .px_1()
-                                            .text_size(px(10.5))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(p.fg_muted)
-                                            .child("DATABASE ENGINES"),
-                                    )
-                                    .when(visible_providers.is_empty(), |el| {
-                                        el.child(
+                            // Left: searchable provider picker (only shown when creating a connection)
+                            .when(!is_editing, |el| {
+                                el.child(
+                                    div()
+                                        .w(px(220.0))
+                                        .flex_shrink_0()
+                                        .p_3()
+                                        .bg(p.editor)
+                                        .border_r_1()
+                                        .border_color(p.border_subtle)
+                                        .flex()
+                                        .flex_col()
+                                        .gap_2()
+                                        .child(Input::new(&self.search_input).small())
+                                        .child(
                                             div()
-                                                .p_2()
-                                                .text_size(px(12.0))
+                                                .pt_1()
+                                                .px_1()
+                                                .text_size(px(11.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(p.fg_muted)
-                                                .child("No matching database engines."),
+                                                .child("DATABASE ENGINES"),
                                         )
-                                    })
-                                    .children(visible_providers.into_iter().map(|prov| {
-                                        let eng = prov.engine;
-                                        let is_sel = self.engine == eng;
-                                        div()
-                                            .id(ElementId::Name(
-                                                format!("prov-{}", prov.display_name).into(),
-                                            ))
-                                            .h(px(48.0))
-                                            .px_2()
-                                            .rounded(px(4.0))
-                                            .border_1()
-                                            .border_color(if is_sel {
-                                                p.accent
-                                            } else {
-                                                hsla(0.0, 0.0, 0.0, 0.0)
-                                            })
-                                            .bg(if is_sel {
-                                                p.selected
-                                            } else {
-                                                hsla(0.0, 0.0, 0.0, 0.0)
-                                            })
-                                            .hover(|s| {
-                                                s.bg(if is_sel { p.selected } else { p.hover })
-                                            })
-                                            .cursor_pointer()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(10.0))
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.select_engine(eng, window, cx);
-                                            }))
-                                            .child(engine_badge(
-                                                prov.icon_asset,
-                                                prov.brand_color_hex,
-                                                24.0,
-                                            ))
-                                            .child(
+                                        .when(visible_providers.is_empty(), |el| {
+                                            el.child(
                                                 div()
-                                                    .flex()
-                                                    .flex_col()
-                                                    .min_w_0()
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(12.5))
-                                                            .font_weight(FontWeight::MEDIUM)
-                                                            .text_color(p.fg_primary)
-                                                            .child(prov.display_name),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(11.0))
-                                                            .text_color(p.fg_muted)
-                                                            .child(prov.description),
-                                                    ),
+                                                    .p_2()
+                                                    .text_size(px(12.0))
+                                                    .text_color(p.fg_muted)
+                                                    .child("No matching database engines."),
                                             )
-                                    })),
-                            )
+                                        })
+                                        .children(visible_providers.into_iter().map(|prov| {
+                                            let eng = prov.engine;
+                                            let is_sel = self.engine == eng;
+                                            div()
+                                                .id(ElementId::Name(
+                                                    format!("prov-{}", prov.display_name).into(),
+                                                ))
+                                                .h(px(48.0))
+                                                .px_2()
+                                                .rounded(px(4.0))
+                                                .border_l_2()
+                                                .border_color(if is_sel {
+                                                    p.accent
+                                                } else {
+                                                    hsla(0.0, 0.0, 0.0, 0.0)
+                                                })
+                                                .bg(if is_sel {
+                                                    p.selected
+                                                } else {
+                                                    hsla(0.0, 0.0, 0.0, 0.0)
+                                                })
+                                                .hover(|s| {
+                                                    s.bg(if is_sel { p.selected } else { p.hover })
+                                                })
+                                                .cursor_pointer()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(10.0))
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.select_engine(eng, window, cx);
+                                                }))
+                                                .child(engine_badge(
+                                                    prov.icon_asset,
+                                                    prov.brand_color_hex,
+                                                    20.0,
+                                                ))
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .min_w_0()
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(13.0))
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(p.fg_primary)
+                                                                .child(prov.display_name),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(11.0))
+                                                                .text_color(p.fg_muted)
+                                                                .child(prov.description),
+                                                        ),
+                                                )
+                                        })),
+                                )
+                            })
                             // Right: provider configuration form
                             .child(
                                 div()
@@ -551,31 +574,29 @@ impl Render for ConnectionModal {
                                     .flex()
                                     .flex_col()
                                     .gap_3()
-                                    // Form title with 24px engine mark
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .when_some(desc.as_ref(), |el, d| {
-                                                el.child(engine_badge(
-                                                    d.icon_asset,
-                                                    d.brand_color_hex,
-                                                    24.0,
-                                                ))
-                                            })
-                                            .child(
-                                                div()
-                                                    .text_size(px(15.0))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(p.fg_primary)
-                                                    .child(
-                                                        desc.as_ref()
-                                                            .map(|d| d.display_name)
-                                                            .unwrap_or(self.engine.display_name()),
-                                                    ),
-                                            ),
-                                    )
+                                    // Form title with engine mark (only needed in two-pane create mode)
+                                    .when(!is_editing, |el| {
+                                        el.child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .when_some(desc.as_ref(), |el, d| {
+                                                    el.child(engine_badge(
+                                                        d.icon_asset,
+                                                        d.brand_color_hex,
+                                                        20.0,
+                                                    ))
+                                                })
+                                                .child(
+                                                    div()
+                                                        .text_size(px(15.0))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(p.fg_primary)
+                                                        .child(engine_label),
+                                                ),
+                                        )
+                                    })
                                     // General | TLS tabs
                                     .child(
                                         div()
@@ -758,19 +779,20 @@ impl Render for ConnectionModal {
                                     }),
                             ),
                     )
-                    // Footer
+                    // Footer: clear visual hierarchy (Test ghost | Cancel + Save Only ghosts | Primary Save & Connect)
                     .child(
                         div()
-                            .h(px(46.0))
-                            .px(px(14.0))
+                            .h(px(48.0))
+                            .px(px(16.0))
                             .bg(p.toolbar)
                             .border_t_1()
-                            .border_color(p.border_default)
+                            .border_color(p.border_subtle)
                             .flex()
                             .items_center()
                             .justify_between()
                             .child(
                                 Button::new("btn-test-conn")
+                                    .ghost()
                                     .small()
                                     .label(if self.testing {
                                         "Testing..."
@@ -788,24 +810,46 @@ impl Render for ConnectionModal {
                                     .flex()
                                     .items_center()
                                     .gap_2()
-                                    .child(Button::new("btn-cancel-conn").small().label("Cancel").on_click(
-                                        cx.listener(|_, _, _, cx| {
-                                            cx.emit(ConnectionModalEvent::Cancelled);
-                                        }),
-                                    ))
-                                    .child(Button::new("btn-save-only").small().label("Save").on_click(
-                                        cx.listener(|this, _, _, cx| {
-                                            this.save(false, cx);
-                                        }),
-                                    ))
                                     .child(
-                                        Button::new("btn-save-connect")
-                                            .primary()
+                                        Button::new("btn-cancel-conn")
+                                            .ghost()
                                             .small()
-                                            .label("Save & Connect")
+                                            .label("Cancel")
+                                            .on_click(cx.listener(|_, _, _, cx| {
+                                                cx.emit(ConnectionModalEvent::Cancelled);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("btn-save-only")
+                                            .ghost()
+                                            .small()
+                                            .label("Save Only")
+                                            .tooltip("Save without connecting immediately")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.save(false, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("btn-save-connect")
+                                            .focusable()
+                                            .h(px(28.0))
+                                            .px(px(12.0))
+                                            .rounded(px(4.0))
+                                            .bg(p.accent)
+                                            .hover(|s| s.bg(p.accent.opacity(0.9)))
+                                            .active(|s| s.bg(p.accent.opacity(0.8)))
+                                            .focus(|s| s.border_1().border_color(p.fg_primary))
+                                            .cursor_pointer()
+                                            .flex()
+                                            .items_center()
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(p.fg_inverse)
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.save(true, cx);
-                                            })),
+                                            }))
+                                            .child("Save & Connect"),
                                     ),
                             ),
                     ),
