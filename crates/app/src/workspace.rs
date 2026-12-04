@@ -46,8 +46,38 @@ gpui_kit::actions!(
         SaveQueryAction,
         ToggleTheme,
         NewConnection,
+        ToggleSidebar,
+        OpenCommandPalette,
     ]
 );
+
+#[derive(Debug, Clone)]
+enum PaletteAction {
+    Connect(Uuid),
+    BrowseTable {
+        conn_id: Uuid,
+        namespace: String,
+        table: String,
+    },
+    OpenSavedQuery {
+        name: String,
+        sql: String,
+    },
+    NewTab,
+    NewConnection,
+    RefreshCatalog,
+    ToggleTheme,
+    ToggleSidebar,
+    ExportCsv,
+}
+
+#[derive(Debug, Clone)]
+struct PaletteEntry {
+    label: String,
+    detail: String,
+    badge: &'static str,
+    action: PaletteAction,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ActivityView {
@@ -97,6 +127,7 @@ pub struct DbmngWorkspace {
 
     // Unified tree & sidebar state
     activity: ActivityView,
+    sidebar_open: bool,
     sidebar_filter_input: Entity<InputState>,
     sidebar_filter: String,
     expanded_connections: HashSet<Uuid>,
@@ -106,6 +137,11 @@ pub struct DbmngWorkspace {
     selected_tree_key: Option<String>,
     saved_queries: Vec<SavedQuery>,
     query_history: Vec<QueryHistoryEntry>,
+
+    // Command palette (Ctrl+K)
+    palette_open: bool,
+    palette_input: Entity<InputState>,
+    palette_query: String,
 
     // Tabs & SQL intelligence
     tabs: Vec<QueryTab>,
@@ -177,6 +213,21 @@ impl DbmngWorkspace {
             }
         });
 
+        let palette_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Search tables, connections, commands...")
+        });
+        let sub_palette_input = cx.subscribe(&palette_input, |this, input, event, cx| match event {
+            InputEvent::Change => {
+                this.palette_query = input.read(cx).value().to_string();
+                cx.notify();
+            }
+            InputEvent::PressEnter { .. } => {
+                this.palette_open = false;
+                cx.notify();
+            }
+            _ => {}
+        });
+
         let completion_state = CompletionState::new(DatabaseEngine::Postgres);
         let focus_handle = cx.focus_handle();
 
@@ -191,6 +242,7 @@ impl DbmngWorkspace {
             active_connection_id: ws_state.active_connection_id,
             connecting_id: None,
             activity: ActivityView::Explorer,
+            sidebar_open: true,
             sidebar_filter_input,
             sidebar_filter: String::new(),
             expanded_connections: HashSet::new(),
@@ -200,13 +252,16 @@ impl DbmngWorkspace {
             selected_tree_key: None,
             saved_queries,
             query_history,
+            palette_open: false,
+            palette_input,
+            palette_query: String::new(),
             tabs: Vec::new(),
             active_tab_idx: 0,
             completion_state,
             connection_modal: None,
             status_message: Some("Ready".into()),
             focus_handle,
-            _subscriptions: vec![sub_sidebar_filter],
+            _subscriptions: vec![sub_sidebar_filter, sub_palette_input],
             _modal_sub: None,
         };
 
@@ -1216,6 +1271,244 @@ impl DbmngWorkspace {
         cx.notify();
     }
 
+    fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette_open = !self.palette_open;
+        if self.palette_open {
+            self.palette_query.clear();
+            self.palette_input
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            let focus = self.palette_input.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        }
+        cx.notify();
+    }
+
+    fn palette_entries(&self) -> Vec<PaletteEntry> {
+        let q = self.palette_query.trim().to_ascii_lowercase();
+        let mut entries = Vec::new();
+
+        for cfg in &self.connections {
+            entries.push(PaletteEntry {
+                label: cfg.name.clone(),
+                detail: cfg.summary(),
+                badge: "CONN",
+                action: PaletteAction::Connect(cfg.id),
+            });
+        }
+
+        for (&conn_id, live) in &self.live_connections {
+            for tbl in live.catalog.all_tables() {
+                entries.push(PaletteEntry {
+                    label: format!("{}.{}", tbl.namespace, tbl.name),
+                    detail: format!("{} · {}", live.config.name, tbl.kind.label()),
+                    badge: "TABLE",
+                    action: PaletteAction::BrowseTable {
+                        conn_id,
+                        namespace: tbl.namespace.clone(),
+                        table: tbl.name.clone(),
+                    },
+                });
+            }
+        }
+
+        for sq in &self.saved_queries {
+            entries.push(PaletteEntry {
+                label: sq.name.clone(),
+                detail: sq.sql.replace('\n', " "),
+                badge: "QUERY",
+                action: PaletteAction::OpenSavedQuery {
+                    name: sq.name.clone(),
+                    sql: sq.sql.clone(),
+                },
+            });
+        }
+
+        entries.extend([
+            PaletteEntry {
+                label: "New Query Tab".into(),
+                detail: "Ctrl+T".into(),
+                badge: "CMD",
+                action: PaletteAction::NewTab,
+            },
+            PaletteEntry {
+                label: "New Database Connection".into(),
+                detail: "Ctrl+N".into(),
+                badge: "CMD",
+                action: PaletteAction::NewConnection,
+            },
+            PaletteEntry {
+                label: "Refresh Database Catalog".into(),
+                detail: "Reload databases, schemas, and tables".into(),
+                badge: "CMD",
+                action: PaletteAction::RefreshCatalog,
+            },
+            PaletteEntry {
+                label: "Toggle Dark / Light Theme".into(),
+                detail: "Ctrl+Shift+T".into(),
+                badge: "CMD",
+                action: PaletteAction::ToggleTheme,
+            },
+            PaletteEntry {
+                label: "Toggle Sidebar".into(),
+                detail: "Ctrl+B".into(),
+                badge: "CMD",
+                action: PaletteAction::ToggleSidebar,
+            },
+            PaletteEntry {
+                label: "Export Current Result to CSV".into(),
+                detail: "Save fetched rows as CSV".into(),
+                badge: "CMD",
+                action: PaletteAction::ExportCsv,
+            },
+        ]);
+
+        if !q.is_empty() {
+            entries.retain(|e| {
+                e.label.to_ascii_lowercase().contains(&q)
+                    || e.detail.to_ascii_lowercase().contains(&q)
+                    || e.badge.to_ascii_lowercase().contains(&q)
+            });
+        }
+        entries.truncate(14);
+        entries
+    }
+
+    fn run_palette_action(
+        &mut self,
+        action: PaletteAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.palette_open = false;
+        match action {
+            PaletteAction::Connect(id) => self.connect_or_activate(id, cx),
+            PaletteAction::BrowseTable {
+                conn_id,
+                namespace,
+                table,
+            } => self.browse_table(conn_id, namespace, table, window, cx),
+            PaletteAction::OpenSavedQuery { name, sql } => self.add_tab(name, sql, window, cx),
+            PaletteAction::NewTab => {
+                let n = self.tabs.len() + 1;
+                self.add_tab(format!("Query {n}"), String::new(), window, cx);
+            }
+            PaletteAction::NewConnection => self.open_connection_modal(None, window, cx),
+            PaletteAction::RefreshCatalog => self.refresh_active_catalog(cx),
+            PaletteAction::ToggleTheme => self.toggle_theme(window, cx),
+            PaletteAction::ToggleSidebar => {
+                self.sidebar_open = !self.sidebar_open;
+                cx.notify();
+            }
+            PaletteAction::ExportCsv => self.export_csv(cx),
+        }
+    }
+
+    fn render_command_palette(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette;
+        let entries = self.palette_entries();
+
+        div()
+            .id("command-palette-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(hsla(0.0, 0.0, 0.0, 0.42))
+            .flex()
+            .justify_center()
+            .items_start()
+            .pt(px(64.0))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.palette_open = false;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .id("command-palette-box")
+                    .w(px(540.0))
+                    .bg(p.overlay)
+                    .border_1()
+                    .border_color(p.border_strong)
+                    .rounded(px(6.0))
+                    .shadow_lg()
+                    .overflow_hidden()
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .p_2()
+                            .border_b_1()
+                            .border_color(p.border_default)
+                            .child(Input::new(&self.palette_input)),
+                    )
+                    .child(
+                        div()
+                            .max_h(px(360.0))
+                            .overflow_y_scrollbar()
+                            .p_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .when(entries.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .p_3()
+                                        .text_size(px(12.0))
+                                        .text_color(p.fg_muted)
+                                        .child("No matching connections, tables, or commands."),
+                                )
+                            })
+                            .children(entries.into_iter().enumerate().map(|(idx, entry)| {
+                                let act = entry.action.clone();
+                                div()
+                                    .id(ElementId::Name(format!("pal-{idx}").into()))
+                                    .px_2()
+                                    .py(px(6.0))
+                                    .rounded(px(4.0))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(p.selected))
+                                    .active(|s| s.bg(p.pressed))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_3()
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.run_palette_action(act.clone(), window, cx);
+                                    }))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .min_w_0()
+                                            .child(
+                                                div()
+                                                    .px(px(5.0))
+                                                    .py(px(1.0))
+                                                    .rounded(px(3.0))
+                                                    .bg(p.elevated)
+                                                    .text_size(px(10.0))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(p.accent)
+                                                    .child(entry.badge),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.5))
+                                                    .text_color(p.fg_primary)
+                                                    .truncate()
+                                                    .child(entry.label),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(p.fg_muted)
+                                            .truncate()
+                                            .child(entry.detail),
+                                    )
+                            })),
+                    ),
+            )
+    }
+
     // --- Graphite UI Rendering ---
 
     fn render_activity_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1238,10 +1531,13 @@ impl DbmngWorkspace {
                     el.border_l_2()
                         .border_color(p.accent)
                         .text_color(p.accent)
+                        .hover(|s| s.bg(p.hover))
+                        .active(|s| s.bg(p.pressed))
                 })
                 .when(!active, |el| {
                     el.text_color(p.fg_muted)
                         .hover(|s| s.text_color(p.fg_primary).bg(p.hover))
+                        .active(|s| s.bg(p.pressed))
                 })
                 .on_click(cx.listener(move |this, ev, window, cx| {
                     on_click(this, ev, window, cx);
@@ -1270,28 +1566,51 @@ impl DbmngWorkspace {
                     .child(rail_btn(
                         "act-explorer",
                         IconName::Database,
-                        self.activity == ActivityView::Explorer,
+                        self.sidebar_open && self.activity == ActivityView::Explorer,
                         Box::new(|this, _, _, cx| {
-                            this.activity = ActivityView::Explorer;
+                            if this.activity == ActivityView::Explorer {
+                                this.sidebar_open = !this.sidebar_open;
+                            } else {
+                                this.activity = ActivityView::Explorer;
+                                this.sidebar_open = true;
+                            }
                             cx.notify();
                         }),
                     ))
                     .child(rail_btn(
                         "act-saved",
                         IconName::Bookmark,
-                        self.activity == ActivityView::Saved,
+                        self.sidebar_open && self.activity == ActivityView::Saved,
                         Box::new(|this, _, _, cx| {
-                            this.activity = ActivityView::Saved;
+                            if this.activity == ActivityView::Saved {
+                                this.sidebar_open = !this.sidebar_open;
+                            } else {
+                                this.activity = ActivityView::Saved;
+                                this.sidebar_open = true;
+                            }
                             cx.notify();
                         }),
                     ))
                     .child(rail_btn(
                         "act-history",
                         IconName::Clock,
-                        self.activity == ActivityView::History,
+                        self.sidebar_open && self.activity == ActivityView::History,
                         Box::new(|this, _, _, cx| {
-                            this.activity = ActivityView::History;
+                            if this.activity == ActivityView::History {
+                                this.sidebar_open = !this.sidebar_open;
+                            } else {
+                                this.activity = ActivityView::History;
+                                this.sidebar_open = true;
+                            }
                             cx.notify();
+                        }),
+                    ))
+                    .child(rail_btn(
+                        "act-search",
+                        IconName::Search,
+                        self.palette_open,
+                        Box::new(|this, _, window, cx| {
+                            this.open_command_palette(window, cx);
                         }),
                     )),
             )
@@ -1354,6 +1673,7 @@ impl DbmngWorkspace {
                                         .ghost()
                                         .xsmall()
                                         .icon(IconName::RefreshCw)
+                                        .tooltip("Refresh Catalog")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.refresh_active_catalog(cx);
                                         })),
@@ -1363,6 +1683,7 @@ impl DbmngWorkspace {
                                         .ghost()
                                         .xsmall()
                                         .icon(IconName::Plus)
+                                        .tooltip("New Connection (Ctrl+N)")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.open_connection_modal(None, window, cx);
                                         })),
@@ -1812,11 +2133,16 @@ impl DbmngWorkspace {
             TableKind::View | TableKind::MaterializedView => (IconName::Eye, p.info),
         };
 
+        let group_name: SharedString = format!("tbl-row-{conn_id}-{db_name}-{ns_name}-{t_name}").into();
+        let ns_hover_browse = ns_name.to_string();
+        let t_hover_browse = t_name.clone();
+
         nodes.push(
             div()
                 .id(ElementId::Name(
                     format!("tbl-{conn_id}-{db_name}-{ns_name}-{t_name}").into(),
                 ))
+                .group(group_name.clone())
                 .h(px(26.0))
                 .pl(px(indent))
                 .pr_2()
@@ -1828,6 +2154,7 @@ impl DbmngWorkspace {
                     hsla(0.0, 0.0, 0.0, 0.0)
                 })
                 .hover(|s| s.bg(if is_selected { p.selected } else { p.hover }))
+                .active(|s| s.bg(p.pressed))
                 .flex()
                 .items_center()
                 .gap(px(6.0))
@@ -1862,6 +2189,30 @@ impl DbmngWorkspace {
                         .text_color(p.fg_primary)
                         .truncate()
                         .child(t_name.clone()),
+                )
+                // Hover-revealed quick browse icon (zero layout shift per Graphite spec)
+                .child(
+                    div()
+                        .id(ElementId::Name(
+                            format!("tbl-quick-{conn_id}-{db_name}-{ns_name}-{t_name}").into(),
+                        ))
+                        .opacity(0.0)
+                        .group_hover(group_name, |s| s.opacity(1.0))
+                        .p(px(2.0))
+                        .rounded(px(3.0))
+                        .text_color(p.fg_muted)
+                        .hover(|s| s.text_color(p.success).bg(p.elevated))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.browse_table(
+                                conn_id,
+                                ns_hover_browse.clone(),
+                                t_hover_browse.clone(),
+                                window,
+                                cx,
+                            );
+                        }))
+                        .child(Icon::new(IconName::Play).size(px(11.0))),
                 )
                 .context_menu(move |menu, _, _| {
                     let v1 = view_tbl.clone();
@@ -2288,10 +2639,11 @@ impl DbmngWorkspace {
                                 div()
                                     .id("ed-run")
                                     .h(px(26.0))
-                                    .px(px(9.0))
+                                    .px(px(10.0))
                                     .rounded(px(4.0))
                                     .bg(p.success.opacity(0.14))
-                                    .hover(|s| s.bg(p.success.opacity(0.22)))
+                                    .hover(|s| s.bg(p.success.opacity(0.24)))
+                                    .active(|s| s.bg(p.success.opacity(0.32)))
                                     .cursor_pointer()
                                     .flex()
                                     .items_center()
@@ -2718,8 +3070,28 @@ impl DbmngWorkspace {
                         .child(msg)
                         .into_any_element()
                 } else {
-                    let col_width = 172.0_f32;
-                    let total_width = (col_count as f32 * col_width) + 52.0;
+                    // Auto-size columns from header names + first 50 rows (88px..320px)
+                    let col_widths: Vec<f32> = result
+                        .columns
+                        .iter()
+                        .enumerate()
+                        .map(|(c_idx, col)| {
+                            let mut max_chars = col.name.len().max(col.native_type.len());
+                            let sample_count = page_row_count.min(50);
+                            for r in 0..sample_count {
+                                if let Some(val) =
+                                    result.visible_row(page_start + r).and_then(|row| row.get(c_idx))
+                                {
+                                    let len = val.to_display_string().len();
+                                    if len > max_chars {
+                                        max_chars = len;
+                                    }
+                                }
+                            }
+                            ((max_chars as f32) * 7.8 + 26.0).clamp(88.0, 320.0)
+                        })
+                        .collect();
+                    let total_width = col_widths.iter().sum::<f32>() + 52.0;
                     let sort_col = result.sort_column;
                     let sort_dir = result.sort_direction;
 
@@ -2744,6 +3116,7 @@ impl DbmngWorkspace {
                                 .child("#"),
                         )
                         .children(result.columns.iter().enumerate().map(|(c_idx, col)| {
+                            let w = col_widths[c_idx];
                             let indicator = if sort_col == Some(c_idx) {
                                 match sort_dir {
                                     SortDirection::Asc => " ▲",
@@ -2754,13 +3127,14 @@ impl DbmngWorkspace {
                             };
                             div()
                                 .id(ElementId::Name(format!("col-hdr-{c_idx}").into()))
-                                .w(px(col_width))
+                                .w(px(w))
                                 .h_full()
                                 .px_2()
                                 .border_l_1()
                                 .border_color(p.grid_line)
                                 .cursor_pointer()
                                 .hover(|s| s.bg(p.hover))
+                                .active(|s| s.bg(p.pressed))
                                 .flex()
                                 .flex_col()
                                 .justify_center()
@@ -2817,6 +3191,13 @@ impl DbmngWorkspace {
                                         .w(px(total_width))
                                         .h(px(26.0))
                                         .bg(row_bg)
+                                        .hover(|s| {
+                                            s.bg(if is_row_selected {
+                                                p.grid_selected
+                                            } else {
+                                                p.hover
+                                            })
+                                        })
                                         .border_b_1()
                                         .border_color(p.grid_line)
                                         .flex()
@@ -2833,6 +3214,7 @@ impl DbmngWorkspace {
                                                 .child(format!("{}", visible_idx + 1)),
                                         )
                                         .children(row.iter().enumerate().map(|(c_idx, val)| {
+                                            let w = col_widths.get(c_idx).copied().unwrap_or(160.0);
                                             let cell = format_cell(val);
                                             let cell_filter_val = if cell.is_null {
                                                 None
@@ -2854,7 +3236,7 @@ impl DbmngWorkspace {
                                                 .id(ElementId::Name(
                                                     format!("cell-{visible_idx}-{c_idx}").into(),
                                                 ))
-                                                .w(px(col_width))
+                                                .w(px(w))
                                                 .h_full()
                                                 .px_2()
                                                 .border_l_1()
@@ -2866,15 +3248,25 @@ impl DbmngWorkspace {
                                                 .items_center()
                                                 .when(cell.align_right, |el| el.justify_end())
                                                 .cursor_pointer()
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    if let Some(tab) =
-                                                        this.tabs.get_mut(this.active_tab_idx)
-                                                    {
-                                                        tab.selected_row = Some(visible_idx);
-                                                        tab.selected_col = Some(c_idx);
-                                                        cx.notify();
-                                                    }
-                                                }))
+                                                .on_click(cx.listener(
+                                                    move |this, ev: &ClickEvent, _, cx| {
+                                                        if let Some(tab) =
+                                                            this.tabs.get_mut(this.active_tab_idx)
+                                                        {
+                                                            tab.selected_row = Some(visible_idx);
+                                                            tab.selected_col = Some(c_idx);
+                                                        }
+                                                        if ev.click_count() >= 2 {
+                                                            this.copy_cell_at(
+                                                                visible_idx,
+                                                                c_idx,
+                                                                cx,
+                                                            );
+                                                        } else {
+                                                            cx.notify();
+                                                        }
+                                                    },
+                                                ))
                                                 .child(
                                                     div()
                                                         .text_size(px(12.0))
@@ -3093,7 +3485,7 @@ impl DbmngWorkspace {
             .children(items)
     }
 
-    fn render_status_bar(&self, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
         let active_live = self
             .active_connection_id
@@ -3106,6 +3498,13 @@ impl DbmngWorkspace {
             .status_message
             .clone()
             .unwrap_or_else(|| "Ready".to_string());
+        let cursor_pos = self
+            .tabs
+            .get(self.active_tab_idx)
+            .map(|t| t.editor.read(cx).cursor_position());
+        let cursor_text = cursor_pos
+            .map(|pos| format!("Ln {}, Col {}", pos.line + 1, pos.character + 1))
+            .unwrap_or_default();
 
         div()
             .h(px(24.0))
@@ -3169,6 +3568,7 @@ impl DbmngWorkspace {
                                 .child(tx_state.label()),
                         )
                     })
+                    .when(!cursor_text.is_empty(), |el| el.child(cursor_text))
                     .child("UTF-8"),
             )
     }
@@ -3188,7 +3588,10 @@ impl Render for DbmngWorkspace {
                 this.run_all_statements(cx);
             }))
             .on_action(cx.listener(|this, _: &CancelQuery, _, cx| {
-                if this.connection_modal.is_some() {
+                if this.palette_open {
+                    this.palette_open = false;
+                    cx.notify();
+                } else if this.connection_modal.is_some() {
                     this.connection_modal = None;
                     this._modal_sub = None;
                     cx.notify();
@@ -3213,6 +3616,13 @@ impl Render for DbmngWorkspace {
             .on_action(cx.listener(|this, _: &NewConnection, window, cx| {
                 this.open_connection_modal(None, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
+                this.sidebar_open = !this.sidebar_open;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &OpenCommandPalette, window, cx| {
+                this.open_command_palette(window, cx);
+            }))
             .relative()
             .size_full()
             .bg(p.canvas)
@@ -3225,8 +3635,8 @@ impl Render for DbmngWorkspace {
                     .min_h_0()
                     .flex()
                     .child(self.render_activity_bar(cx))
-                    .child(
-                        div().flex_1().min_w_0().h_full().child(
+                    .child(div().flex_1().min_w_0().h_full().child(
+                        if self.sidebar_open {
                             h_resizable("main-h-split")
                                 .child(
                                     resizable_panel()
@@ -3249,11 +3659,27 @@ impl Render for DbmngWorkspace {
                                                     .child(self.render_results_panel(cx)),
                                             ),
                                     ),
-                                ),
-                        ),
-                    ),
+                                )
+                                .into_any_element()
+                        } else {
+                            v_resizable("editor-result-v-split-nosb")
+                                .child(
+                                    resizable_panel()
+                                        .size(px(340.0))
+                                        .size_range(px(140.0)..px(900.0))
+                                        .child(self.render_editor_panel(cx)),
+                                )
+                                .child(
+                                    resizable_panel()
+                                        .size_range(px(140.0)..px(900.0))
+                                        .child(self.render_results_panel(cx)),
+                                )
+                                .into_any_element()
+                        },
+                    )),
             )
             .child(self.render_status_bar(cx))
+            .when(self.palette_open, |el| el.child(self.render_command_palette(cx)))
             .when_some(self.connection_modal.clone(), |el, modal| el.child(modal))
     }
 }
@@ -3269,5 +3695,8 @@ pub fn bind_workspace_keys(cx: &mut App) {
         KeyBinding::new("ctrl-s", SaveQueryAction, None),
         KeyBinding::new("ctrl-shift-t", ToggleTheme, None),
         KeyBinding::new("ctrl-n", NewConnection, None),
+        KeyBinding::new("ctrl-b", ToggleSidebar, None),
+        KeyBinding::new("ctrl-k", OpenCommandPalette, None),
+        KeyBinding::new("cmd-k", OpenCommandPalette, None),
     ]);
 }
