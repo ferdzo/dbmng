@@ -11,13 +11,16 @@ use dbmng_database::{
 use dbmng_result_engine::{
     build_table_browse_query, format_cell, ExecutionStatus, ResultBuffer, SortDirection,
 };
-use dbmng_sql_engine::{diagnose, split_statements, statement_at_cursor, SqlDiagnostic};
+use dbmng_sql_engine::{
+    diagnose, quote_qualified, split_statements, statement_at_cursor, SqlDiagnostic,
+};
 use dbmng_storage::{
     AppPreferences, CredentialStore, LocalStore, PersistedTab, QueryHistoryEntry, SavedQuery,
     ThemePreference, WorkspaceState,
 };
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{
     h_resizable, resizable_panel, v_resizable, ActiveTheme, Sizable, Theme, ThemeMode,
@@ -493,19 +496,65 @@ impl DbmngWorkspace {
 
     fn disconnect_active(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.active_connection_id {
-            if let Some(live) = self.live_connections.remove(&id) {
-                let session = live.session;
-                self.runtime.rt.spawn(async move {
-                    let _ = session.close().await;
-                });
-                self.status_message = Some(format!("Disconnected from {}", live.config.name));
-            }
+            self.disconnect_connection(id, cx);
+        }
+    }
+
+    fn disconnect_connection(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        if let Some(live) = self.live_connections.remove(&id) {
+            let session = live.session;
+            self.runtime.rt.spawn(async move {
+                let _ = session.close().await;
+            });
+            self.status_message = Some(format!("Disconnected from {}", live.config.name));
+        }
+        if self.active_connection_id == Some(id) {
             self.expanded_dbs.clear();
             self.expanded_namespaces.clear();
             self.expanded_tables.clear();
-            self.sync_completion_state();
-            cx.notify();
         }
+        self.sync_completion_state();
+        cx.notify();
+    }
+
+    fn refresh_active_catalog(&mut self, cx: &mut Context<Self>) {
+        let Some(conn_id) = self.active_connection_id else {
+            return;
+        };
+        let Some(live) = self.live_connections.get_mut(&conn_id) else {
+            return;
+        };
+        live.catalog.clear();
+        let session = Arc::clone(&live.session);
+        self.expanded_dbs.clear();
+        self.expanded_namespaces.clear();
+        self.expanded_tables.clear();
+        self.status_message = Some("Refreshing catalog...".into());
+        cx.notify();
+
+        let rt = Arc::clone(&self.runtime);
+        cx.spawn(async move |this, cx| {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            rt.rt.spawn(async move {
+                let dbs = session.list_databases().await.unwrap_or_default();
+                let _ = tx.send(dbs);
+            });
+            if let Ok(dbs) = rx.await {
+                let current_db = dbs.iter().find(|d| d.is_current).map(|d| d.name.clone());
+                let _ = this.update(cx, |ws, cx| {
+                    if let Some(live) = ws.live_connections.get_mut(&conn_id) {
+                        live.catalog.set_databases(dbs);
+                    }
+                    ws.sync_completion_state();
+                    ws.status_message = Some("Catalog refreshed.".into());
+                    if let Some(db) = current_db {
+                        ws.toggle_expand_database(db, cx);
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     fn toggle_expand_database(&mut self, db_name: String, cx: &mut Context<Self>) {
@@ -992,13 +1041,105 @@ impl DbmngWorkspace {
     fn copy_selected_row(&mut self, cx: &mut Context<Self>) {
         if let Some(tab) = self.tabs.get(self.active_tab_idx) {
             if let Some(r) = tab.selected_row {
-                if let Some(tsv) = tab.result.format_row_tsv(r) {
-                    cx.write_to_clipboard(ClipboardItem::new_string(tsv));
-                    self.status_message = Some("Copied row (TSV) to clipboard.".into());
-                    cx.notify();
-                }
+                self.copy_row_tsv_at(r, cx);
             }
         }
+    }
+
+    fn copy_text(&mut self, text: String, label: &str, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.status_message = Some(format!("Copied {label} to clipboard."));
+        cx.notify();
+    }
+
+    fn copy_cell_at(&mut self, visible_idx: usize, col_idx: usize, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.get(self.active_tab_idx) {
+            if let Some(val) = tab.result.visible_row(visible_idx).and_then(|r| r.get(col_idx)) {
+                self.copy_text(val.to_display_string(), "cell", cx);
+            }
+        }
+    }
+
+    fn copy_row_tsv_at(&mut self, visible_idx: usize, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.get(self.active_tab_idx) {
+            if let Some(tsv) = tab.result.format_row_tsv(visible_idx) {
+                self.copy_text(tsv, "row (TSV)", cx);
+            }
+        }
+    }
+
+    fn copy_row_json_at(&mut self, visible_idx: usize, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.get(self.active_tab_idx) {
+            if let Some(json) = tab.result.format_row_json(visible_idx) {
+                self.copy_text(json, "row (JSON)", cx);
+            }
+        }
+    }
+
+    fn filter_by_value(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
+            tab.filter_input
+                .update(cx, |input, cx| input.set_value(text.clone(), window, cx));
+            tab.result.set_filter(text);
+            tab.selected_row = None;
+            cx.notify();
+        }
+    }
+
+    fn open_select_template(
+        &mut self,
+        namespace: String,
+        table: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let engine = self.active_engine();
+        let qualified = quote_qualified(engine, Some(&namespace), &table);
+        let sql = format!("SELECT *\nFROM {qualified}\nLIMIT 100;\n");
+        self.add_tab(format!("SELECT {table}"), sql, window, cx);
+    }
+
+    fn count_table_rows(
+        &mut self,
+        namespace: String,
+        table: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let engine = self.active_engine();
+        let qualified = quote_qualified(engine, Some(&namespace), &table);
+        let sql = format!("SELECT COUNT(*) AS row_count FROM {qualified};");
+        self.add_tab(format!("COUNT {table}"), sql.clone(), window, cx);
+        self.execute_sql(sql, cx);
+    }
+
+    fn duplicate_tab(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.get(idx) {
+            let title = format!("{} (copy)", tab.title);
+            let sql = tab.editor.read(cx).value().to_string();
+            self.add_tab(title, sql, window, cx);
+        }
+    }
+
+    fn close_other_tabs(&mut self, keep_idx: usize, cx: &mut Context<Self>) {
+        if keep_idx >= self.tabs.len() || self.tabs.len() <= 1 {
+            return;
+        }
+        let kept = self.tabs.remove(keep_idx);
+        self.tabs.clear();
+        self.tabs.push(kept);
+        self.active_tab_idx = 0;
+        self.persist_workspace_state(cx);
+        cx.notify();
+    }
+
+    fn delete_saved_query(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        if let Ok(guard) = self.store.lock() {
+            let _ = guard.delete_saved_query(id);
+            self.saved_queries = guard.list_saved_queries().unwrap_or_default();
+        }
+        self.status_message = Some("Deleted saved query.".into());
+        cx.notify();
     }
 
     fn export_csv(&mut self, cx: &mut Context<Self>) {
@@ -1242,6 +1383,8 @@ impl DbmngWorkspace {
                             DatabaseEngine::MySql => "MY",
                         };
                         let cfg_edit = cfg.clone();
+                        let cfg_menu_edit = cfg.clone();
+                        let view = cx.entity().downgrade();
 
                         div()
                             .id(ElementId::Name(format!("conn-{id}").into()))
@@ -1327,6 +1470,67 @@ impl DbmngWorkspace {
                                             })),
                                     ),
                             )
+                            .context_menu(move |menu, _, _| {
+                                let v1 = view.clone();
+                                let v2 = view.clone();
+                                let v3 = view.clone();
+                                let v4 = view.clone();
+                                let cfg_for_edit = cfg_menu_edit.clone();
+                                let mut m = if is_live {
+                                    menu.item(PopupMenuItem::new("Disconnect").on_click(
+                                        move |_, _, cx| {
+                                            let _ = v1.update(cx, |ws, cx| {
+                                                ws.disconnect_connection(id, cx);
+                                            });
+                                        },
+                                    ))
+                                } else {
+                                    menu.item(PopupMenuItem::new("Connect").on_click(
+                                        move |_, _, cx| {
+                                            let _ = v1.update(cx, |ws, cx| {
+                                                ws.connect_or_activate(id, cx);
+                                            });
+                                        },
+                                    ))
+                                };
+                                m = m
+                                    .item(PopupMenuItem::new("New Query Tab").on_click(
+                                        move |_, window, cx| {
+                                            let _ = v2.update(cx, |ws, cx| {
+                                                ws.connect_or_activate(id, cx);
+                                                let n = ws.tabs.len() + 1;
+                                                ws.add_tab(
+                                                    format!("Query {n}"),
+                                                    String::new(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            });
+                                        },
+                                    ))
+                                    .separator()
+                                    .item(PopupMenuItem::new("Edit Connection...").on_click(
+                                        move |_, window, cx| {
+                                            let _ = v3.update(cx, |ws, cx| {
+                                                ws.open_connection_modal(
+                                                    Some(cfg_for_edit.clone()),
+                                                    window,
+                                                    cx,
+                                                );
+                                            });
+                                        },
+                                    ))
+                                    .item(
+                                        PopupMenuItem::new("Delete Connection").danger().on_click(
+                                            move |_, _, cx| {
+                                                let _ = v4.update(cx, |ws, cx| {
+                                                    ws.delete_connection(id, cx);
+                                                });
+                                            },
+                                        ),
+                                    );
+                                m
+                            })
                     })),
             )
             // Sidebar sub-tabs: Explorer | Saved | History
@@ -1409,6 +1613,9 @@ impl DbmngWorkspace {
             let db_name = db.name.clone();
             let expanded = self.expanded_dbs.contains(&db_name);
             let db_click = db_name.clone();
+            let db_menu_toggle = db_name.clone();
+            let db_menu_copy = db_name.clone();
+            let view_db = cx.entity().downgrade();
 
             nodes.push(
                 div()
@@ -1433,6 +1640,34 @@ impl DbmngWorkspace {
                     }))
                     .child(if expanded { "▾" } else { "▸" })
                     .child(format!("🗄 {}", db_name))
+                    .context_menu(move |menu, _, _| {
+                        let v1 = view_db.clone();
+                        let v2 = view_db.clone();
+                        let v3 = view_db.clone();
+                        let db_t = db_menu_toggle.clone();
+                        let db_c = db_menu_copy.clone();
+                        menu.item(
+                            PopupMenuItem::new(if expanded { "Collapse" } else { "Expand" })
+                                .on_click(move |_, _, cx| {
+                                    let _ = v1.update(cx, |ws, cx| {
+                                        ws.toggle_expand_database(db_t.clone(), cx);
+                                    });
+                                }),
+                        )
+                        .item(PopupMenuItem::new("Refresh Catalog").on_click(move |_, _, cx| {
+                            let _ = v2.update(cx, |ws, cx| {
+                                ws.refresh_active_catalog(cx);
+                            });
+                        }))
+                        .separator()
+                        .item(PopupMenuItem::new("Copy Database Name").on_click(
+                            move |_, _, cx| {
+                                let _ = v3.update(cx, |ws, cx| {
+                                    ws.copy_text(db_c.clone(), "database name", cx);
+                                });
+                            },
+                        ))
+                    })
                     .into_any_element(),
             );
 
@@ -1540,6 +1775,11 @@ impl DbmngWorkspace {
         let t_c = t_name.clone();
         let ns_browse = ns_name.to_string();
         let t_browse = t_name.clone();
+        let db_menu = db_name.to_string();
+        let ns_menu = ns_name.to_string();
+        let t_menu = t_name.clone();
+        let engine = live.config.engine;
+        let view_tbl = cx.entity().downgrade();
         let icon = match tbl.kind {
             TableKind::Table => "⊞",
             TableKind::View | TableKind::MaterializedView => "◈",
@@ -1587,6 +1827,60 @@ impl DbmngWorkspace {
                         this.browse_table(ns_browse.clone(), t_browse.clone(), window, cx);
                     })),
                 )
+                .context_menu(move |menu, _, _| {
+                    let v1 = view_tbl.clone();
+                    let v2 = view_tbl.clone();
+                    let v3 = view_tbl.clone();
+                    let v4 = view_tbl.clone();
+                    let v5 = view_tbl.clone();
+                    let (ns1, t1) = (ns_menu.clone(), t_menu.clone());
+                    let (ns2, t2) = (ns_menu.clone(), t_menu.clone());
+                    let (ns3, t3) = (ns_menu.clone(), t_menu.clone());
+                    let (db4, ns4, t4) = (db_menu.clone(), ns_menu.clone(), t_menu.clone());
+                    let qualified = quote_qualified(engine, Some(&ns_menu), &t_menu);
+
+                    menu.item(PopupMenuItem::new("Browse Data").on_click(
+                        move |_, window, cx| {
+                            let _ = v1.update(cx, |ws, cx| {
+                                ws.browse_table(ns1.clone(), t1.clone(), window, cx);
+                            });
+                        },
+                    ))
+                    .item(PopupMenuItem::new("New SELECT Query").on_click(
+                        move |_, window, cx| {
+                            let _ = v2.update(cx, |ws, cx| {
+                                ws.open_select_template(ns2.clone(), t2.clone(), window, cx);
+                            });
+                        },
+                    ))
+                    .item(PopupMenuItem::new("Count Rows").on_click(
+                        move |_, window, cx| {
+                            let _ = v3.update(cx, |ws, cx| {
+                                ws.count_table_rows(ns3.clone(), t3.clone(), window, cx);
+                            });
+                        },
+                    ))
+                    .separator()
+                    .item(
+                        PopupMenuItem::new(if expanded {
+                            "Collapse Columns"
+                        } else {
+                            "Inspect Columns"
+                        })
+                        .on_click(move |_, _, cx| {
+                            let _ = v4.update(cx, |ws, cx| {
+                                ws.toggle_expand_table(db4.clone(), ns4.clone(), t4.clone(), cx);
+                            });
+                        }),
+                    )
+                    .item(PopupMenuItem::new("Copy Qualified Name").on_click(
+                        move |_, _, cx| {
+                            let _ = v5.update(cx, |ws, cx| {
+                                ws.copy_text(qualified.clone(), "table name", cx);
+                            });
+                        },
+                    ))
+                })
                 .into_any_element(),
         );
 
@@ -1636,6 +1930,11 @@ impl DbmngWorkspace {
             .children(self.saved_queries.iter().map(|q| {
                 let name = q.name.clone();
                 let sql = q.sql.clone();
+                let q_id = q.id;
+                let name_m = q.name.clone();
+                let sql_m = q.sql.clone();
+                let sql_copy = q.sql.clone();
+                let view_sq = cx.entity().downgrade();
                 div()
                     .id(ElementId::Name(format!("sq-{}", q.id).into()))
                     .p_2()
@@ -1659,6 +1958,34 @@ impl DbmngWorkspace {
                             .truncate()
                             .child(q.sql.replace('\n', " ")),
                     )
+                    .context_menu(move |menu, _, _| {
+                        let v1 = view_sq.clone();
+                        let v2 = view_sq.clone();
+                        let v3 = view_sq.clone();
+                        let n1 = name_m.clone();
+                        let s1 = sql_m.clone();
+                        let s2 = sql_copy.clone();
+                        menu.item(PopupMenuItem::new("Open in New Tab").on_click(
+                            move |_, window, cx| {
+                                let _ = v1.update(cx, |ws, cx| {
+                                    ws.add_tab(n1.clone(), s1.clone(), window, cx);
+                                });
+                            },
+                        ))
+                        .item(PopupMenuItem::new("Copy SQL").on_click(move |_, _, cx| {
+                            let _ = v2.update(cx, |ws, cx| {
+                                ws.copy_text(s2.clone(), "SQL", cx);
+                            });
+                        }))
+                        .separator()
+                        .item(PopupMenuItem::new("Delete Saved Query").danger().on_click(
+                            move |_, _, cx| {
+                                let _ = v3.update(cx, |ws, cx| {
+                                    ws.delete_saved_query(q_id, cx);
+                                });
+                            },
+                        ))
+                    })
             }))
             .into_any_element()
     }
@@ -1742,6 +2069,7 @@ impl DbmngWorkspace {
                     .gap_1()
                     .children(self.tabs.iter().enumerate().map(|(idx, tab)| {
                         let is_active = idx == self.active_tab_idx;
+                        let view_tab = cx.entity().downgrade();
                         div()
                             .id(ElementId::Name(format!("tab-{}", tab.id).into()))
                             .px_2()
@@ -1783,6 +2111,47 @@ impl DbmngWorkspace {
                                     }))
                                     .child("✕"),
                             )
+                            .context_menu(move |menu, _, _| {
+                                let v1 = view_tab.clone();
+                                let v2 = view_tab.clone();
+                                let v3 = view_tab.clone();
+                                let v4 = view_tab.clone();
+                                menu.item(PopupMenuItem::new("New Query Tab").on_click(
+                                    move |_, window, cx| {
+                                        let _ = v1.update(cx, |ws, cx| {
+                                            let n = ws.tabs.len() + 1;
+                                            ws.add_tab(
+                                                format!("Query {n}"),
+                                                String::new(),
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                    },
+                                ))
+                                .item(PopupMenuItem::new("Duplicate Tab").on_click(
+                                    move |_, window, cx| {
+                                        let _ = v2.update(cx, |ws, cx| {
+                                            ws.duplicate_tab(idx, window, cx);
+                                        });
+                                    },
+                                ))
+                                .separator()
+                                .item(PopupMenuItem::new("Close Tab").on_click(
+                                    move |_, window, cx| {
+                                        let _ = v3.update(cx, |ws, cx| {
+                                            ws.close_tab(idx, window, cx);
+                                        });
+                                    },
+                                ))
+                                .item(PopupMenuItem::new("Close Other Tabs").on_click(
+                                    move |_, _, cx| {
+                                        let _ = v4.update(cx, |ws, cx| {
+                                            ws.close_other_tabs(idx, cx);
+                                        });
+                                    },
+                                ))
+                            })
                     }))
                     .child(
                         Button::new("btn-new-tab")
@@ -1797,7 +2166,16 @@ impl DbmngWorkspace {
             )
             // SQL Code Editor
             .child(div().flex_1().min_h_0().p_1().when_some(active_tab, |el, tab| {
-                el.child(Editor::new(&tab.editor).bordered(false))
+                el.child(
+                    Editor::new(&tab.editor)
+                        .bordered(false)
+                        .context_menu(|menu, _, _| {
+                            menu.separator()
+                                .menu("Run Statement at Cursor", Box::new(RunStatement))
+                                .menu("Run All Statements", Box::new(RunAll))
+                                .menu("Save Query", Box::new(SaveQueryAction))
+                        }),
+                )
             }))
             // Non-blocking advisory diagnostics strip
             .when_some(active_tab.filter(|t| !t.diagnostics.is_empty()), |el, tab| {
@@ -2090,8 +2468,14 @@ impl DbmngWorkspace {
                                         )
                                         .children(row.iter().enumerate().map(|(c_idx, val)| {
                                             let cell = format_cell(val);
+                                            let cell_filter_val = if cell.is_null {
+                                                None
+                                            } else {
+                                                Some(cell.text.clone())
+                                            };
                                             let is_cell_selected = is_row_selected
                                                 && tab.selected_col == Some(c_idx);
+                                            let view_cell = cx.entity().downgrade();
                                             div()
                                                 .id(ElementId::Name(
                                                     format!("cell-{visible_idx}-{c_idx}").into(),
@@ -2129,6 +2513,86 @@ impl DbmngWorkspace {
                                                         .when(cell.is_null, |el| el.italic())
                                                         .child(cell.text),
                                                 )
+                                                .context_menu(move |menu, _, _| {
+                                                    let v1 = view_cell.clone();
+                                                    let v2 = view_cell.clone();
+                                                    let v3 = view_cell.clone();
+                                                    let v4 = view_cell.clone();
+                                                    let v5 = view_cell.clone();
+                                                    let v6 = view_cell.clone();
+                                                    let mut m = menu
+                                                        .item(PopupMenuItem::new("Copy Cell").on_click(
+                                                            move |_, _, cx| {
+                                                                let _ = v1.update(cx, |ws, cx| {
+                                                                    ws.copy_cell_at(
+                                                                        visible_idx,
+                                                                        c_idx,
+                                                                        cx,
+                                                                    );
+                                                                });
+                                                            },
+                                                        ))
+                                                        .item(
+                                                            PopupMenuItem::new("Copy Row (TSV)")
+                                                                .on_click(move |_, _, cx| {
+                                                                    let _ = v2.update(cx, |ws, cx| {
+                                                                        ws.copy_row_tsv_at(
+                                                                            visible_idx,
+                                                                            cx,
+                                                                        );
+                                                                    });
+                                                                }),
+                                                        )
+                                                        .item(
+                                                            PopupMenuItem::new("Copy Row (JSON)")
+                                                                .on_click(move |_, _, cx| {
+                                                                    let _ = v3.update(cx, |ws, cx| {
+                                                                        ws.copy_row_json_at(
+                                                                            visible_idx,
+                                                                            cx,
+                                                                        );
+                                                                    });
+                                                                }),
+                                                        )
+                                                        .separator();
+
+                                                    if let Some(fv) = cell_filter_val.clone() {
+                                                        m = m.item(
+                                                            PopupMenuItem::new("Filter by Value")
+                                                                .on_click(move |_, window, cx| {
+                                                                    let _ = v4.update(cx, |ws, cx| {
+                                                                        ws.filter_by_value(
+                                                                            fv.clone(),
+                                                                            window,
+                                                                            cx,
+                                                                        );
+                                                                    });
+                                                                }),
+                                                        );
+                                                    }
+                                                    m.item(
+                                                        PopupMenuItem::new("Clear Filter").on_click(
+                                                            move |_, window, cx| {
+                                                                let _ = v5.update(cx, |ws, cx| {
+                                                                    ws.filter_by_value(
+                                                                        String::new(),
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                });
+                                                            },
+                                                        ),
+                                                    )
+                                                    .separator()
+                                                    .item(
+                                                        PopupMenuItem::new("Export Result to CSV")
+                                                            .on_click(move |_, _, cx| {
+                                                                let _ = v6.update(cx, |ws, cx| {
+                                                                    ws.export_csv(cx);
+                                                                });
+                                                            }),
+                                                    )
+                                                })
                                         }))
                                         .into_any_element(),
                                 );
