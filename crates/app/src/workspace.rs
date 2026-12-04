@@ -8,9 +8,7 @@ use dbmng_database::{
     NamespaceModel, QueryCanceller, QueryEvent, QueryOptions, SessionInfo, TableKind,
     TransactionState,
 };
-use dbmng_result_engine::{
-    build_table_browse_query, format_cell, ExecutionStatus, ResultBuffer, SortDirection,
-};
+use dbmng_result_engine::{build_table_browse_query, ExecutionStatus, ResultBuffer};
 use dbmng_sql_engine::{
     diagnose, quote_qualified, split_statements, statement_at_cursor, SqlDiagnostic,
 };
@@ -25,6 +23,7 @@ use gpui_kit::component::input::{
 };
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::table::{DataTable, TableState};
 use gpui_kit::component::{
     h_resizable, resizable_panel, v_resizable, window_border, Icon, Sizable, TitleBar,
 };
@@ -34,6 +33,7 @@ use uuid::Uuid;
 
 use crate::completion::{CompletionState, SqlCompletionProvider};
 use crate::connection_modal::{ConnectionModal, ConnectionModalEvent};
+use crate::result_table::ResultTableDelegate;
 use crate::runtime::AppRuntime;
 use crate::theme::{apply_graphite_theme, GraphitePalette};
 
@@ -115,12 +115,10 @@ struct QueryTab {
     title: String,
     editor: Entity<EditorState>,
     dirty: bool,
-    result: ResultBuffer,
+    table: Entity<TableState<ResultTableDelegate>>,
     results_tab: ResultsViewTab,
     diagnostics: Vec<SqlDiagnostic>,
     canceller: Option<Arc<dyn QueryCanceller>>,
-    selected_row: Option<usize>,
-    selected_col: Option<usize>,
     filter_input: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
 }
@@ -390,12 +388,26 @@ impl DbmngWorkspace {
         let sub_filter = cx.subscribe(&filter_input, move |this, input, event, cx| {
             if matches!(event, InputEvent::Change) {
                 let text = input.read(cx).value().to_string();
-                if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) {
-                    tab.result.set_filter(text);
-                    tab.selected_row = None;
+                if let Some(tab) = this.tabs.iter().find(|t| t.id == tab_id) {
+                    tab.table.update(cx, |table, cx| {
+                        table.delegate_mut().buffer.set_filter(text);
+                        table.refresh(cx);
+                    });
                 }
                 cx.notify();
             }
+        });
+
+        let buffer = ResultBuffer::new(
+            self.preferences.max_buffered_rows,
+            self.preferences.page_size,
+        );
+        let palette = self.palette;
+        let table = cx.new(|cx| {
+            TableState::new(ResultTableDelegate::new(buffer, palette), window, cx)
+                .col_resizable(true)
+                .sortable(true)
+                .cell_selectable(true)
         });
 
         let diags = diagnose(&initial_sql, self.active_engine());
@@ -404,15 +416,10 @@ impl DbmngWorkspace {
             title,
             editor,
             dirty: false,
-            result: ResultBuffer::new(
-                self.preferences.max_buffered_rows,
-                self.preferences.page_size,
-            ),
+            table,
             results_tab: ResultsViewTab::Result,
             diagnostics: diags,
             canceller: None,
-            selected_row: None,
-            selected_col: None,
             filter_input,
             _subscriptions: vec![sub_editor, sub_filter],
         });
@@ -437,10 +444,15 @@ impl DbmngWorkspace {
             if let Some(tab) = self.tabs.first_mut() {
                 tab.editor.update(cx, |e, cx| e.set_value("", window, cx));
                 tab.dirty = false;
-                tab.result = ResultBuffer::new(
+                let fresh = ResultBuffer::new(
                     self.preferences.max_buffered_rows,
                     self.preferences.page_size,
                 );
+                tab.table.update(cx, |t, cx| {
+                    t.delegate_mut().buffer = fresh;
+                    t.delegate_mut().rebuild_columns();
+                    t.refresh(cx);
+                });
                 tab.diagnostics.clear();
             }
             cx.notify();
@@ -1075,10 +1087,12 @@ impl DbmngWorkspace {
             return;
         };
         let tab_id = tab.id;
-        tab.result.begin_execution();
+        tab.table.update(cx, |t, cx| {
+            t.delegate_mut().buffer.begin_execution();
+            t.delegate_mut().rebuild_columns();
+            t.refresh(cx);
+        });
         tab.results_tab = ResultsViewTab::Result;
-        tab.selected_row = None;
-        tab.selected_col = None;
         self.results_open = true;
         self.status_message = Some("Executing query...".into());
         cx.notify();
@@ -1107,7 +1121,10 @@ impl DbmngWorkspace {
                 Ok(Err(e)) => {
                     let _ = this.update(cx, |ws, cx| {
                         if let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == tab_id) {
-                            tab.result.consume_event(QueryEvent::Error(e.clone()));
+                            tab.table.update(cx, |t, cx| {
+                                t.delegate_mut().buffer.consume_event(QueryEvent::Error(e.clone()));
+                                t.refresh(cx);
+                            });
                             tab.results_tab = ResultsViewTab::Messages;
                         }
                         ws.status_message = Some(format!("Query error: {e}"));
@@ -1147,26 +1164,44 @@ impl DbmngWorkspace {
                 let keep_going = this
                     .update(cx, |ws, cx| {
                         if let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == tab_id) {
-                            let more = tab.result.consume_event(ev);
+                            let is_cols_or_done = matches!(
+                                ev,
+                                QueryEvent::Columns(_)
+                                    | QueryEvent::Complete { .. }
+                                    | QueryEvent::Error(_)
+                            );
+                            let more = tab.table.update(cx, |t, cx| {
+                                let m = t.delegate_mut().buffer.consume_event(ev);
+                                if is_cols_or_done {
+                                    t.delegate_mut().rebuild_columns();
+                                }
+                                t.refresh(cx);
+                                m
+                            });
                             if !more {
                                 tab.canceller = None;
-                                if tab.result.status == ExecutionStatus::Failed
-                                    || (tab.result.columns.is_empty()
-                                        && tab.result.rows_affected.is_some())
+                                let (status, cols_empty, rows_affected, total_rows, dur_ms, err_s) = {
+                                    let buf = &tab.table.read(cx).delegate().buffer;
+                                    (
+                                        buf.status,
+                                        buf.columns.is_empty(),
+                                        buf.rows_affected,
+                                        buf.total_rows_seen,
+                                        buf.duration_ms,
+                                        buf.error.as_ref().map(|e| format!("Error: {e}")),
+                                    )
+                                };
+                                if status == ExecutionStatus::Failed
+                                    || (cols_empty && rows_affected.is_some())
                                 {
                                     tab.results_tab = ResultsViewTab::Messages;
                                 }
-                                ws.status_message = match tab.result.status {
-                                    ExecutionStatus::Completed => Some(format!(
-                                        "{} rows · {} ms",
-                                        tab.result.total_rows_seen, tab.result.duration_ms
-                                    )),
+                                ws.status_message = match status {
+                                    ExecutionStatus::Completed => {
+                                        Some(format!("{total_rows} rows · {dur_ms} ms"))
+                                    }
                                     ExecutionStatus::Cancelled => Some("Query cancelled.".into()),
-                                    ExecutionStatus::Failed => tab
-                                        .result
-                                        .error
-                                        .as_ref()
-                                        .map(|e| format!("Error: {e}")),
+                                    ExecutionStatus::Failed => err_s,
                                     _ => None,
                                 };
                             }
@@ -1300,6 +1335,13 @@ impl DbmngWorkspace {
             ThemePreference::Light => ThemePreference::Dark,
         };
         self.palette = apply_graphite_theme(self.preferences.theme, Some(window), cx);
+        let palette = self.palette;
+        for tab in &self.tabs {
+            tab.table.update(cx, |t, cx| {
+                t.delegate_mut().palette = palette;
+                t.refresh(cx);
+            });
+        }
         if let Ok(guard) = self.store.lock() {
             let _ = guard.save_preferences(&self.preferences);
         }
@@ -1313,56 +1355,40 @@ impl DbmngWorkspace {
     }
 
     fn copy_selected_cell(&mut self, cx: &mut Context<Self>) {
-        if let Some(tab) = self.tabs.get(self.active_tab_idx) {
-            if let (Some(r), Some(c)) = (tab.selected_row, tab.selected_col) {
-                self.copy_cell_at(r, c, cx);
+        let Some(tab) = self.tabs.get(self.active_tab_idx) else {
+            return;
+        };
+        let table = tab.table.read(cx);
+        let cell_text = table.selected_cell().and_then(|(row_ix, col_ix)| {
+            if col_ix == 0 {
+                return None;
             }
+            let buf = &table.delegate().buffer;
+            let visible_idx = buf.current_page_range().start + row_ix;
+            buf.visible_row(visible_idx)
+                .and_then(|row| row.get(col_ix - 1))
+                .map(|v| v.to_display_string())
+        });
+        if let Some(text) = cell_text {
+            self.copy_text(text, "cell", cx);
         }
     }
 
     fn copy_selected_row(&mut self, cx: &mut Context<Self>) {
-        if let Some(tab) = self.tabs.get(self.active_tab_idx) {
-            if let Some(r) = tab.selected_row {
-                self.copy_row_tsv_at(r, cx);
-            }
-        }
-    }
-
-    fn copy_cell_at(&mut self, visible_idx: usize, col_idx: usize, cx: &mut Context<Self>) {
-        if let Some(tab) = self.tabs.get(self.active_tab_idx) {
-            if let Some(val) = tab
-                .result
-                .visible_row(visible_idx)
-                .and_then(|r| r.get(col_idx))
-            {
-                self.copy_text(val.to_display_string(), "cell", cx);
-            }
-        }
-    }
-
-    fn copy_row_tsv_at(&mut self, visible_idx: usize, cx: &mut Context<Self>) {
-        if let Some(tab) = self.tabs.get(self.active_tab_idx) {
-            if let Some(tsv) = tab.result.format_row_tsv(visible_idx) {
-                self.copy_text(tsv, "row (TSV)", cx);
-            }
-        }
-    }
-
-    fn copy_row_json_at(&mut self, visible_idx: usize, cx: &mut Context<Self>) {
-        if let Some(tab) = self.tabs.get(self.active_tab_idx) {
-            if let Some(json) = tab.result.format_row_json(visible_idx) {
-                self.copy_text(json, "row (JSON)", cx);
-            }
-        }
-    }
-
-    fn filter_by_value(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
-            tab.filter_input
-                .update(cx, |input, cx| input.set_value(text.clone(), window, cx));
-            tab.result.set_filter(text);
-            tab.selected_row = None;
-            cx.notify();
+        let Some(tab) = self.tabs.get(self.active_tab_idx) else {
+            return;
+        };
+        let table = tab.table.read(cx);
+        let tsv = table
+            .selected_row()
+            .or_else(|| table.selected_cell().map(|(r, _)| r))
+            .and_then(|row_ix| {
+                let buf = &table.delegate().buffer;
+                let visible_idx = buf.current_page_range().start + row_ix;
+                buf.format_row_tsv(visible_idx)
+            });
+        if let Some(text) = tsv {
+            self.copy_text(text, "row (TSV)", cx);
         }
     }
 
@@ -1399,21 +1425,25 @@ impl DbmngWorkspace {
         let Some(tab) = self.tabs.get(self.active_tab_idx) else {
             return;
         };
-        if tab.result.columns.is_empty() {
-            self.status_message = Some("No result rows to export.".into());
-            cx.notify();
-            return;
-        }
-        let dir = dirs::download_dir()
-            .or_else(dirs::home_dir)
-            .unwrap_or_else(|| std::path::PathBuf::from("."));
-        let filename = format!("dbmng_export_{}.csv", Utc::now().format("%Y%m%d_%H%M%S"));
-        let path = dir.join(filename);
-        match tab.result.export_csv_to_file(&path) {
-            Ok(()) => {
+        let export_res = {
+            let buf = &tab.table.read(cx).delegate().buffer;
+            if buf.columns.is_empty() {
+                None
+            } else {
+                let dir = dirs::download_dir()
+                    .or_else(dirs::home_dir)
+                    .unwrap_or_else(|| std::path::PathBuf::from("."));
+                let filename = format!("dbmng_export_{}.csv", Utc::now().format("%Y%m%d_%H%M%S"));
+                let path = dir.join(filename);
+                Some((path.clone(), buf.export_csv_to_file(&path)))
+            }
+        };
+        match export_res {
+            None => self.status_message = Some("No result rows to export.".into()),
+            Some((path, Ok(()))) => {
                 self.status_message = Some(format!("Exported CSV to {}", path.display()));
             }
-            Err(e) => {
+            Some((_, Err(e))) => {
                 self.status_message = Some(format!("CSV export failed: {e}"));
             }
         }
@@ -1661,26 +1691,18 @@ impl DbmngWorkspace {
     // --- Graphite v0.2.0 UI Rendering ---
 
     fn render_engine_mark(&self, engine: DatabaseEngine) -> impl IntoElement {
-        let p = self.palette;
-        let label = match engine {
-            DatabaseEngine::Postgres => "PG",
-            DatabaseEngine::MySql => "MY",
+        let path = match engine {
+            DatabaseEngine::Postgres => "engines/postgresql.svg",
+            DatabaseEngine::MySql => "engines/mysql.svg",
         };
         div()
             .w(px(16.0))
             .h(px(16.0))
-            .rounded(px(3.0))
-            .bg(p.elevated)
-            .border_1()
-            .border_color(p.border_strong)
             .flex()
             .items_center()
             .justify_center()
             .flex_shrink_0()
-            .text_size(px(8.5))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(p.accent)
-            .child(label)
+            .child(svg().path(path).size(px(16.0)))
     }
 
     fn render_titlebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -3000,7 +3022,7 @@ impl DbmngWorkspace {
             .active_connection_id
             .and_then(|id| self.live_connections.get(&id));
         let is_running = active_tab
-            .map(|t| t.result.status == ExecutionStatus::Running)
+            .map(|t| t.table.read(cx).delegate().buffer.status == ExecutionStatus::Running)
             .unwrap_or(false);
 
         div()
@@ -3372,22 +3394,43 @@ impl DbmngWorkspace {
             return div().size_full().bg(p.grid_bg).into_any_element();
         };
 
-        let result = &tab.result;
-        let page_range = result.current_page_range();
-        let page_row_count = page_range.len();
-        let page_start = page_range.start;
-        let page_end = page_range.end;
-        let col_count = result.columns.len();
-        let msg_count = tab.diagnostics.len() + usize::from(result.error.is_some());
+        let (
+            page_row_count,
+            page_start,
+            page_end,
+            col_count,
+            has_error,
+            status,
+            visible_rows,
+            total_rows_seen,
+            duration_ms,
+            truncated,
+        ) = {
+            let buf = &tab.table.read(cx).delegate().buffer;
+            let pr = buf.current_page_range();
+            (
+                pr.len(),
+                pr.start,
+                pr.end,
+                buf.columns.len(),
+                buf.error.is_some(),
+                buf.status,
+                buf.visible_row_count(),
+                buf.total_rows_seen,
+                buf.duration_ms,
+                buf.truncated,
+            )
+        };
+        let msg_count = tab.diagnostics.len() + usize::from(has_error);
 
-        let stats_text = if result.status == ExecutionStatus::Running {
+        let stats_text = if status == ExecutionStatus::Running {
             "Running...".to_string()
-        } else if result.total_rows_seen > 0 || result.duration_ms > 0 {
+        } else if total_rows_seen > 0 || duration_ms > 0 {
             format!(
                 "{} rows{} · {} ms",
-                result.visible_row_count(),
-                if result.truncated { " (capped)" } else { "" },
-                result.duration_ms
+                visible_rows,
+                if truncated { " (capped)" } else { "" },
+                duration_ms
             )
         } else {
             String::new()
@@ -3467,13 +3510,13 @@ impl DbmngWorkspace {
                                             div()
                                                 .px(px(5.0))
                                                 .rounded(px(3.0))
-                                                .bg(if result.error.is_some() {
+                                                .bg(if has_error {
                                                     p.error.opacity(0.2)
                                                 } else {
                                                     p.warning.opacity(0.2)
                                                 })
                                                 .text_size(px(10.5))
-                                                .text_color(if result.error.is_some() {
+                                                .text_color(if has_error {
                                                     p.error
                                                 } else {
                                                     p.warning
@@ -3566,12 +3609,16 @@ impl DbmngWorkspace {
                                         .xsmall()
                                         .icon(IconName::ChevronLeft)
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            if let Some(tab) =
-                                                this.tabs.get_mut(this.active_tab_idx)
-                                            {
-                                                let prev =
-                                                    tab.result.current_page.saturating_sub(1);
-                                                tab.result.set_page(prev);
+                                            if let Some(tab) = this.tabs.get(this.active_tab_idx) {
+                                                tab.table.update(cx, |t, cx| {
+                                                    let prev = t
+                                                        .delegate()
+                                                        .buffer
+                                                        .current_page
+                                                        .saturating_sub(1);
+                                                    t.delegate_mut().buffer.set_page(prev);
+                                                    t.refresh(cx);
+                                                });
                                                 cx.notify();
                                             }
                                         })),
@@ -3593,11 +3640,12 @@ impl DbmngWorkspace {
                                         .xsmall()
                                         .icon(IconName::ChevronRight)
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            if let Some(tab) =
-                                                this.tabs.get_mut(this.active_tab_idx)
-                                            {
-                                                let next = tab.result.current_page + 1;
-                                                tab.result.set_page(next);
+                                            if let Some(tab) = this.tabs.get(this.active_tab_idx) {
+                                                tab.table.update(cx, |t, cx| {
+                                                    let next = t.delegate().buffer.current_page + 1;
+                                                    t.delegate_mut().buffer.set_page(next);
+                                                    t.refresh(cx);
+                                                });
                                                 cx.notify();
                                             }
                                         })),
@@ -3605,12 +3653,12 @@ impl DbmngWorkspace {
                         ),
                 )
             })
-            // 3. Body: Messages view OR Virtualized Grid
+            // 3. Body: Messages view OR gpui-kit native DataTable (resizable, sortable, virtualized)
             .child(div().flex_1().min_h_0().flex().flex_col().child(
                 if tab.results_tab == ResultsViewTab::Messages {
-                    self.render_messages_view(tab).into_any_element()
+                    self.render_messages_view(tab, cx).into_any_element()
                 } else if col_count == 0 {
-                    let msg = match result.status {
+                    let msg = match status {
                         ExecutionStatus::Idle => {
                             "Execute a query (Ctrl+Enter) or double-click a table in the sidebar."
                         }
@@ -3628,320 +3676,25 @@ impl DbmngWorkspace {
                         .child(msg)
                         .into_any_element()
                 } else {
-                    // Auto-size columns from header names + first 50 rows (88px..320px)
-                    let col_widths: Vec<f32> = result
-                        .columns
-                        .iter()
-                        .enumerate()
-                        .map(|(c_idx, col)| {
-                            let mut max_chars = col.name.len().max(col.native_type.len());
-                            let sample_count = page_row_count.min(50);
-                            for r in 0..sample_count {
-                                if let Some(val) =
-                                    result.visible_row(page_start + r).and_then(|row| row.get(c_idx))
-                                {
-                                    let len = val.to_display_string().len();
-                                    if len > max_chars {
-                                        max_chars = len;
-                                    }
-                                }
-                            }
-                            ((max_chars as f32) * 7.8 + 26.0).clamp(88.0, 320.0)
-                        })
-                        .collect();
-                    let total_width = col_widths.iter().sum::<f32>() + 52.0;
-                    let sort_col = result.sort_column;
-                    let sort_dir = result.sort_direction;
-
-                    // 36px typed column header per Graphite spec
-                    let header = div()
-                        .w(px(total_width))
-                        .h(px(36.0))
-                        .bg(p.grid_header)
-                        .border_b_1()
-                        .border_color(p.grid_line)
-                        .flex()
-                        .items_center()
-                        .child(
-                            div()
-                                .w(px(52.0))
-                                .h_full()
-                                .px_2()
-                                .flex()
-                                .items_center()
-                                .text_size(px(11.0))
-                                .text_color(p.fg_muted)
-                                .child("#"),
-                        )
-                        .children(result.columns.iter().enumerate().map(|(c_idx, col)| {
-                            let w = col_widths[c_idx];
-                            let indicator = if sort_col == Some(c_idx) {
-                                match sort_dir {
-                                    SortDirection::Asc => " ▲",
-                                    SortDirection::Desc => " ▼",
-                                }
-                            } else {
-                                ""
-                            };
-                            div()
-                                .id(ElementId::Name(format!("col-hdr-{c_idx}").into()))
-                                .w(px(w))
-                                .h_full()
-                                .px_2()
-                                .border_l_1()
-                                .border_color(p.grid_line)
-                                .cursor_pointer()
-                                .hover(|s| s.bg(p.hover))
-                                .active(|s| s.bg(p.pressed))
-                                .flex()
-                                .flex_col()
-                                .justify_center()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(tab) = this.tabs.get_mut(this.active_tab_idx) {
-                                        tab.result.toggle_sort(c_idx);
-                                        cx.notify();
-                                    }
-                                }))
-                                .child(
-                                    div()
-                                        .text_size(px(12.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(p.fg_primary)
-                                        .truncate()
-                                        .child(format!("{}{indicator}", col.name)),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(10.0))
-                                        .text_color(p.fg_muted)
-                                        .truncate()
-                                        .child(col.native_type.to_ascii_uppercase()),
-                                )
-                        }));
-
-                    // 26px virtualized rows via GPUI uniform_list
-                    let list = uniform_list(
-                        "result-grid-rows",
-                        page_row_count,
-                        cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
-                            let p = this.palette;
-                            let Some(tab) = this.tabs.get(this.active_tab_idx) else {
-                                return Vec::new();
-                            };
-                            let mut rendered = Vec::with_capacity(range.len());
-
-                            for rel_idx in range {
-                                let visible_idx = page_start + rel_idx;
-                                let Some(row) = tab.result.visible_row(visible_idx) else {
-                                    continue;
-                                };
-                                let is_row_selected = tab.selected_row == Some(visible_idx);
-                                let row_bg = if is_row_selected {
-                                    p.grid_selected
-                                } else if rel_idx % 2 == 1 {
-                                    p.grid_alt
-                                } else {
-                                    p.grid_bg
-                                };
-
-                                rendered.push(
-                                    div()
-                                        .w(px(total_width))
-                                        .h(px(24.0))
-                                        .bg(row_bg)
-                                        .hover(|s| {
-                                            s.bg(if is_row_selected {
-                                                p.grid_selected
-                                            } else {
-                                                p.hover
-                                            })
-                                        })
-                                        .border_b_1()
-                                        .border_color(p.grid_line)
-                                        .flex()
-                                        .items_center()
-                                        .child(
-                                            div()
-                                                .w(px(52.0))
-                                                .h_full()
-                                                .px_2()
-                                                .flex()
-                                                .items_center()
-                                                .text_size(px(11.0))
-                                                .text_color(p.fg_muted)
-                                                .child(format!("{}", visible_idx + 1)),
-                                        )
-                                        .children(row.iter().enumerate().map(|(c_idx, val)| {
-                                            let w = col_widths.get(c_idx).copied().unwrap_or(160.0);
-                                            let cell = format_cell(val);
-                                            let cell_filter_val = if cell.is_null {
-                                                None
-                                            } else {
-                                                Some(cell.text.clone())
-                                            };
-                                            let is_cell_selected = is_row_selected
-                                                && tab.selected_col == Some(c_idx);
-                                            let view_cell = cx.entity().downgrade();
-                                            let text_color = if cell.is_null {
-                                                p.grid_null
-                                            } else if cell.align_right {
-                                                p.grid_number
-                                            } else {
-                                                p.fg_primary
-                                            };
-
-                                            div()
-                                                .id(ElementId::Name(
-                                                    format!("cell-{visible_idx}-{c_idx}").into(),
-                                                ))
-                                                .w(px(w))
-                                                .h_full()
-                                                .px_2()
-                                                .border_l_1()
-                                                .border_color(p.grid_line)
-                                                .when(is_cell_selected, |el| {
-                                                    el.border_1().border_color(p.border_focus)
-                                                })
-                                                .flex()
-                                                .items_center()
-                                                .when(cell.align_right, |el| el.justify_end())
-                                                .cursor_pointer()
-                                                .on_click(cx.listener(
-                                                    move |this, ev: &ClickEvent, _, cx| {
-                                                        if let Some(tab) =
-                                                            this.tabs.get_mut(this.active_tab_idx)
-                                                        {
-                                                            tab.selected_row = Some(visible_idx);
-                                                            tab.selected_col = Some(c_idx);
-                                                        }
-                                                        if ev.click_count() >= 2 {
-                                                            this.copy_cell_at(
-                                                                visible_idx,
-                                                                c_idx,
-                                                                cx,
-                                                            );
-                                                        } else {
-                                                            cx.notify();
-                                                        }
-                                                    },
-                                                ))
-                                                .child(
-                                                    div()
-                                                        .text_size(px(12.0))
-                                                        .truncate()
-                                                        .text_color(text_color)
-                                                        .when(cell.is_null, |el| el.italic())
-                                                        .child(cell.text),
-                                                )
-                                                .context_menu(move |menu, _, _| {
-                                                    let v1 = view_cell.clone();
-                                                    let v2 = view_cell.clone();
-                                                    let v3 = view_cell.clone();
-                                                    let v4 = view_cell.clone();
-                                                    let v5 = view_cell.clone();
-                                                    let v6 = view_cell.clone();
-                                                    let mut m = menu
-                                                        .item(PopupMenuItem::new("Copy Cell").on_click(
-                                                            move |_, _, cx| {
-                                                                let _ = v1.update(cx, |ws, cx| {
-                                                                    ws.copy_cell_at(
-                                                                        visible_idx,
-                                                                        c_idx,
-                                                                        cx,
-                                                                    );
-                                                                });
-                                                            },
-                                                        ))
-                                                        .item(
-                                                            PopupMenuItem::new("Copy Row (TSV)")
-                                                                .on_click(move |_, _, cx| {
-                                                                    let _ = v2.update(cx, |ws, cx| {
-                                                                        ws.copy_row_tsv_at(
-                                                                            visible_idx,
-                                                                            cx,
-                                                                        );
-                                                                    });
-                                                                }),
-                                                        )
-                                                        .item(
-                                                            PopupMenuItem::new("Copy Row (JSON)")
-                                                                .on_click(move |_, _, cx| {
-                                                                    let _ = v3.update(cx, |ws, cx| {
-                                                                        ws.copy_row_json_at(
-                                                                            visible_idx,
-                                                                            cx,
-                                                                        );
-                                                                    });
-                                                                }),
-                                                        )
-                                                        .separator();
-
-                                                    if let Some(fv) = cell_filter_val.clone() {
-                                                        m = m.item(
-                                                            PopupMenuItem::new("Filter by Value")
-                                                                .on_click(move |_, window, cx| {
-                                                                    let _ = v4.update(cx, |ws, cx| {
-                                                                        ws.filter_by_value(
-                                                                            fv.clone(),
-                                                                            window,
-                                                                            cx,
-                                                                        );
-                                                                    });
-                                                                }),
-                                                        );
-                                                    }
-                                                    m.item(
-                                                        PopupMenuItem::new("Clear Filter").on_click(
-                                                            move |_, window, cx| {
-                                                                let _ = v5.update(cx, |ws, cx| {
-                                                                    ws.filter_by_value(
-                                                                        String::new(),
-                                                                        window,
-                                                                        cx,
-                                                                    );
-                                                                });
-                                                            },
-                                                        ),
-                                                    )
-                                                    .separator()
-                                                    .item(
-                                                        PopupMenuItem::new("Export Result to CSV")
-                                                            .on_click(move |_, _, cx| {
-                                                                let _ = v6.update(cx, |ws, cx| {
-                                                                    ws.export_csv(cx);
-                                                                });
-                                                            }),
-                                                    )
-                                                })
-                                        }))
-                                        .into_any_element(),
-                                );
-                            }
-                            rendered
-                        }),
-                    )
-                    .flex_1()
-                    .w(px(total_width));
-
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_x_scrollbar()
-                        .flex()
-                        .flex_col()
-                        .child(header)
-                        .child(list)
+                    DataTable::new(&tab.table)
+                        .stripe(true)
+                        .bordered(false)
+                        .header_row_height(px(36.0))
                         .into_any_element()
                 },
             ))
             .into_any_element()
     }
 
-    fn render_messages_view(&self, tab: &QueryTab) -> impl IntoElement {
+    fn render_messages_view(&self, tab: &QueryTab, cx: &App) -> impl IntoElement {
         let p = self.palette;
         let mut items: Vec<AnyElement> = Vec::new();
+        let (err_opt, affected_opt, dur_ms) = {
+            let buf = &tab.table.read(cx).delegate().buffer;
+            (buf.error.clone(), buf.rows_affected, buf.duration_ms)
+        };
 
-        if let Some(err) = &tab.result.error {
+        if let Some(err) = &err_opt {
             items.push(
                 div()
                     .p_3()
@@ -3967,7 +3720,7 @@ impl DbmngWorkspace {
             );
         }
 
-        if let Some(affected) = tab.result.rows_affected {
+        if let Some(affected) = affected_opt {
             items.push(
                 div()
                     .p_3()
@@ -3984,8 +3737,7 @@ impl DbmngWorkspace {
                             .text_size(px(12.5))
                             .text_color(p.fg_primary)
                             .child(format!(
-                                "Statement completed in {} ms · {} rows affected.",
-                                tab.result.duration_ms, affected
+                                "Statement completed in {dur_ms} ms · {affected} rows affected."
                             )),
                     )
                     .into_any_element(),
@@ -4136,7 +3888,10 @@ impl Render for DbmngWorkspace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
 
-        window_border().child(
+        window_border()
+            .shadow_size(px(0.0))
+            .resize_hit_size(px(4.0))
+            .child(
             div()
                 .key_context("DbmngWorkspace")
             .track_focus(&self.focus_handle)

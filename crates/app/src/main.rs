@@ -1,5 +1,7 @@
+mod assets;
 mod completion;
 mod connection_modal;
+mod result_table;
 mod runtime;
 mod theme;
 mod workspace;
@@ -11,6 +13,7 @@ use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 use tracing_subscriber::EnvFilter;
 
+use crate::assets::DbmngAssets;
 use crate::runtime::AppRuntime;
 use crate::workspace::{bind_workspace_keys, DbmngWorkspace};
 
@@ -28,7 +31,7 @@ fn main() {
     let credentials = Arc::new(CredentialStore::new(default_data_dir()));
 
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::AllAssets)
+        .with_assets(DbmngAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
             bind_workspace_keys(cx);

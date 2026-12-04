@@ -388,22 +388,19 @@ impl Render for ConnectionModal {
                 .child(Input::new(input).small())
         };
 
-        let engine_badge = |badge: &'static str, size_px: f32| {
+        let engine_badge = |engine: DatabaseEngine, size_px: f32| {
+            let path = match engine {
+                DatabaseEngine::Postgres => "engines/postgresql.svg",
+                DatabaseEngine::MySql => "engines/mysql.svg",
+            };
             div()
                 .w(px(size_px))
                 .h(px(size_px))
-                .rounded(px(4.0))
-                .bg(p.elevated)
-                .border_1()
-                .border_color(p.border_strong)
                 .flex()
                 .items_center()
                 .justify_center()
                 .flex_shrink_0()
-                .text_size(px(if size_px >= 24.0 { 10.5 } else { 9.0 }))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(p.accent)
-                .child(badge)
+                .child(svg().path(path).size(px(size_px)))
         };
 
         div()
@@ -526,7 +523,7 @@ impl Render for ConnectionModal {
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.select_engine(eng, window, cx);
                                             }))
-                                            .child(engine_badge(prov.badge, 24.0))
+                                            .child(engine_badge(prov.engine, 24.0))
                                             .child(
                                                 div()
                                                     .flex()
@@ -563,7 +560,7 @@ impl Render for ConnectionModal {
                                             .flex()
                                             .items_center()
                                             .gap_2()
-                                            .child(engine_badge(desc.badge, 24.0))
+                                            .child(engine_badge(desc.engine, 24.0))
                                             .child(
                                                 div()
                                                     .text_size(px(15.0))
