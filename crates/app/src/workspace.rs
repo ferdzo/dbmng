@@ -3573,43 +3573,55 @@ impl DbmngWorkspace {
                                     .unwrap_or_else(|| "default".into());
                                 el.child(
                                     div()
-                                        .id("ed-context-pill")
-                                        .focusable()
-                                        .h(px(24.0))
-                                        .px(px(6.0))
+                                        .relative()
                                         .min_w_0()
-                                        .rounded(px(4.0))
-                                        .hover(|s| s.bg(p.hover))
-                                        .focus(|s| s.border_1().border_color(p.accent))
-                                        .cursor_pointer()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(5.0))
-                                        .text_size(px(11.5))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.namespace_menu_open = !this.namespace_menu_open;
-                                            cx.notify();
-                                        }))
-                                        .child(self.render_engine_mark(live.config.engine))
                                         .child(
                                             div()
+                                                .id("ed-context-pill")
+                                                .focusable()
+                                                .h(px(24.0))
+                                                .px(px(6.0))
                                                 .min_w_0()
-                                                .truncate()
-                                                .text_color(p.fg_secondary)
-                                                .child(live.config.name.clone()),
+                                                .rounded(px(4.0))
+                                                .hover(|s| s.bg(p.hover))
+                                                .focus(|s| s.border_1().border_color(p.accent))
+                                                .cursor_pointer()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(5.0))
+                                                .text_size(px(11.5))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.namespace_menu_open =
+                                                        !this.namespace_menu_open;
+                                                    cx.notify();
+                                                }))
+                                                .child(self.render_engine_mark(live.config.engine))
+                                                .child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .text_color(p.fg_secondary)
+                                                        .child(live.config.name.clone()),
+                                                )
+                                                .child(div().text_color(p.fg_muted).child("/"))
+                                                .child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .text_color(p.fg_primary)
+                                                        .child(ns_label),
+                                                )
+                                                .child(
+                                                    Icon::new(IconName::ChevronDown)
+                                                        .size(px(11.0))
+                                                        .text_color(p.fg_muted),
+                                                ),
                                         )
-                                        .child(div().text_color(p.fg_muted).child("/"))
-                                        .child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .text_color(p.fg_primary)
-                                                .child(ns_label),
-                                        )
-                                        .child(
-                                            Icon::new(IconName::ChevronDown)
-                                                .size(px(11.0))
-                                                .text_color(p.fg_muted),
-                                        ),
+                                        .when(self.namespace_menu_open, |el| {
+                                            el.child(
+                                                deferred(self.render_namespace_menu(cx))
+                                                    .with_priority(1),
+                                            )
+                                        }),
                                 )
                             })
                             .when(active_live.is_none(), |el| {
@@ -4104,76 +4116,70 @@ impl DbmngWorkspace {
         }
 
         div()
-            .id("ns-menu-scrim")
+            .id("ns-menu-popup")
             .absolute()
-            .inset_0()
-            .on_click(cx.listener(|this, _, _, cx| {
+            .top(px(28.0))
+            .right_0()
+            .min_w(px(200.0))
+            .max_h(px(280.0))
+            .bg(p.overlay)
+            .border_1()
+            .border_color(p.border_strong)
+            .rounded(px(6.0))
+            .p_1()
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.namespace_menu_open = false;
                 cx.notify();
             }))
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .overflow_y_scrollbar()
             .child(
                 div()
-                    .id("ns-menu-popup")
-                    .absolute()
-                    .top(px(106.0))
-                    .right(px(16.0))
-                    .min_w(px(200.0))
-                    .max_h(px(280.0))
-                    .bg(p.overlay)
-                    .border_1()
-                    .border_color(p.border_strong)
-                    .rounded(px(6.0))
-                    .p_1()
-                    .shadow_lg()
-                    .flex()
-                    .flex_col()
-                    .on_click(|_, _, cx| cx.stop_propagation())
-                    .overflow_y_scrollbar()
-                    .child(
-                        div()
-                            .px_2()
-                            .py_1()
-                            .text_size(px(10.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.fg_muted)
-                            .child(match live.catalog.namespace_model {
-                                NamespaceModel::DatabaseAndSchema => "SWITCH SCHEMA",
-                                NamespaceModel::DatabaseAsSchema => "SWITCH DATABASE",
-                            }),
-                    )
-                    .children(options.into_iter().map(|ns| {
-                        let is_curr = ns == current_ns;
-                        let ns_click = ns.clone();
-                        div()
-                            .id(ElementId::Name(format!("ns-opt-{ns}").into()))
-                            .px_2()
-                            .py(px(5.0))
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .bg(if is_curr {
-                                p.selected
-                            } else {
-                                hsla(0.0, 0.0, 0.0, 0.0)
-                            })
-                            .hover(|s| s.bg(p.selected))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .text_size(px(12.0))
-                            .text_color(p.fg_primary)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.set_active_namespace(conn_id, ns_click.clone(), cx);
-                            }))
-                            .child(ns)
-                            .when(is_curr, |el| {
-                                el.child(
-                                    Icon::new(IconName::Check)
-                                        .size(px(12.0))
-                                        .text_color(p.accent),
-                                )
-                            })
-                    })),
+                    .px_2()
+                    .py_1()
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.fg_muted)
+                    .child(match live.catalog.namespace_model {
+                        NamespaceModel::DatabaseAndSchema => "SWITCH SCHEMA",
+                        NamespaceModel::DatabaseAsSchema => "SWITCH DATABASE",
+                    }),
             )
+            .children(options.into_iter().map(|ns| {
+                let is_curr = ns == current_ns;
+                let ns_click = ns.clone();
+                div()
+                    .id(ElementId::Name(format!("ns-opt-{ns}").into()))
+                    .px_2()
+                    .py(px(5.0))
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .bg(if is_curr {
+                        p.selected
+                    } else {
+                        hsla(0.0, 0.0, 0.0, 0.0)
+                    })
+                    .hover(|s| s.bg(p.selected))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_size(px(12.0))
+                    .text_color(p.fg_primary)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_active_namespace(conn_id, ns_click.clone(), cx);
+                    }))
+                    .child(ns)
+                    .when(is_curr, |el| {
+                        el.child(
+                            Icon::new(IconName::Check)
+                                .size(px(12.0))
+                                .text_color(p.accent),
+                        )
+                    })
+            }))
             .into_any_element()
     }
 
@@ -4625,9 +4631,6 @@ impl Render for DbmngWorkspace {
                     })),
             )
             .child(self.render_status_bar(cx))
-            .when(self.namespace_menu_open, |el| {
-                el.child(self.render_namespace_menu(cx))
-            })
             .when(self.palette_open, |el| el.child(self.render_command_palette(cx)))
             .when(self.save_dialog_tab.is_some(), |el| {
                 el.child(self.render_save_query_modal(cx))
