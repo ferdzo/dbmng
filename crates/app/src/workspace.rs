@@ -19,7 +19,9 @@ use dbmng_storage::{
     ThemePreference, WorkspaceState,
 };
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
+use gpui_kit::component::input::{
+    default_context_menu, Editor, EditorState, Input, InputEvent, InputState, Redo, Undo,
+};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{
@@ -2166,11 +2168,17 @@ impl DbmngWorkspace {
             )
             // SQL Code Editor
             .child(div().flex_1().min_h_0().p_1().when_some(active_tab, |el, tab| {
+                let editor_entity = tab.editor.clone();
                 el.child(
                     Editor::new(&tab.editor)
                         .bordered(false)
-                        .context_menu(|menu, _, _| {
+                        .context_menu(move |menu, _, cx| {
+                            let caps = editor_entity.read(cx).context_menu_capabilities();
+                            let menu = default_context_menu(menu, caps);
                             menu.separator()
+                                .menu("Undo", Box::new(Undo))
+                                .menu("Redo", Box::new(Redo))
+                                .separator()
                                 .menu("Run Statement at Cursor", Box::new(RunStatement))
                                 .menu("Run All Statements", Box::new(RunAll))
                                 .menu("Save Query", Box::new(SaveQueryAction))
