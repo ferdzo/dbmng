@@ -1,0 +1,35 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: dbmng-postgres
+    environment:
+      POSTGRES_USER: dbmng
+      POSTGRES_PASSWORD: dbmng_dev_password
+      POSTGRES_DB: dbmng_dev
+    ports:
+      - "15432:5432"
+    volumes:
+      - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dbmng -d dbmng_dev"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+
+  mysql:
+    image: mysql:8.4
+    container_name: dbmng-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: root_dev_password
+      MYSQL_DATABASE: dbmng_dev
+      MYSQL_USER: dbmng
+      MYSQL_PASSWORD: dbmng_dev_password
+    ports:
+      - "13306:3306"
+    volumes:
+      - ./docker/mysql/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-udbmng", "-pdbmng_dev_password"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
