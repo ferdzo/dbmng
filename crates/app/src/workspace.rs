@@ -25,7 +25,9 @@ use gpui_kit::component::input::{
 };
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::{h_resizable, resizable_panel, v_resizable, Icon, Sizable};
+use gpui_kit::component::{
+    h_resizable, resizable_panel, v_resizable, window_border, Icon, Sizable, TitleBar,
+};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use uuid::Uuid;
@@ -1645,87 +1647,88 @@ impl DbmngWorkspace {
                 .child(label)
         };
 
-        div()
-            .h(px(36.0))
-            .px_3()
-            .bg(p.toolbar)
-            .border_b_1()
-            .border_color(p.border_default)
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            // Left: App name + Menu bar
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.fg_primary)
-                            .pr_2()
-                            .child("dbmng"),
-                    )
-                    .child(menu_btn("menu-file", "File", TopMenu::File))
-                    .child(menu_btn("menu-view", "View", TopMenu::View))
-                    .child(menu_btn("menu-db", "Database", TopMenu::Database))
-                    .child(menu_btn("menu-query", "Query", TopMenu::Query)),
-            )
-            // Center: Command palette trigger (per Graphite v0.2.0 reference)
-            .child(
-                div()
-                    .id("tb-command-trigger")
-                    .w(px(280.0))
-                    .h(px(24.0))
-                    .px_3()
-                    .rounded(px(4.0))
-                    .bg(p.editor)
-                    .border_1()
-                    .border_color(p.border_default)
-                    .hover(|s| s.border_color(p.border_strong).bg(p.hover))
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .text_size(px(11.5))
-                    .text_color(p.fg_muted)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_menu = None;
-                        this.open_command_palette(window, cx);
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(Icon::new(IconName::Search).size(px(12.0)))
-                            .child("Search anything..."),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(10.5))
-                            .text_color(p.fg_muted)
-                            .child("Ctrl K"),
+        TitleBar::new().child(
+            div()
+                .flex_1()
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                // Left: App name + Menu bar
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.fg_primary)
+                                .pr_2()
+                                .child("dbmng"),
+                        )
+                        .child(menu_btn("menu-file", "File", TopMenu::File))
+                        .child(menu_btn("menu-view", "View", TopMenu::View))
+                        .child(menu_btn("menu-db", "Database", TopMenu::Database))
+                        .child(menu_btn("menu-query", "Query", TopMenu::Query)),
+                )
+                // Center: Command palette trigger (per Graphite v0.2.0 reference)
+                .child(
+                    div()
+                        .id("tb-command-trigger")
+                        .w(px(280.0))
+                        .h(px(24.0))
+                        .px_3()
+                        .rounded(px(4.0))
+                        .bg(p.editor)
+                        .border_1()
+                        .border_color(p.border_default)
+                        .hover(|s| s.border_color(p.border_strong).bg(p.hover))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .text_size(px(11.5))
+                        .text_color(p.fg_muted)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_menu = None;
+                            this.open_command_palette(window, cx);
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(Icon::new(IconName::Search).size(px(12.0)))
+                                .child("Search anything..."),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(p.fg_muted)
+                                .child("Ctrl K"),
+                        ),
+                )
+                // Right: quick theme toggle (followed automatically by TitleBar's Min/Max/Close buttons)
+                .child(
+                    div().pr_2().child(
+                        Button::new("tb-theme-toggle")
+                            .ghost()
+                            .xsmall()
+                            .icon(if p.is_dark {
+                                IconName::Sun
+                            } else {
+                                IconName::Moon
+                            })
+                            .tooltip("Toggle Dark / Light Theme")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_theme(window, cx);
+                            })),
                     ),
-            )
-            // Right: quick theme toggle
-            .child(
-                Button::new("tb-theme-toggle")
-                    .ghost()
-                    .xsmall()
-                    .icon(if p.is_dark {
-                        IconName::Sun
-                    } else {
-                        IconName::Moon
-                    })
-                    .tooltip("Toggle Dark / Light Theme")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.toggle_theme(window, cx);
-                    })),
-            )
+                ),
+        )
     }
 
     fn render_top_menu_dropdown(&self, menu: TopMenu, cx: &mut Context<Self>) -> impl IntoElement {
@@ -4068,8 +4071,9 @@ impl Render for DbmngWorkspace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
 
-        div()
-            .key_context("DbmngWorkspace")
+        window_border().child(
+            div()
+                .key_context("DbmngWorkspace")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &RunStatement, _, cx| {
                 this.run_statement_at_cursor(cx);
@@ -4190,7 +4194,8 @@ impl Render for DbmngWorkspace {
                 el.child(self.render_top_menu_dropdown(menu, cx))
             })
             .when(self.palette_open, |el| el.child(self.render_command_palette(cx)))
-            .when_some(self.connection_modal.clone(), |el, modal| el.child(modal))
+            .when_some(self.connection_modal.clone(), |el, modal| el.child(modal)),
+        )
     }
 }
 

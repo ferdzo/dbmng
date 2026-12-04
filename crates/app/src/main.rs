@@ -7,6 +7,7 @@ mod workspace;
 use std::sync::{Arc, Mutex};
 
 use dbmng_storage::{default_data_dir, CredentialStore, LocalStore};
+use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 use tracing_subscriber::EnvFilter;
 
@@ -35,11 +36,8 @@ fn main() {
             let bounds = Bounds::centered(None, size(px(1360.0), px(860.0)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("dbmng — Native Database IDE".into()),
-                    ..Default::default()
-                }),
-                ..Default::default()
+                window_min_size: Some(size(px(800.0), px(540.0))),
+                ..TitleBar::window_options()
             };
 
             let rt = Arc::clone(&runtime);
