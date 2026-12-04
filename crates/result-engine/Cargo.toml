@@ -6,7 +6,6 @@ license.workspace = true
 
 [dependencies]
 dbmng-database.workspace = true
-base64.workspace = true
 csv.workspace = true
 serde.workspace = true
 tokio.workspace = true
