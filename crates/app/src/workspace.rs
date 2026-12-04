@@ -1691,9 +1691,9 @@ impl DbmngWorkspace {
     // --- Graphite v0.2.0 UI Rendering ---
 
     fn render_engine_mark(&self, engine: DatabaseEngine) -> impl IntoElement {
-        let path = match engine {
-            DatabaseEngine::Postgres => "engines/postgresql.svg",
-            DatabaseEngine::MySql => "engines/mysql.svg",
+        let (path, brand_color): (&str, Hsla) = match engine {
+            DatabaseEngine::Postgres => ("engines/postgresql.svg", rgb(0x5294E2).into()),
+            DatabaseEngine::MySql => ("engines/mysql.svg", rgb(0x00A8C6).into()),
         };
         div()
             .w(px(16.0))
@@ -1702,7 +1702,7 @@ impl DbmngWorkspace {
             .items_center()
             .justify_center()
             .flex_shrink_0()
-            .child(svg().path(path).size(px(16.0)))
+            .child(svg().path(path).size(px(16.0)).text_color(brand_color))
     }
 
     fn render_titlebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1761,17 +1761,17 @@ impl DbmngWorkspace {
                         .child(menu_btn("menu-db", "Database", TopMenu::Database))
                         .child(menu_btn("menu-query", "Query", TopMenu::Query)),
                 )
-                // Center: Command palette trigger (per Graphite v0.2.0 reference)
+                // Center: Sleek Zed-style command palette search bar
                 .child(
                     div()
                         .id("tb-command-trigger")
-                        .w(px(280.0))
+                        .w(px(320.0))
                         .h(px(24.0))
-                        .px_3()
-                        .rounded(px(4.0))
-                        .bg(p.editor)
+                        .px(px(10.0))
+                        .rounded(px(6.0))
+                        .bg(p.editor.opacity(0.85))
                         .border_1()
-                        .border_color(p.border_default)
+                        .border_color(p.border_subtle)
                         .hover(|s| s.border_color(p.border_strong).bg(p.hover))
                         .cursor_pointer()
                         .flex()
@@ -1789,12 +1789,16 @@ impl DbmngWorkspace {
                                 .items_center()
                                 .gap(px(6.0))
                                 .child(Icon::new(IconName::Search).size(px(12.0)))
-                                .child("Search anything..."),
+                                .child("Search tables, connections, commands..."),
                         )
                         .child(
                             div()
-                                .text_size(px(10.5))
-                                .text_color(p.fg_muted)
+                                .px(px(5.0))
+                                .py(px(1.0))
+                                .rounded(px(3.0))
+                                .bg(p.elevated)
+                                .text_size(px(10.0))
+                                .text_color(p.fg_secondary)
                                 .child("Ctrl K"),
                         ),
                 )
@@ -2272,13 +2276,13 @@ impl DbmngWorkspace {
             let cfg_menu_edit = cfg.clone();
             let view_conn = cx.entity().downgrade();
 
-            // Connection row (depth 0, 22px height, 16x16 engine mark per Graphite v0.2.0)
+            // Connection row (depth 0, 26px comfortable modern row + visible SVG logo)
             nodes.push(
                 div()
                     .id(ElementId::Name(format!("tree-conn-{conn_id}").into()))
-                    .h(px(22.0))
+                    .h(px(26.0))
                     .px_2()
-                    .rounded(px(4.0))
+                    .rounded(px(5.0))
                     .cursor_pointer()
                     .bg(if is_selected {
                         p.selected
@@ -3030,15 +3034,18 @@ impl DbmngWorkspace {
             .flex()
             .flex_col()
             .bg(p.editor)
-            // 1. Document Tab Bar (32px, Graphite v0.2.0: top 2px accent bar + dirty dot -> close on hover)
+            // 1. Modern Document Tab Bar (34px, clean borderless pills + subtle active surface)
             .child(
                 div()
-                    .h(px(32.0))
+                    .h(px(34.0))
+                    .px_1()
+                    .pt(px(3.0))
                     .bg(p.panel)
                     .border_b_1()
-                    .border_color(p.border_default)
+                    .border_color(p.border_subtle)
                     .flex()
                     .items_center()
+                    .gap(px(2.0))
                     .children(self.tabs.iter().enumerate().map(|(idx, tab)| {
                         let is_active = idx == self.active_tab_idx;
                         let is_dirty = tab.dirty;
@@ -3049,13 +3056,13 @@ impl DbmngWorkspace {
                             .group(tab_group.clone())
                             .h_full()
                             .px(px(10.0))
-                            .border_r_1()
-                            .border_color(p.border_default)
+                            .rounded_t(px(6.0))
                             .when(is_active, |el| {
                                 el.bg(p.editor).border_t_2().border_color(p.accent)
                             })
                             .when(!is_active, |el| {
-                                el.bg(p.panel).hover(|s| s.bg(p.hover))
+                                el.bg(hsla(0.0, 0.0, 0.0, 0.0))
+                                    .hover(|s| s.bg(p.hover.opacity(0.7)))
                             })
                             .cursor_pointer()
                             .flex()
@@ -3315,32 +3322,22 @@ impl DbmngWorkspace {
                                 el.child(
                                     div()
                                         .h(px(24.0))
-                                        .px_2()
-                                        .rounded(px(4.0))
-                                        .border_1()
-                                        .border_color(p.border_default)
-                                        .bg(p.editor)
+                                        .px(px(8.0))
+                                        .rounded(px(5.0))
+                                        .bg(p.elevated.opacity(0.75))
                                         .flex()
                                         .items_center()
                                         .gap(px(6.0))
-                                        .text_size(px(12.0))
-                                        .text_color(p.fg_secondary)
+                                        .text_size(px(11.5))
                                         .child(self.render_engine_mark(live.config.engine))
-                                        .child(live.config.name.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .h(px(24.0))
-                                        .px_2()
-                                        .rounded(px(4.0))
-                                        .border_1()
-                                        .border_color(p.border_default)
-                                        .bg(p.editor)
-                                        .flex()
-                                        .items_center()
-                                        .text_size(px(12.0))
-                                        .text_color(p.fg_muted)
-                                        .child(ns_label),
+                                        .child(
+                                            div()
+                                                .text_color(p.fg_primary)
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child(live.config.name.clone()),
+                                        )
+                                        .child(div().text_color(p.fg_muted).child("/"))
+                                        .child(div().text_color(p.fg_secondary).child(ns_label)),
                                 )
                             })
                             .when(active_live.is_none(), |el| {

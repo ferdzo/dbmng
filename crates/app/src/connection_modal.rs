@@ -389,9 +389,9 @@ impl Render for ConnectionModal {
         };
 
         let engine_badge = |engine: DatabaseEngine, size_px: f32| {
-            let path = match engine {
-                DatabaseEngine::Postgres => "engines/postgresql.svg",
-                DatabaseEngine::MySql => "engines/mysql.svg",
+            let (path, brand_color): (&str, Hsla) = match engine {
+                DatabaseEngine::Postgres => ("engines/postgresql.svg", rgb(0x5294E2).into()),
+                DatabaseEngine::MySql => ("engines/mysql.svg", rgb(0x00A8C6).into()),
             };
             div()
                 .w(px(size_px))
@@ -400,7 +400,7 @@ impl Render for ConnectionModal {
                 .items_center()
                 .justify_center()
                 .flex_shrink_0()
-                .child(svg().path(path).size(px(size_px)))
+                .child(svg().path(path).size(px(size_px)).text_color(brand_color))
         };
 
         div()
