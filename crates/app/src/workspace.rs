@@ -753,19 +753,12 @@ impl DbmngWorkspace {
         let Some(live) = self.live_connections.get_mut(&conn_id) else {
             return;
         };
-        let engine = live.config.engine;
-        let sql = match engine {
-            DatabaseEngine::Postgres => {
-                format!("SET search_path TO {}", engine.quote_identifier(&namespace))
-            }
-            DatabaseEngine::MySql => {
-                format!("USE {}", engine.quote_identifier(&namespace))
-            }
-        };
+        let is_db_as_schema =
+            live.session.capabilities().namespace_model == NamespaceModel::DatabaseAsSchema;
 
         if let Some(info) = live.session_info.as_mut() {
             info.current_namespace = Some(namespace.clone());
-            if engine == DatabaseEngine::MySql {
+            if is_db_as_schema {
                 info.current_database = Some(namespace.clone());
             }
         }
@@ -778,25 +771,7 @@ impl DbmngWorkspace {
         cx.spawn(async move |this, cx| {
             let (tx, rx) = tokio::sync::oneshot::channel();
             rt.rt.spawn(async move {
-                let res = match session.execute_query(&sql, QueryOptions::default()).await {
-                    Ok(mut h) => {
-                        let mut err = None;
-                        while let Some(ev) = h.events.recv().await {
-                            if let QueryEvent::Error(e) = ev {
-                                err = Some(e);
-                                break;
-                            }
-                            if matches!(ev, QueryEvent::Complete { .. }) {
-                                break;
-                            }
-                        }
-                        match err {
-                            Some(e) => Err(e),
-                            None => Ok(()),
-                        }
-                    }
-                    Err(e) => Err(e),
-                };
+                let res = session.switch_namespace(&namespace).await;
                 let info = session.session_info().await.ok();
                 let _ = tx.send((res, info));
             });
@@ -1774,9 +1749,10 @@ impl DbmngWorkspace {
     // --- Graphite v0.2.0 UI Rendering ---
 
     fn render_engine_mark(&self, engine: DatabaseEngine) -> impl IntoElement {
-        let (path, brand_color): (&str, Hsla) = match engine {
-            DatabaseEngine::Postgres => ("engines/postgresql.svg", rgb(0x5294E2).into()),
-            DatabaseEngine::MySql => ("engines/mysql.svg", rgb(0x00A8C6).into()),
+        let desc = self.runtime.registry.descriptor(engine);
+        let (path, brand_color): (&str, Hsla) = match desc {
+            Some(d) => (d.icon_asset, rgb(d.brand_color_hex).into()),
+            None => ("engines/postgresql.svg", self.palette.fg_muted),
         };
         div()
             .w(px(16.0))

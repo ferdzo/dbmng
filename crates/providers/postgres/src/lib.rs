@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use dbmng_database::{
     CatalogProvider, ConnectionConfig, ConnectionCredentials, DatabaseCapabilities, DatabaseEngine,
-    DatabaseInfo, DatabaseProvider, DatabaseSession, DbResult, NamespaceInfo,
+    DatabaseInfo, DatabaseProvider, DatabaseSession, DbResult, NamespaceInfo, ProviderDescriptor,
     QueryCanceller, QueryEvent, QueryExecutionHandle, QueryOptions, RoutineInfo, SessionInfo,
     TableDetails, TableInfo, TlsMode, TransactionState,
 };
@@ -332,6 +332,18 @@ impl DatabaseSession for PostgresSession {
         Ok(())
     }
 
+    async fn switch_namespace(&self, namespace: &str) -> DbResult<()> {
+        let sql = format!(
+            "SET search_path TO {}",
+            DatabaseEngine::Postgres.quote_identifier(namespace)
+        );
+        self.client
+            .batch_execute(&sql)
+            .await
+            .map_err(map_pg_error)?;
+        Ok(())
+    }
+
     async fn close(&self) -> DbResult<()> {
         Ok(())
     }
@@ -427,8 +439,18 @@ impl DatabaseProvider for PostgresProvider {
         DatabaseEngine::Postgres
     }
 
-    fn capabilities(&self) -> DatabaseCapabilities {
-        DatabaseCapabilities::postgres()
+    fn descriptor(&self) -> ProviderDescriptor {
+        ProviderDescriptor {
+            engine: DatabaseEngine::Postgres,
+            display_name: "PostgreSQL",
+            description: "Relational database",
+            aliases: &["postgres", "postgresql", "pg", "psql"],
+            icon_asset: "engines/postgresql.svg",
+            brand_color_hex: 0x5294E2,
+            default_port: 5432,
+            default_username: "postgres",
+            capabilities: DatabaseCapabilities::postgres(),
+        }
     }
 
     async fn test_connection(

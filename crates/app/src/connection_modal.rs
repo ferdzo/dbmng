@@ -2,7 +2,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use dbmng_database::{
-    ConnectionConfig, ConnectionCredentials, DatabaseEngine, TlsConfig, TlsMode,
+    ConnectionConfig, ConnectionCredentials, DatabaseEngine, ProviderDescriptor, TlsConfig,
+    TlsMode,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -31,38 +32,6 @@ enum FormTab {
     General,
     Tls,
 }
-
-#[derive(Debug, Clone)]
-struct ProviderDescriptor {
-    engine: DatabaseEngine,
-    name: &'static str,
-    badge: &'static str,
-    description: &'static str,
-    aliases: &'static [&'static str],
-    default_port: u16,
-    default_user: &'static str,
-}
-
-const PROVIDERS: &[ProviderDescriptor] = &[
-    ProviderDescriptor {
-        engine: DatabaseEngine::Postgres,
-        name: "PostgreSQL",
-        badge: "PG",
-        description: "Relational database",
-        aliases: &["postgres", "postgresql", "pg", "psql"],
-        default_port: 5432,
-        default_user: "postgres",
-    },
-    ProviderDescriptor {
-        engine: DatabaseEngine::MySql,
-        name: "MySQL",
-        badge: "MY",
-        description: "Relational database",
-        aliases: &["mysql", "mariadb", "my"],
-        default_port: 3306,
-        default_user: "root",
-    },
-];
 
 #[derive(Debug, Clone)]
 struct ProviderDraft {
@@ -125,6 +94,20 @@ impl ConnectionModal {
                     cfg.username,
                     pwd.unwrap_or_default(),
                     cfg.tls.ca_cert_path.unwrap_or_default(),
+                )
+            } else if let Some(default_desc) = runtime.registry.descriptors().into_iter().next() {
+                (
+                    None,
+                    default_desc.engine,
+                    TlsMode::Prefer,
+                    false,
+                    format!("Local {}", default_desc.display_name),
+                    "127.0.0.1".to_string(),
+                    default_desc.default_port.to_string(),
+                    String::new(),
+                    default_desc.default_username.to_string(),
+                    String::new(),
+                    String::new(),
                 )
             } else {
                 (
@@ -191,11 +174,8 @@ impl ConnectionModal {
         }
     }
 
-    fn descriptor(&self) -> &'static ProviderDescriptor {
-        PROVIDERS
-            .iter()
-            .find(|p| p.engine == self.engine)
-            .unwrap_or(&PROVIDERS[0])
+    fn descriptor(&self) -> Option<ProviderDescriptor> {
+        self.runtime.registry.descriptor(self.engine)
     }
 
     fn select_engine(&mut self, next: DatabaseEngine, window: &mut Window, cx: &mut Context<Self>) {
@@ -222,11 +202,24 @@ impl ConnectionModal {
             .get(&next)
             .cloned()
             .unwrap_or_else(|| ProviderDraft {
-                name: format!("Local {}", desc.name),
+                name: format!(
+                    "Local {}",
+                    desc.as_ref()
+                        .map(|d| d.display_name)
+                        .unwrap_or(next.display_name())
+                ),
                 host: "127.0.0.1".into(),
-                port: desc.default_port.to_string(),
+                port: desc
+                    .as_ref()
+                    .map(|d| d.default_port)
+                    .unwrap_or_else(|| next.default_port())
+                    .to_string(),
                 database: String::new(),
-                username: desc.default_user.into(),
+                username: desc
+                    .as_ref()
+                    .map(|d| d.default_username)
+                    .unwrap_or("")
+                    .into(),
                 tls_mode: TlsMode::Prefer,
                 read_only: false,
                 ca_cert: String::new(),
@@ -369,11 +362,14 @@ impl Render for ConnectionModal {
         };
 
         let query = self.search_query.trim().to_ascii_lowercase();
-        let visible_providers: Vec<&ProviderDescriptor> = PROVIDERS
-            .iter()
+        let visible_providers: Vec<ProviderDescriptor> = self
+            .runtime
+            .registry
+            .descriptors()
+            .into_iter()
             .filter(|prov| {
                 query.is_empty()
-                    || prov.name.to_ascii_lowercase().contains(&query)
+                    || prov.display_name.to_ascii_lowercase().contains(&query)
                     || prov.description.to_ascii_lowercase().contains(&query)
                     || prov.aliases.iter().any(|a| a.contains(&query))
             })
@@ -388,11 +384,8 @@ impl Render for ConnectionModal {
                 .child(Input::new(input).small())
         };
 
-        let engine_badge = |engine: DatabaseEngine, size_px: f32| {
-            let (path, brand_color): (&str, Hsla) = match engine {
-                DatabaseEngine::Postgres => ("engines/postgresql.svg", rgb(0x5294E2).into()),
-                DatabaseEngine::MySql => ("engines/mysql.svg", rgb(0x00A8C6).into()),
-            };
+        let engine_badge = |icon_asset: &'static str, brand_color_hex: u32, size_px: f32| {
+            let brand_color: Hsla = rgb(brand_color_hex).into();
             div()
                 .w(px(size_px))
                 .h(px(size_px))
@@ -400,7 +393,7 @@ impl Render for ConnectionModal {
                 .items_center()
                 .justify_center()
                 .flex_shrink_0()
-                .child(svg().path(path).size(px(size_px)).text_color(brand_color))
+                .child(svg().path(icon_asset).size(px(size_px)).text_color(brand_color))
         };
 
         div()
@@ -497,7 +490,7 @@ impl Render for ConnectionModal {
                                         let is_sel = self.engine == eng;
                                         div()
                                             .id(ElementId::Name(
-                                                format!("prov-{}", prov.badge).into(),
+                                                format!("prov-{}", prov.display_name).into(),
                                             ))
                                             .h(px(48.0))
                                             .px_2()
@@ -523,7 +516,11 @@ impl Render for ConnectionModal {
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.select_engine(eng, window, cx);
                                             }))
-                                            .child(engine_badge(prov.engine, 24.0))
+                                            .child(engine_badge(
+                                                prov.icon_asset,
+                                                prov.brand_color_hex,
+                                                24.0,
+                                            ))
                                             .child(
                                                 div()
                                                     .flex()
@@ -534,7 +531,7 @@ impl Render for ConnectionModal {
                                                             .text_size(px(12.5))
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(p.fg_primary)
-                                                            .child(prov.name),
+                                                            .child(prov.display_name),
                                                     )
                                                     .child(
                                                         div()
@@ -560,13 +557,23 @@ impl Render for ConnectionModal {
                                             .flex()
                                             .items_center()
                                             .gap_2()
-                                            .child(engine_badge(desc.engine, 24.0))
+                                            .when_some(desc.as_ref(), |el, d| {
+                                                el.child(engine_badge(
+                                                    d.icon_asset,
+                                                    d.brand_color_hex,
+                                                    24.0,
+                                                ))
+                                            })
                                             .child(
                                                 div()
                                                     .text_size(px(15.0))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(p.fg_primary)
-                                                    .child(desc.name),
+                                                    .child(
+                                                        desc.as_ref()
+                                                            .map(|d| d.display_name)
+                                                            .unwrap_or(self.engine.display_name()),
+                                                    ),
                                             ),
                                     )
                                     // General | TLS tabs
