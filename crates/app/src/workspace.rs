@@ -24,6 +24,7 @@ use gpui_kit::component::input::{
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::table::{DataTable, TableState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     h_resizable, resizable_panel, v_resizable, window_border, Icon, Sizable, TitleBar,
 };
@@ -112,6 +113,7 @@ enum ResultsViewTab {
 
 struct QueryTab {
     id: Uuid,
+    saved_query_id: Option<Uuid>,
     title: String,
     editor: Entity<EditorState>,
     dirty: bool,
@@ -171,6 +173,11 @@ pub struct DbmngWorkspace {
 
     // Modal & transient status
     connection_modal: Option<Entity<ConnectionModal>>,
+    /// `(tab_idx, close_after_save)` when the Save Query dialog is open.
+    save_dialog_tab: Option<(usize, bool)>,
+    save_name_input: Entity<InputState>,
+    /// Tab index awaiting dirty-close confirmation.
+    pending_close_tab: Option<usize>,
     status_message: Option<String>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -185,7 +192,7 @@ impl DbmngWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (mut connections, preferences, ws_state, saved_queries, query_history) = {
+        let (connections, preferences, ws_state, saved_queries, query_history) = {
             let guard = store.lock().unwrap();
             let conns = guard.list_connections().unwrap_or_default();
             let prefs = guard.load_preferences().unwrap_or_default();
@@ -194,34 +201,6 @@ impl DbmngWorkspace {
             let hist = guard.list_history(100).unwrap_or_default();
             (conns, prefs, ws, saved, hist)
         };
-
-        // Seed default Docker dev connections on first launch
-        if connections.is_empty() {
-            let pg = ConnectionConfig::new(
-                "Local PostgreSQL",
-                DatabaseEngine::Postgres,
-                "127.0.0.1",
-                15432,
-                "dbmng",
-                Some("dbmng_dev".into()),
-            );
-            let my = ConnectionConfig::new(
-                "Local MySQL",
-                DatabaseEngine::MySql,
-                "127.0.0.1",
-                13306,
-                "dbmng",
-                Some("dbmng_dev".into()),
-            );
-            if let Ok(guard) = store.lock() {
-                let _ = guard.save_connection(&pg);
-                let _ = guard.save_connection(&my);
-            }
-            let _ = credentials.set_password(&pg.credential_key(), "dbmng_dev_password");
-            let _ = credentials.set_password(&my.credential_key(), "dbmng_dev_password");
-            connections.push(pg);
-            connections.push(my);
-        }
 
         let palette = apply_graphite_theme(preferences.theme, Some(window), cx);
 
@@ -247,6 +226,16 @@ impl DbmngWorkspace {
                 cx.notify();
             }
             _ => {}
+        });
+
+        let save_name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Query name..."));
+        let sub_save_name = cx.subscribe(&save_name_input, |this, _, event, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                // Handled via Enter in Save button / modal; keep state synced
+                this.status_message = None;
+                cx.notify();
+            }
         });
 
         let completion_state = CompletionState::new(DatabaseEngine::Postgres);
@@ -284,16 +273,19 @@ impl DbmngWorkspace {
             active_tab_idx: 0,
             completion_state,
             connection_modal: None,
+            save_dialog_tab: None,
+            save_name_input,
+            pending_close_tab: None,
             status_message: Some("Ready".into()),
             focus_handle,
-            _subscriptions: vec![sub_sidebar_filter, sub_palette_input],
+            _subscriptions: vec![sub_sidebar_filter, sub_palette_input, sub_save_name],
             _modal_sub: None,
         };
 
         if ws_state.tabs.is_empty() {
             workspace.add_tab(
                 "Query 1".into(),
-                "-- Press Ctrl+Enter to execute the statement at cursor\nSELECT * FROM users LIMIT 50;\n"
+                "-- Starter query — connect to a database in the sidebar, then press Ctrl+Enter to run\nSELECT 1 AS hello;\n"
                     .into(),
                 window,
                 cx,
@@ -308,6 +300,39 @@ impl DbmngWorkspace {
         }
 
         workspace
+    }
+
+    fn seed_docker_dev_connections(&mut self, cx: &mut Context<Self>) {
+        let pg = ConnectionConfig::new(
+            "Docker PostgreSQL",
+            DatabaseEngine::Postgres,
+            "127.0.0.1",
+            15432,
+            "dbmng",
+            Some("dbmng_dev".into()),
+        );
+        let my = ConnectionConfig::new(
+            "Docker MySQL",
+            DatabaseEngine::MySql,
+            "127.0.0.1",
+            13306,
+            "dbmng",
+            Some("dbmng_dev".into()),
+        );
+        if let Ok(guard) = self.store.lock() {
+            let _ = guard.save_connection(&pg);
+            let _ = guard.save_connection(&my);
+        }
+        let _ = self
+            .credentials
+            .set_password(&pg.credential_key(), "dbmng_dev_password");
+        let _ = self
+            .credentials
+            .set_password(&my.credential_key(), "dbmng_dev_password");
+        self.connections.push(pg);
+        self.connections.push(my);
+        self.status_message = Some("Added local Docker dev connections.".into());
+        cx.notify();
     }
 
     fn active_engine(&self) -> DatabaseEngine {
@@ -415,6 +440,7 @@ impl DbmngWorkspace {
         let diags = diagnose(&initial_sql, self.active_engine());
         self.tabs.push(QueryTab {
             id: tab_id,
+            saved_query_id: None,
             title,
             editor,
             dirty: false,
@@ -432,6 +458,19 @@ impl DbmngWorkspace {
     fn close_tab(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(tab) = self.tabs.get(idx) {
             let sql = tab.editor.read(cx).value().to_string();
+            if tab.dirty && !sql.trim().is_empty() {
+                self.pending_close_tab = Some(idx);
+                cx.notify();
+                return;
+            }
+        }
+        self.force_close_tab(idx, window, cx);
+    }
+
+    fn force_close_tab(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending_close_tab = None;
+        if let Some(tab) = self.tabs.get(idx) {
+            let sql = tab.editor.read(cx).value().to_string();
             if !sql.trim().is_empty() {
                 self.closed_tabs.push(ClosedTabSnapshot {
                     title: tab.title.clone(),
@@ -446,6 +485,7 @@ impl DbmngWorkspace {
             if let Some(tab) = self.tabs.first_mut() {
                 tab.editor.update(cx, |e, cx| e.set_value("", window, cx));
                 tab.dirty = false;
+                tab.saved_query_id = None;
                 let fresh = ResultBuffer::new(
                     self.preferences.max_buffered_rows,
                     self.preferences.page_size,
@@ -1362,19 +1402,69 @@ impl DbmngWorkspace {
         .detach();
     }
 
-    fn save_current_query(&mut self, cx: &mut Context<Self>) {
-        let Some(tab) = self.tabs.get_mut(self.active_tab_idx) else {
+    fn save_current_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_save_dialog(self.active_tab_idx, false, window, cx);
+    }
+
+    fn open_save_dialog(
+        &mut self,
+        tab_idx: usize,
+        close_after_save: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tabs.get(tab_idx) else {
             return;
         };
         let sql = tab.editor.read(cx).value().to_string();
         if sql.trim().is_empty() {
+            self.status_message = Some("Nothing to save — query tab is empty.".into());
+            cx.notify();
             return;
         }
-        let title = tab.title.clone();
+
+        // If already linked to a SavedQuery, update it in place without prompting.
+        if let Some(existing_id) = tab.saved_query_id {
+            let title = tab.title.clone();
+            self.commit_save_query(tab_idx, Some(existing_id), title, close_after_save, window, cx);
+            return;
+        }
+
+        let default_name = tab.title.clone();
+        self.save_dialog_tab = Some((tab_idx, close_after_save));
+        self.save_name_input
+            .update(cx, |s, cx| s.set_value(default_name, window, cx));
+        self.save_name_input
+            .update(cx, |s, cx| s.focus(window, cx));
+        cx.notify();
+    }
+
+    fn commit_save_query(
+        &mut self,
+        tab_idx: usize,
+        existing_id: Option<Uuid>,
+        name: String,
+        close_after_save: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let clean_name = name.trim().to_string();
+        if clean_name.is_empty() {
+            return;
+        }
+        let Some(tab) = self.tabs.get_mut(tab_idx) else {
+            self.save_dialog_tab = None;
+            return;
+        };
+        let sql = tab.editor.read(cx).value().to_string();
+        let id = existing_id.unwrap_or_else(Uuid::new_v4);
+        tab.saved_query_id = Some(id);
+        tab.title = clean_name.clone();
         tab.dirty = false;
+
         let saved = SavedQuery {
-            id: Uuid::new_v4(),
-            name: format!("{} ({})", title, Utc::now().format("%H:%M:%S")),
+            id,
+            name: clean_name,
             connection_id: self.active_connection_id,
             sql,
             updated_at: Utc::now(),
@@ -1383,8 +1473,14 @@ impl DbmngWorkspace {
             let _ = guard.save_query(&saved);
             self.saved_queries = guard.list_saved_queries().unwrap_or_default();
         }
-        self.status_message = Some(format!("Saved query '{}'", saved.name));
-        cx.notify();
+        self.save_dialog_tab = None;
+        self.status_message = Some(format!("Saved '{}' to Saved Queries", saved.name));
+        self.persist_workspace_state(cx);
+        if close_after_save {
+            self.force_close_tab(tab_idx, window, cx);
+        } else {
+            cx.notify();
+        }
     }
 
     fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1766,47 +1862,58 @@ impl DbmngWorkspace {
 
     fn render_titlebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
-        let menu_btn = |id: &'static str, label: &'static str, menu: TopMenu| {
+        let mut menu_btn = |id: &'static str, label: &'static str, menu: TopMenu| {
             let is_open = self.open_menu == Some(menu);
             div()
-                .id(id)
-                .px(px(7.0))
-                .py(px(3.0))
-                .rounded(px(4.0))
-                .cursor_pointer()
-                .text_size(px(12.0))
-                .bg(if is_open {
-                    p.selected
-                } else {
-                    hsla(0.0, 0.0, 0.0, 0.0)
+                .relative()
+                .child(
+                    div()
+                        .id(id)
+                        .focusable()
+                        .px(px(7.0))
+                        .py(px(3.0))
+                        .rounded(px(4.0))
+                        .cursor_pointer()
+                        .text_size(px(12.0))
+                        .bg(if is_open {
+                            p.selected
+                        } else {
+                            hsla(0.0, 0.0, 0.0, 0.0)
+                        })
+                        .text_color(if is_open { p.fg_primary } else { p.fg_secondary })
+                        .hover(|s| s.bg(p.hover).text_color(p.fg_primary))
+                        .focus(|s| s.border_1().border_color(p.accent))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_menu = if this.open_menu == Some(menu) {
+                                None
+                            } else {
+                                Some(menu)
+                            };
+                            cx.notify();
+                        }))
+                        .child(label),
+                )
+                .when(is_open, |el| {
+                    el.child(deferred(self.render_top_menu_dropdown(menu, cx)).with_priority(1))
                 })
-                .text_color(if is_open { p.fg_primary } else { p.fg_secondary })
-                .hover(|s| s.bg(p.hover).text_color(p.fg_primary))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.open_menu = if this.open_menu == Some(menu) {
-                        None
-                    } else {
-                        Some(menu)
-                    };
-                    cx.notify();
-                }))
-                .child(label)
         };
 
         TitleBar::new().child(
             div()
                 .flex_1()
+                .min_w_0()
                 .h_full()
                 .flex()
                 .items_center()
                 .justify_between()
                 .gap_3()
-                // Left: App name + Menu bar
+                // Left: App name + anchored Menu bar
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap_2()
+                        .gap_1()
+                        .flex_shrink_0()
                         .child(
                             div()
                                 .text_size(px(13.0))
@@ -1820,60 +1927,76 @@ impl DbmngWorkspace {
                         .child(menu_btn("menu-db", "Database", TopMenu::Database))
                         .child(menu_btn("menu-query", "Query", TopMenu::Query)),
                 )
-                // Center: Sleek Zed-style command palette search bar
+                // Center: Responsive command palette search bar that shrinks gracefully
                 .child(
                     div()
-                        .id("tb-command-trigger")
-                        .w(px(320.0))
-                        .h(px(24.0))
-                        .px(px(10.0))
-                        .rounded(px(6.0))
-                        .bg(p.editor.opacity(0.85))
-                        .border_1()
-                        .border_color(p.border_subtle)
-                        .hover(|s| s.border_color(p.border_strong).bg(p.hover))
-                        .cursor_pointer()
+                        .flex_1()
+                        .min_w_0()
                         .flex()
-                        .items_center()
-                        .justify_between()
-                        .text_size(px(11.5))
-                        .text_color(p.fg_muted)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_menu = None;
-                            this.open_command_palette(window, cx);
-                        }))
+                        .justify_center()
                         .child(
                             div()
+                                .id("tb-command-trigger")
+                                .focusable()
+                                .flex_1()
+                                .min_w(px(120.0))
+                                .max_w(px(340.0))
+                                .h(px(24.0))
+                                .px(px(10.0))
+                                .rounded(px(5.0))
+                                .bg(p.editor.opacity(0.85))
+                                .border_1()
+                                .border_color(p.border_subtle)
+                                .hover(|s| s.border_color(p.border_strong).bg(p.hover))
+                                .focus(|s| s.border_color(p.accent))
+                                .cursor_pointer()
+                                .overflow_hidden()
                                 .flex()
                                 .items_center()
-                                .gap(px(6.0))
-                                .child(Icon::new(IconName::Search).size(px(12.0)))
-                                .child("Search tables, connections, commands..."),
-                        )
-                        .child(
-                            div()
-                                .px(px(5.0))
-                                .py(px(1.0))
-                                .rounded(px(3.0))
-                                .bg(p.elevated)
-                                .text_size(px(10.0))
-                                .text_color(p.fg_secondary)
-                                .child("Ctrl K"),
+                                .justify_between()
+                                .gap_2()
+                                .text_size(px(11.5))
+                                .text_color(p.fg_muted)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_menu = None;
+                                    this.open_command_palette(window, cx);
+                                }))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .min_w_0()
+                                        .child(
+                                            Icon::new(IconName::Search)
+                                                .size(px(12.0))
+                                                .flex_shrink_0(),
+                                        )
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .child("Search tables, connections, commands..."),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px(px(5.0))
+                                        .py(px(1.0))
+                                        .rounded(px(3.0))
+                                        .bg(p.elevated)
+                                        .text_size(px(10.0))
+                                        .text_color(p.fg_secondary)
+                                        .child("Ctrl K"),
+                                ),
                         ),
-                )
-                // Right spacer so the command bar stays balanced next to TitleBar's window controls
-                .child(div().w(px(64.0))),
+                ),
         )
     }
 
     fn render_top_menu_dropdown(&self, menu: TopMenu, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
-        let left_offset = match menu {
-            TopMenu::File => 68.0,
-            TopMenu::View => 104.0,
-            TopMenu::Database => 148.0,
-            TopMenu::Query => 216.0,
-        };
 
         let item = |id: &'static str,
                     label: &'static str,
@@ -1921,9 +2044,9 @@ impl DbmngWorkspace {
                 rows.push(
                     item(
                         "m-save",
-                        "Save Query",
+                        "Save Query...",
                         "Ctrl+S",
-                        Box::new(|ws, _, cx| ws.save_current_query(cx)),
+                        Box::new(|ws, window, cx| ws.save_current_query(window, cx)),
                     )
                     .into_any_element(),
                 );
@@ -2063,31 +2186,25 @@ impl DbmngWorkspace {
         }
 
         div()
-            .id("top-menu-scrim")
+            .id("top-menu-popup")
             .absolute()
-            .inset_0()
-            .on_click(cx.listener(|this, _, _, cx| {
+            .top(px(28.0))
+            .left_0()
+            .min_w(px(230.0))
+            .bg(p.overlay)
+            .border_1()
+            .border_color(p.border_strong)
+            .rounded(px(6.0))
+            .p_1()
+            .shadow_md()
+            .flex()
+            .flex_col()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.open_menu = None;
                 cx.notify();
             }))
-            .child(
-                div()
-                    .id("top-menu-popup")
-                    .absolute()
-                    .top(px(38.0))
-                    .left(px(left_offset))
-                    .min_w(px(230.0))
-                    .bg(p.toolbar)
-                    .border_1()
-                    .border_color(p.border_default)
-                    .rounded(px(6.0))
-                    .p_1()
-                    .shadow_md()
-                    .flex()
-                    .flex_col()
-                    .on_click(|_, _, cx| cx.stop_propagation())
-                    .children(rows),
-            )
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .children(rows)
     }
 
     fn render_activity_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2095,10 +2212,12 @@ impl DbmngWorkspace {
 
         let rail_btn = |id: &'static str,
                         icon: IconName,
+                        label: &'static str,
                         active: bool,
                         on_click: Box<dyn Fn(&mut Self, &ClickEvent, &mut Window, &mut Context<Self>)>| {
             div()
                 .id(id)
+                .focusable()
                 .w_full()
                 .h(px(38.0))
                 .cursor_pointer()
@@ -2106,6 +2225,8 @@ impl DbmngWorkspace {
                 .flex()
                 .items_center()
                 .justify_center()
+                .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+                .focus(|s| s.border_1().border_color(p.accent))
                 .when(active, |el| {
                     el.border_l_2()
                         .border_color(p.accent)
@@ -2129,8 +2250,8 @@ impl DbmngWorkspace {
             .h_full()
             .flex_shrink_0()
             .bg(p.panel)
-            .rounded(px(6.0))
-            .overflow_hidden()
+            .border_r_1()
+            .border_color(p.border_subtle)
             .py_2()
             .flex()
             .flex_col()
@@ -2145,6 +2266,7 @@ impl DbmngWorkspace {
                     .child(rail_btn(
                         "act-explorer",
                         IconName::Database,
+                        "Database Explorer (Ctrl+B)",
                         self.sidebar_open && self.activity == ActivityView::Explorer,
                         Box::new(|this, _, _, cx| {
                             if this.activity == ActivityView::Explorer {
@@ -2159,6 +2281,7 @@ impl DbmngWorkspace {
                     .child(rail_btn(
                         "act-saved",
                         IconName::Bookmark,
+                        "Saved Queries",
                         self.sidebar_open && self.activity == ActivityView::Saved,
                         Box::new(|this, _, _, cx| {
                             if this.activity == ActivityView::Saved {
@@ -2173,6 +2296,7 @@ impl DbmngWorkspace {
                     .child(rail_btn(
                         "act-history",
                         IconName::Clock,
+                        "Query History",
                         self.sidebar_open && self.activity == ActivityView::History,
                         Box::new(|this, _, _, cx| {
                             if this.activity == ActivityView::History {
@@ -2187,6 +2311,7 @@ impl DbmngWorkspace {
                     .child(rail_btn(
                         "act-search",
                         IconName::Search,
+                        "Command Palette (Ctrl+K)",
                         self.palette_open,
                         Box::new(|this, _, window, cx| {
                             this.open_command_palette(window, cx);
@@ -2200,6 +2325,11 @@ impl DbmngWorkspace {
                         IconName::Sun
                     } else {
                         IconName::Moon
+                    },
+                    if p.is_dark {
+                        "Switch to Light Theme"
+                    } else {
+                        "Switch to Dark Theme"
                     },
                     false,
                     Box::new(|this, _, window, cx| {
@@ -2220,8 +2350,8 @@ impl DbmngWorkspace {
         div()
             .size_full()
             .bg(p.panel)
-            .rounded(px(6.0))
-            .overflow_hidden()
+            .border_r_1()
+            .border_color(p.border_subtle)
             .flex()
             .flex_col()
             // Sidebar header (32px)
@@ -2303,9 +2433,47 @@ impl DbmngWorkspace {
         if self.connections.is_empty() {
             return div()
                 .p_3()
-                .text_xs()
-                .text_color(p.fg_muted)
-                .child("No connections configured. Click + to add a PostgreSQL or MySQL server.")
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.fg_primary)
+                        .child("No database connections"),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(p.fg_muted)
+                        .child("Connect to a PostgreSQL or MySQL server to explore schemas and run queries."),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            Button::new("empty-new-conn")
+                                .primary()
+                                .xsmall()
+                                .icon(IconName::Plus)
+                                .label("New Connection")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_connection_modal(None, window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("empty-seed-docker")
+                                .ghost()
+                                .xsmall()
+                                .label("Add Local Docker Dev DBs")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.seed_docker_dev_connections(cx);
+                                })),
+                        ),
+                )
                 .into_any_element();
         }
 
@@ -2953,6 +3121,9 @@ impl DbmngWorkspace {
                     .hover(|s| s.bg(p.hover))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.add_tab(name.clone(), sql.clone(), window, cx);
+                        if let Some(tab) = this.tabs.last_mut() {
+                            tab.saved_query_id = Some(q_id);
+                        }
                     }))
                     .child(
                         div()
@@ -3230,6 +3401,7 @@ impl DbmngWorkspace {
                                 .ghost()
                                 .xsmall()
                                 .icon(IconName::Plus)
+                                .tooltip("New Query Tab (Ctrl+T)")
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     let n = this.tabs.len() + 1;
                                     this.add_tab(format!("Query {n}"), String::new(), window, cx);
@@ -3237,14 +3409,14 @@ impl DbmngWorkspace {
                         ),
                     ),
             )
-            // 2. Contextual Editor Toolbar (32px, Graphite v0.2.0)
+    // 2. Contextual Editor Toolbar (32px, simplified hierarchy)
             .child(
                 div()
                     .h(px(32.0))
                     .px_3()
-                    .bg(p.panel)
+                    .bg(p.editor)
                     .border_b_1()
-                    .border_color(p.border_default)
+                    .border_color(p.border_subtle)
                     .flex()
                     .items_center()
                     .justify_between()
@@ -3253,28 +3425,31 @@ impl DbmngWorkspace {
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
-                            // Tinted green Run action per Graphite reference.html
+                            .gap(px(6.0))
+                            .flex_shrink_0()
+                            // Primary Run action
                             .child(
                                 div()
                                     .id("ed-run")
-                                    .h(px(26.0))
+                                    .focusable()
+                                    .h(px(24.0))
                                     .px(px(10.0))
                                     .rounded(px(4.0))
-                                    .bg(p.success.opacity(0.14))
-                                    .hover(|s| s.bg(p.success.opacity(0.24)))
-                                    .active(|s| s.bg(p.success.opacity(0.32)))
+                                    .bg(p.success.opacity(0.16))
+                                    .hover(|s| s.bg(p.success.opacity(0.26)))
+                                    .active(|s| s.bg(p.success.opacity(0.34)))
+                                    .focus(|s| s.border_1().border_color(p.accent))
                                     .cursor_pointer()
                                     .flex()
                                     .items_center()
                                     .gap(px(5.0))
                                     .text_size(px(12.0))
-                                    .font_weight(FontWeight::MEDIUM)
+                                    .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(p.success)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.run_statement_at_cursor(cx);
                                     }))
-                                    .child(Icon::new(IconName::Play).size(px(13.0)))
+                                    .child(Icon::new(IconName::Play).size(px(12.5)))
                                     .child("Run"),
                             )
                             .child(
@@ -3282,6 +3457,7 @@ impl DbmngWorkspace {
                                     .ghost()
                                     .xsmall()
                                     .label("Run All")
+                                    .tooltip("Run all statements (Ctrl+Shift+Enter)")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.run_all_statements(cx);
                                     })),
@@ -3290,11 +3466,13 @@ impl DbmngWorkspace {
                                 el.child(
                                     div()
                                         .id("ed-stop")
-                                        .h(px(26.0))
+                                        .focusable()
+                                        .h(px(24.0))
                                         .px(px(8.0))
                                         .rounded(px(4.0))
                                         .bg(p.error.opacity(0.16))
                                         .hover(|s| s.bg(p.error.opacity(0.24)))
+                                        .focus(|s| s.border_1().border_color(p.accent))
                                         .cursor_pointer()
                                         .flex()
                                         .items_center()
@@ -3304,58 +3482,88 @@ impl DbmngWorkspace {
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.cancel_active_query(cx);
                                         }))
-                                        .child(Icon::new(IconName::Square).size(px(12.0)))
+                                        .child(Icon::new(IconName::Square).size(px(11.5)))
                                         .child("Stop"),
                                 )
                             })
-                            .child(div().w(px(1.0)).h(px(16.0)).bg(p.border_default))
+                            .child(div().w(px(1.0)).h(px(14.0)).bg(p.border_subtle))
                             .child(
                                 Button::new("ed-save")
                                     .ghost()
                                     .xsmall()
                                     .icon(IconName::Save)
                                     .label("Save")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.save_current_query(cx);
+                                    .tooltip("Save query to Saved Queries (Ctrl+S)")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.save_current_query(window, cx);
                                     })),
                             )
-                            .when(active_live.is_some(), |el| {
-                                el.child(div().w(px(1.0)).h(px(16.0)).bg(p.border_default))
-                                    .child(
+                            // Grouped, state-aware transaction controls
+                            .when_some(active_live, |el, live| {
+                                let tx_state = live
+                                    .session_info
+                                    .as_ref()
+                                    .map(|i| i.transaction_state)
+                                    .unwrap_or(TransactionState::Idle);
+                                let in_tx = tx_state != TransactionState::Idle;
+                                el.child(div().w(px(1.0)).h(px(14.0)).bg(p.border_subtle))
+                                    .child(if !in_tx {
                                         Button::new("ed-tx-begin")
                                             .ghost()
                                             .xsmall()
-                                            .label("BEGIN")
+                                            .label("Begin Tx")
+                                            .tooltip("Begin explicit transaction")
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.run_tx_command("BEGIN", cx);
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("ed-tx-commit")
-                                            .ghost()
-                                            .xsmall()
-                                            .label("COMMIT")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.run_tx_command("COMMIT", cx);
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("ed-tx-rollback")
-                                            .ghost()
-                                            .xsmall()
-                                            .label("ROLLBACK")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.run_tx_command("ROLLBACK", cx);
-                                            })),
-                                    )
+                                            }))
+                                            .into_any_element()
+                                    } else {
+                                        div()
+                                            .h(px(24.0))
+                                            .px(px(4.0))
+                                            .rounded(px(4.0))
+                                            .bg(p.warning.opacity(0.10))
+                                            .border_1()
+                                            .border_color(p.warning.opacity(0.30))
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(2.0))
+                                            .child(
+                                                div()
+                                                    .px(px(4.0))
+                                                    .text_size(px(11.0))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(p.warning)
+                                                    .child("TX"),
+                                            )
+                                            .child(
+                                                Button::new("ed-tx-commit")
+                                                    .ghost()
+                                                    .xsmall()
+                                                    .label("Commit")
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.run_tx_command("COMMIT", cx);
+                                                    })),
+                                            )
+                                            .child(
+                                                Button::new("ed-tx-rollback")
+                                                    .ghost()
+                                                    .xsmall()
+                                                    .label("Rollback")
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.run_tx_command("ROLLBACK", cx);
+                                                    })),
+                                            )
+                                            .into_any_element()
+                                    })
                             }),
                     )
-                    // Right side: explicit connection + namespace context chips
+                    // Right side: understated, shrink-safe connection + schema switcher
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .min_w_0()
                             .when_some(active_live, |el, live| {
                                 let ns_label = live
                                     .session_info
@@ -3366,15 +3574,17 @@ impl DbmngWorkspace {
                                 el.child(
                                     div()
                                         .id("ed-context-pill")
+                                        .focusable()
                                         .h(px(24.0))
-                                        .px(px(8.0))
-                                        .rounded(px(5.0))
-                                        .bg(p.elevated.opacity(0.75))
+                                        .px(px(6.0))
+                                        .min_w_0()
+                                        .rounded(px(4.0))
                                         .hover(|s| s.bg(p.hover))
+                                        .focus(|s| s.border_1().border_color(p.accent))
                                         .cursor_pointer()
                                         .flex()
                                         .items_center()
-                                        .gap(px(6.0))
+                                        .gap(px(5.0))
                                         .text_size(px(11.5))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.namespace_menu_open = !this.namespace_menu_open;
@@ -3383,12 +3593,18 @@ impl DbmngWorkspace {
                                         .child(self.render_engine_mark(live.config.engine))
                                         .child(
                                             div()
-                                                .text_color(p.fg_primary)
-                                                .font_weight(FontWeight::MEDIUM)
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_color(p.fg_secondary)
                                                 .child(live.config.name.clone()),
                                         )
                                         .child(div().text_color(p.fg_muted).child("/"))
-                                        .child(div().text_color(p.accent).child(ns_label))
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_color(p.fg_primary)
+                                                .child(ns_label),
+                                        )
                                         .child(
                                             Icon::new(IconName::ChevronDown)
                                                 .size(px(11.0))
@@ -3402,7 +3618,8 @@ impl DbmngWorkspace {
                                         .ghost()
                                         .xsmall()
                                         .icon(IconName::Plus)
-                                        .label("New Connection")
+                                        .label("Connect")
+                                        .tooltip("Add a database connection (Ctrl+N)")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.open_connection_modal(None, window, cx);
                                         })),
@@ -3494,14 +3711,15 @@ impl DbmngWorkspace {
             .bg(p.grid_bg)
             .flex()
             .flex_col()
-            // 1. Result / Messages Tab Bar (34px)
+            // 1. Result / Messages Tab Bar (32px, single top divider)
             .child(
                 div()
-                    .h(px(34.0))
+                    .h(px(32.0))
                     .px_3()
                     .bg(p.panel)
-                    .border_y_1()
-                    .border_color(p.border_default)
+                    .border_t_1()
+                    .border_b_1()
+                    .border_color(p.border_subtle)
                     .flex()
                     .items_center()
                     .justify_between()
@@ -3959,6 +4177,203 @@ impl DbmngWorkspace {
             .into_any_element()
     }
 
+    fn render_save_query_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette;
+        let Some((tab_idx, close_after_save)) = self.save_dialog_tab else {
+            return div().into_any_element();
+        };
+
+        div()
+            .id("save-query-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(hsla(0.0, 0.0, 0.0, 0.5))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.save_dialog_tab = None;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .id("save-query-dialog")
+                    .w(px(400.0))
+                    .max_w(relative(0.92))
+                    .bg(p.panel)
+                    .border_1()
+                    .border_color(p.border_strong)
+                    .rounded(px(6.0))
+                    .p_4()
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(px(14.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.fg_primary)
+                                    .child("Save Query"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(p.fg_muted)
+                                    .child("Saved to local Saved Queries library."),
+                            ),
+                    )
+                    .child(Input::new(&self.save_name_input).small())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                Button::new("save-dlg-cancel")
+                                    .ghost()
+                                    .small()
+                                    .label("Cancel")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.save_dialog_tab = None;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("save-dlg-confirm")
+                                    .primary()
+                                    .small()
+                                    .label(if close_after_save {
+                                        "Save & Close"
+                                    } else {
+                                        "Save"
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        let name = this.save_name_input.read(cx).value().to_string();
+                                        this.commit_save_query(
+                                            tab_idx,
+                                            None,
+                                            name,
+                                            close_after_save,
+                                            window,
+                                            cx,
+                                        );
+                                    })),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_close_confirm_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette;
+        let Some(tab_idx) = self.pending_close_tab else {
+            return div().into_any_element();
+        };
+        let title = self
+            .tabs
+            .get(tab_idx)
+            .map(|t| t.title.clone())
+            .unwrap_or_else(|| "Query".into());
+
+        div()
+            .id("close-confirm-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(hsla(0.0, 0.0, 0.0, 0.5))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.pending_close_tab = None;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .id("close-confirm-dialog")
+                    .w(px(400.0))
+                    .max_w(relative(0.92))
+                    .bg(p.panel)
+                    .border_1()
+                    .border_color(p.border_strong)
+                    .rounded(px(6.0))
+                    .p_4()
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_size(px(14.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.fg_primary)
+                                    .child(format!("Unsaved changes in '{title}'")),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(p.fg_secondary)
+                                    .child("Save this query to Saved Queries before closing the tab?"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                Button::new("close-dlg-discard")
+                                    .ghost()
+                                    .small()
+                                    .label("Discard")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.force_close_tab(tab_idx, window, cx);
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        Button::new("close-dlg-cancel")
+                                            .ghost()
+                                            .small()
+                                            .label("Cancel")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.pending_close_tab = None;
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("close-dlg-save")
+                                            .primary()
+                                            .small()
+                                            .label("Save & Close")
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.pending_close_tab = None;
+                                                this.open_save_dialog(tab_idx, true, window, cx);
+                                            })),
+                                    ),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
         let active_live = self
@@ -3985,65 +4400,101 @@ impl DbmngWorkspace {
             .px_3()
             .bg(p.toolbar)
             .border_t_1()
-            .border_color(p.border_default)
+            .border_color(p.border_subtle)
             .flex()
             .items_center()
             .justify_between()
+            .gap_4()
             .text_size(px(11.0))
+            // Primary left: connection state + active connection name
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_3()
+                    .gap_2()
+                    .min_w_0()
                     .child(
                         div()
+                            .flex_shrink_0()
                             .flex()
                             .items_center()
                             .gap(px(5.0))
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(if active_live.is_some() {
                                 p.success
                             } else {
                                 p.fg_muted
                             })
-                            .child(if active_live.is_some() {
-                                "● Connected"
-                            } else {
-                                "○ Disconnected"
-                            }),
+                            .child(if active_live.is_some() { "●" } else { "○" }),
                     )
                     .when_some(active_live, |el, live| {
                         el.child(
                             div()
-                                .text_color(p.fg_secondary)
-                                .child(live.config.engine.display_name()),
+                                .min_w_0()
+                                .truncate()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.fg_primary)
+                                .child(live.config.name.clone()),
                         )
                         .child(
                             div()
+                                .flex_shrink_0()
                                 .text_color(p.fg_muted)
-                                .child(live.config.summary()),
+                                .child(live.config.engine.display_name()),
                         )
+                    })
+                    .when(active_live.is_none(), |el| {
+                        el.child(div().text_color(p.fg_muted).child("Not connected"))
                     }),
             )
+            // Primary right: execution status (truncates cleanly) + active TX badge + cursor
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_3()
-                    .text_color(p.fg_muted)
-                    .child(status)
-                    .when(active_live.is_some(), |el| {
+                    .min_w_0()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(p.fg_secondary)
+                            .child(status),
+                    )
+                    .when(
+                        active_live.is_some() && tx_state != TransactionState::Idle,
+                        |el| {
+                            el.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .px(px(5.0))
+                                    .py(px(1.0))
+                                    .rounded(px(3.0))
+                                    .bg(if tx_state == TransactionState::FailedTransaction {
+                                        p.error.opacity(0.16)
+                                    } else {
+                                        p.warning.opacity(0.16)
+                                    })
+                                    .text_color(
+                                        if tx_state == TransactionState::FailedTransaction {
+                                            p.error
+                                        } else {
+                                            p.warning
+                                        },
+                                    )
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(tx_state.label()),
+                            )
+                        },
+                    )
+                    .when(!cursor_text.is_empty(), |el| {
                         el.child(
                             div()
-                                .text_color(if tx_state == TransactionState::InTransaction {
-                                    p.warning
-                                } else {
-                                    p.fg_secondary
-                                })
-                                .child(tx_state.label()),
+                                .flex_shrink_0()
+                                .text_color(p.fg_muted)
+                                .child(cursor_text),
                         )
-                    })
-                    .when(!cursor_text.is_empty(), |el| el.child(cursor_text))
-                    .child("UTF-8"),
+                    }),
             )
     }
 }
@@ -4066,7 +4517,13 @@ impl Render for DbmngWorkspace {
                 this.run_all_statements(cx);
             }))
             .on_action(cx.listener(|this, _: &CancelQuery, _, cx| {
-                if this.namespace_menu_open {
+                if this.save_dialog_tab.is_some() {
+                    this.save_dialog_tab = None;
+                    cx.notify();
+                } else if this.pending_close_tab.is_some() {
+                    this.pending_close_tab = None;
+                    cx.notify();
+                } else if this.namespace_menu_open {
                     this.namespace_menu_open = false;
                     cx.notify();
                 } else if this.open_menu.is_some() {
@@ -4094,8 +4551,8 @@ impl Render for DbmngWorkspace {
             .on_action(cx.listener(|this, _: &ReopenClosedTab, window, cx| {
                 this.reopen_closed_tab(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &SaveQueryAction, _, cx| {
-                this.save_current_query(cx);
+            .on_action(cx.listener(|this, _: &SaveQueryAction, window, cx| {
+                this.save_current_query(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleTheme, window, cx| {
                 this.toggle_theme(window, cx);
@@ -4121,21 +4578,17 @@ impl Render for DbmngWorkspace {
             .flex()
             .flex_col()
             .child(self.render_titlebar(cx))
-            // 4px canvas gap + 6px rounded floating panels per Graphite v0.2.0
+            // Restrained flat-docked Graphite workspace: editor & results dominate
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
-                    .p(px(4.0))
-                    .gap(px(4.0))
                     .flex()
                     .child(self.render_activity_bar(cx))
                     .child(div().flex_1().min_w_0().h_full().child({
                         let render_work = |this: &Self, cx: &mut Context<Self>| {
                             div()
                                 .size_full()
-                                .rounded(px(6.0))
-                                .overflow_hidden()
                                 .bg(p.editor)
                                 .child(if this.results_open {
                                     v_resizable("editor-result-v-split")
@@ -4162,12 +4615,7 @@ impl Render for DbmngWorkspace {
                                     resizable_panel()
                                         .size(px(260.0))
                                         .size_range(px(180.0)..px(460.0))
-                                        .child(
-                                            div()
-                                                .size_full()
-                                                .pr(px(3.0))
-                                                .child(self.render_sidebar(cx)),
-                                        ),
+                                        .child(self.render_sidebar(cx)),
                                 )
                                 .child(resizable_panel().child(render_work(self, cx)))
                                 .into_any_element()
@@ -4177,13 +4625,16 @@ impl Render for DbmngWorkspace {
                     })),
             )
             .child(self.render_status_bar(cx))
-            .when_some(self.open_menu, |el, menu| {
-                el.child(self.render_top_menu_dropdown(menu, cx))
-            })
             .when(self.namespace_menu_open, |el| {
                 el.child(self.render_namespace_menu(cx))
             })
             .when(self.palette_open, |el| el.child(self.render_command_palette(cx)))
+            .when(self.save_dialog_tab.is_some(), |el| {
+                el.child(self.render_save_query_modal(cx))
+            })
+            .when(self.pending_close_tab.is_some(), |el| {
+                el.child(self.render_close_confirm_modal(cx))
+            })
             .when_some(self.connection_modal.clone(), |el, modal| el.child(modal)),
         )
     }
