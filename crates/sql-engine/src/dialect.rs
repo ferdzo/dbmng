@@ -1,0 +1,157 @@
+use dbmng_database::DatabaseEngine;
+use sqlparser::dialect::{Dialect, MySqlDialect, PostgreSqlDialect};
+
+pub fn sqlparser_dialect(engine: DatabaseEngine) -> Box<dyn Dialect> {
+    match engine {
+        DatabaseEngine::Postgres => Box::new(PostgreSqlDialect {}),
+        DatabaseEngine::MySql => Box::new(MySqlDialect {}),
+    }
+}
+
+pub fn quote_identifier(engine: DatabaseEngine, ident: &str) -> String {
+    engine.quote_identifier(ident)
+}
+
+pub fn quote_qualified(engine: DatabaseEngine, namespace: Option<&str>, table: &str) -> String {
+    match namespace {
+        Some(ns) if !ns.is_empty() => {
+            format!(
+                "{}.{}",
+                engine.quote_identifier(ns),
+                engine.quote_identifier(table)
+            )
+        }
+        _ => engine.quote_identifier(table),
+    }
+}
+
+pub fn is_keyword(word: &str, engine: DatabaseEngine) -> bool {
+    let upper = word.to_ascii_uppercase();
+    COMMON_KEYWORDS.contains(&upper.as_str())
+        || match engine {
+            DatabaseEngine::Postgres => POSTGRES_KEYWORDS.contains(&upper.as_str()),
+            DatabaseEngine::MySql => MYSQL_KEYWORDS.contains(&upper.as_str()),
+        }
+}
+
+pub fn keywords_for(engine: DatabaseEngine) -> Vec<&'static str> {
+    let mut list = COMMON_KEYWORDS.to_vec();
+    match engine {
+        DatabaseEngine::Postgres => list.extend_from_slice(POSTGRES_KEYWORDS),
+        DatabaseEngine::MySql => list.extend_from_slice(MYSQL_KEYWORDS),
+    }
+    list
+}
+
+pub fn functions_for(engine: DatabaseEngine) -> Vec<(&'static str, &'static str)> {
+    let mut list = COMMON_FUNCTIONS.to_vec();
+    match engine {
+        DatabaseEngine::Postgres => list.extend_from_slice(POSTGRES_FUNCTIONS),
+        DatabaseEngine::MySql => list.extend_from_slice(MYSQL_FUNCTIONS),
+    }
+    list
+}
+
+const COMMON_KEYWORDS: &[&str] = &[
+    "SELECT", "FROM", "WHERE", "JOIN", "INNER", "LEFT", "RIGHT", "FULL", "OUTER", "CROSS", "ON",
+    "AS", "AND", "OR", "NOT", "IN", "IS", "NULL", "TRUE", "FALSE", "LIKE", "BETWEEN", "EXISTS",
+    "CASE", "WHEN", "THEN", "ELSE", "END", "GROUP", "BY", "HAVING", "ORDER", "ASC", "DESC",
+    "LIMIT", "OFFSET", "DISTINCT", "ALL", "UNION", "INTERSECT", "EXCEPT", "INSERT", "INTO",
+    "VALUES", "UPDATE", "SET", "DELETE", "CREATE", "ALTER", "DROP", "TABLE", "VIEW", "INDEX",
+    "SCHEMA", "DATABASE", "PRIMARY", "KEY", "FOREIGN", "REFERENCES", "UNIQUE", "CHECK", "DEFAULT",
+    "CONSTRAINT", "BEGIN", "COMMIT", "ROLLBACK", "TRANSACTION", "WITH", "RECURSIVE", "EXPLAIN",
+    "ANALYZE", "CAST", "OVER", "PARTITION", "WINDOW", "TRUNCATE", "GRANT", "REVOKE",
+];
+
+const POSTGRES_KEYWORDS: &[&str] = &[
+    "ILIKE",
+    "RETURNING",
+    "CONFLICT",
+    "DO",
+    "NOTHING",
+    "LATERAL",
+    "MATERIALIZED",
+    "CONCURRENTLY",
+    "SERIAL",
+    "BIGSERIAL",
+    "JSONB",
+    "TIMESTAMPTZ",
+    "BYTEA",
+    "UUID",
+    "FETCH",
+    "NEXT",
+    "ROWS",
+    "ONLY",
+    "NULLS",
+    "FIRST",
+    "LAST",
+];
+
+const MYSQL_KEYWORDS: &[&str] = &[
+    "AUTO_INCREMENT",
+    "ENGINE",
+    "CHARSET",
+    "COLLATE",
+    "SHOW",
+    "DATABASES",
+    "TABLES",
+    "DESCRIBE",
+    "USE",
+    "DUPLICATE",
+    "IGNORE",
+    "REPLACE",
+    "STRAIGHT_JOIN",
+    "UNSIGNED",
+    "ZEROFILL",
+    "ENUM",
+    "TINYINT",
+    "MEDIUMINT",
+    "BIGINT",
+    "DATETIME",
+];
+
+const COMMON_FUNCTIONS: &[(&str, &str)] = &[
+    ("COUNT", "COUNT(expr) -> bigint"),
+    ("SUM", "SUM(expr) -> numeric"),
+    ("AVG", "AVG(expr) -> numeric"),
+    ("MIN", "MIN(expr)"),
+    ("MAX", "MAX(expr)"),
+    ("COALESCE", "COALESCE(val1, val2, ...)"),
+    ("NULLIF", "NULLIF(a, b)"),
+    ("LOWER", "LOWER(text) -> text"),
+    ("UPPER", "UPPER(text) -> text"),
+    ("LENGTH", "LENGTH(text) -> int"),
+    ("SUBSTRING", "SUBSTRING(text, start, len)"),
+    ("TRIM", "TRIM(text)"),
+    ("ABS", "ABS(num)"),
+    ("ROUND", "ROUND(num, scale)"),
+    ("NOW", "NOW() -> timestamp"),
+    ("CURRENT_TIMESTAMP", "CURRENT_TIMESTAMP"),
+    ("ROW_NUMBER", "ROW_NUMBER() OVER (...)"),
+    ("RANK", "RANK() OVER (...)"),
+    ("DENSE_RANK", "DENSE_RANK() OVER (...)"),
+];
+
+const POSTGRES_FUNCTIONS: &[(&str, &str)] = &[
+    ("DATE_TRUNC", "DATE_TRUNC(field, source) -> timestamp"),
+    ("TO_CHAR", "TO_CHAR(value, format) -> text"),
+    ("STRING_AGG", "STRING_AGG(expr, delimiter) -> text"),
+    ("ARRAY_AGG", "ARRAY_AGG(expr) -> array"),
+    ("JSONB_BUILD_OBJECT", "JSONB_BUILD_OBJECT(k, v, ...) -> jsonb"),
+    ("JSONB_EXTRACT_PATH_TEXT", "JSONB_EXTRACT_PATH_TEXT(jsonb, ...) -> text"),
+    ("GENERATE_SERIES", "GENERATE_SERIES(start, stop[, step])"),
+    ("GEN_RANDOM_UUID", "GEN_RANDOM_UUID() -> uuid"),
+    ("PG_SIZE_PRETTY", "PG_SIZE_PRETTY(bytes) -> text"),
+];
+
+const MYSQL_FUNCTIONS: &[(&str, &str)] = &[
+    ("CONCAT", "CONCAT(str1, str2, ...) -> string"),
+    ("IFNULL", "IFNULL(expr1, expr2)"),
+    ("IF", "IF(cond, true_val, false_val)"),
+    ("GROUP_CONCAT", "GROUP_CONCAT(expr SEPARATOR ',')"),
+    ("DATE_FORMAT", "DATE_FORMAT(date, format)"),
+    ("JSON_EXTRACT", "JSON_EXTRACT(json_doc, path)"),
+    ("JSON_OBJECT", "JSON_OBJECT(k, v, ...)"),
+    ("DATABASE", "DATABASE() -> string"),
+    ("VERSION", "VERSION() -> string"),
+];
