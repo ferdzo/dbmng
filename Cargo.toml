@@ -61,5 +61,6 @@ rusqlite = { version = "0.43.0", features = ["bundled"] }
 keyring = "4.2.0"
 dirs = "6.0"
 
-# Desktop UI (GPUI via GPUI Kit)
-gpui-kit = { version = "0.12.0", features = ["component", "assets", "x11", "tree-sitter-sql"] }
+# Desktop UI (GPUI via GPUI Kit — Wayland native on Linux; add "x11" feature if libxkbcommon-x11-devel is installed)
+gpui-kit = { version = "0.12.0", default-features = false, features = ["gpui-pre", "component", "assets", "tree-sitter-sql"] }
+lsp-types = { version = "0.97.0", features = ["proposed"] }
