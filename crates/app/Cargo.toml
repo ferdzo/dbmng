@@ -3,6 +3,7 @@ name = "dbmng-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+default-run = "dbmng"
 
 [[bin]]
 name = "dbmng"
