@@ -1315,6 +1315,89 @@ impl DbmngWorkspace {
         .detach();
     }
 
+    /// Switch the active tab's database. On `DatabaseAsSchema` engines (MySQL/MariaDB/SQLite)
+    /// this runs `USE <db>` via `set_active_namespace`; on `DatabaseAndSchema` engines
+    /// (PostgreSQL) it opens an isolated session connected to `target_db` for this tab.
+    fn switch_tab_database(&mut self, conn_id: Uuid, target_db: String, cx: &mut Context<Self>) {
+        self.namespace_menu_open = false;
+        let Some(live) = self.live_connections.get(&conn_id) else {
+            return;
+        };
+        if live.catalog.namespace_model == NamespaceModel::DatabaseAsSchema {
+            self.set_active_namespace(conn_id, target_db, cx);
+            return;
+        }
+        // Guard against active transaction before switching PostgreSQL database
+        if let Some((_, _, Some(info), _)) = self.active_tab_session()
+            && info.transaction_state != TransactionState::Idle
+        {
+            self.status_message = Some(
+                "Commit or rollback the active transaction before switching databases.".into(),
+            );
+            cx.notify();
+            return;
+        }
+        let Some(tab_id) = self.tabs.get(self.active_tab_idx).map(|t| t.id) else {
+            return;
+        };
+        let mut cfg = live.config.clone();
+        cfg.database = Some(target_db.clone());
+        let password = self
+            .credentials
+            .get_password(&cfg.credential_key())
+            .ok()
+            .flatten();
+        let creds = ConnectionCredentials { password };
+        self.status_message = Some(format!("Switching tab to database '{target_db}'..."));
+        cx.notify();
+
+        let rx = self.runtime.spawn_connect(cfg, creds);
+        let rt = Arc::clone(&self.runtime);
+        cx.spawn(async move |this, cx| match rx.await {
+            Ok(Ok(session)) => {
+                let (info_tx, info_rx) = tokio::sync::oneshot::channel();
+                let sess_clone = Arc::clone(&session);
+                let db_for_ns = target_db.clone();
+                rt.rt.spawn(async move {
+                    let info = sess_clone.session_info().await.ok();
+                    let namespaces = sess_clone.list_namespaces(&db_for_ns).await.unwrap_or_default();
+                    let _ = info_tx.send((info, namespaces));
+                });
+                let (session_info, namespaces) = info_rx.await.unwrap_or((None, Vec::new()));
+                let _ = this.update(cx, |ws, cx| {
+                    if let Some(live) = ws.live_connections.get_mut(&conn_id)
+                        && !namespaces.is_empty()
+                    {
+                        live.catalog.set_namespaces(target_db.clone(), namespaces);
+                    }
+                    if let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        if let Some(old) = tab.dedicated_session.take() {
+                            let old_sess = old.session;
+                            ws.runtime.rt.spawn(async move {
+                                let _ = old_sess.close().await;
+                            });
+                        }
+                        tab.dedicated_session = Some(TabSession {
+                            conn_id,
+                            session,
+                            session_info,
+                        });
+                    }
+                    ws.status_message = Some(format!("Switched tab database to '{target_db}'"));
+                    cx.notify();
+                });
+            }
+            Ok(Err(e)) => {
+                let _ = this.update(cx, |ws, cx| {
+                    ws.status_message = Some(format!("Failed to switch database: {e}"));
+                    cx.notify();
+                });
+            }
+            Err(_) => {}
+        })
+        .detach();
+    }
+
     fn set_active_namespace(
         &mut self,
         conn_id: Uuid,
@@ -4400,6 +4483,32 @@ impl DbmngWorkspace {
                         let is_dirty = tab.dirty;
                         let tab_group: SharedString = format!("doc-tab-{}", tab.id).into();
                         let view_tab = cx.entity().downgrade();
+                        let tab_context_label: Option<String> = tab.connection_id.and_then(|cid| {
+                            let sess_info = tab
+                                .dedicated_session
+                                .as_ref()
+                                .filter(|d| d.conn_id == cid)
+                                .and_then(|d| d.session_info.as_ref())
+                                .or_else(|| {
+                                    self.live_connections
+                                        .get(&cid)
+                                        .and_then(|l| l.session_info.as_ref())
+                                });
+                            let cfg = self.connections.iter().find(|c| c.id == cid);
+                            let db = sess_info
+                                .and_then(|i| i.current_database.as_deref())
+                                .or_else(|| cfg.and_then(|c| c.database.as_deref()))
+                                .filter(|s| !s.is_empty());
+                            let ns = sess_info
+                                .and_then(|i| i.current_namespace.as_deref())
+                                .filter(|s| !s.is_empty());
+                            match (db, ns) {
+                                (Some(d), Some(n)) if d != n => Some(format!("{d}.{n}")),
+                                (Some(d), _) => Some(d.to_string()),
+                                (None, Some(n)) => Some(n.to_string()),
+                                (None, None) => cfg.map(|c| c.name.clone()),
+                            }
+                        });
                         div()
                             .id(ElementId::Name(format!("tab-{}", tab.id).into()))
                             .group(tab_group.clone())
@@ -4416,7 +4525,7 @@ impl DbmngWorkspace {
                             .cursor_pointer()
                             .flex()
                             .items_center()
-                            .gap(px(7.0))
+                            .gap(px(6.0))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.active_tab_idx = idx;
                                 this.tab_conn_menu_open = false;
@@ -4446,6 +4555,14 @@ impl DbmngWorkspace {
                                     })
                                     .child(tab.title.clone()),
                             )
+                            .when_some(tab_context_label, |el, ctx_lbl| {
+                                el.child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(p.fg_muted)
+                                        .child(ctx_lbl),
+                                )
+                            })
                             // Fixed close/dirty slot: shows amber dot when dirty, switches to × on hover
                             .child(
                                 div()
@@ -4885,14 +5002,29 @@ impl DbmngWorkspace {
                                     el
                                 }
                             })
-                            // 2. Separate namespace/schema switcher when connected
-                            .when_some(active_live, |el, live| {
-                                let ns_label = live
-                                    .session_info
-                                    .as_ref()
-                                    .and_then(|i| i.current_namespace.clone())
-                                    .or_else(|| live.config.database.clone())
-                                    .unwrap_or_else(|| "default".into());
+                            // 2. Separate database / schema switcher when connected
+                            .when_some(self.active_tab_session(), |el, (cid, sess, s_info, _)| {
+                                let cfg_db = self
+                                    .connections
+                                    .iter()
+                                    .find(|c| c.id == cid)
+                                    .and_then(|c| c.database.as_deref());
+                                let cur_db = s_info
+                                    .and_then(|i| i.current_database.as_deref())
+                                    .or(cfg_db)
+                                    .unwrap_or("default");
+                                let cur_ns = s_info.and_then(|i| i.current_namespace.as_deref());
+                                let ns_label = match (
+                                    sess.capabilities().namespace_model,
+                                    cur_ns,
+                                ) {
+                                    (NamespaceModel::DatabaseAndSchema, Some(ns))
+                                        if !ns.is_empty() =>
+                                    {
+                                        format!("{cur_db} / {ns}")
+                                    }
+                                    _ => cur_db.to_string(),
+                                };
                                 el.child(div().w(px(1.0)).h(px(14.0)).bg(p.border_subtle))
                                     .child(
                                         div()
@@ -5858,38 +5990,48 @@ impl DbmngWorkspace {
 
     fn render_namespace_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
-        let Some(conn_id) = self.active_tab_connection_id() else {
+        let Some((conn_id, _, s_info, _)) = self.active_tab_session() else {
             return div().into_any_element();
         };
         let Some(live) = self.live_connections.get(&conn_id) else {
             return div().into_any_element();
         };
 
-        let current_ns = live
-            .session_info
-            .as_ref()
-            .and_then(|i| i.current_namespace.clone())
+        let current_db = s_info
+            .and_then(|i| i.current_database.clone())
             .or_else(|| live.config.database.clone())
             .unwrap_or_default();
+        let current_ns = s_info
+            .and_then(|i| i.current_namespace.clone())
+            .unwrap_or_else(|| current_db.clone());
 
-        let mut options: Vec<String> = Vec::new();
-        match live.catalog.namespace_model {
-            NamespaceModel::DatabaseAsSchema => {
-                for db in &live.catalog.databases {
-                    options.push(db.name.clone());
+        let db_options: Vec<String> = live
+            .catalog
+            .databases
+            .iter()
+            .map(|d| d.name.clone())
+            .collect();
+
+        let mut schema_options: Vec<String> = Vec::new();
+        if live.catalog.namespace_model == NamespaceModel::DatabaseAndSchema {
+            if let Some(ns_list) = live.catalog.namespaces.get(&current_db) {
+                for ns in ns_list {
+                    if !ns.is_system && !schema_options.contains(&ns.name) {
+                        schema_options.push(ns.name.clone());
+                    }
                 }
             }
-            NamespaceModel::DatabaseAndSchema => {
+            if schema_options.is_empty() {
                 for ns_list in live.catalog.namespaces.values() {
                     for ns in ns_list {
-                        if !ns.is_system && !options.contains(&ns.name) {
-                            options.push(ns.name.clone());
+                        if !ns.is_system && !schema_options.contains(&ns.name) {
+                            schema_options.push(ns.name.clone());
                         }
                     }
                 }
-                if options.is_empty() && !current_ns.is_empty() {
-                    options.push(current_ns.clone());
-                }
+            }
+            if schema_options.is_empty() && !current_ns.is_empty() {
+                schema_options.push(current_ns.clone());
             }
         }
 
@@ -5898,8 +6040,8 @@ impl DbmngWorkspace {
             .absolute()
             .top(px(28.0))
             .right_0()
-            .min_w(px(200.0))
-            .max_h(px(280.0))
+            .min_w(px(220.0))
+            .max_h(px(320.0))
             .bg(p.overlay)
             .border_1()
             .border_color(p.border_strong)
@@ -5914,50 +6056,93 @@ impl DbmngWorkspace {
             }))
             .on_click(|_, _, cx| cx.stop_propagation())
             .overflow_y_scrollbar()
-            .child(
-                div()
-                    .px_2()
-                    .py_1()
-                    .text_size(px(10.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.fg_muted)
-                    .child(match live.catalog.namespace_model {
-                        NamespaceModel::DatabaseAndSchema => "SWITCH SCHEMA",
-                        NamespaceModel::DatabaseAsSchema => "SWITCH DATABASE",
-                    }),
-            )
-            .children(options.into_iter().map(|ns| {
-                let is_curr = ns == current_ns;
-                let ns_click = ns.clone();
-                div()
-                    .id(ElementId::Name(format!("ns-opt-{ns}").into()))
-                    .px_2()
-                    .py(px(5.0))
-                    .rounded(px(4.0))
-                    .cursor_pointer()
-                    .bg(if is_curr {
-                        p.selected
-                    } else {
-                        hsla(0.0, 0.0, 0.0, 0.0)
-                    })
-                    .hover(|s| s.bg(p.selected))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .text_size(px(12.0))
-                    .text_color(p.fg_primary)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_active_namespace(conn_id, ns_click.clone(), cx);
+            .when(!db_options.is_empty(), |el| {
+                el.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.fg_muted)
+                        .child("DATABASE"),
+                )
+                .children(db_options.into_iter().map(|db| {
+                    let is_curr = db == current_db;
+                    let db_click = db.clone();
+                    div()
+                        .id(ElementId::Name(format!("db-opt-{db}").into()))
+                        .px_2()
+                        .py(px(5.0))
+                        .rounded(px(4.0))
+                        .cursor_pointer()
+                        .bg(if is_curr {
+                            p.selected
+                        } else {
+                            hsla(0.0, 0.0, 0.0, 0.0)
+                        })
+                        .hover(|s| s.bg(p.selected))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .text_size(px(12.0))
+                        .text_color(p.fg_primary)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.switch_tab_database(conn_id, db_click.clone(), cx);
+                        }))
+                        .child(db)
+                        .when(is_curr, |el| {
+                            el.child(
+                                Icon::new(IconName::Check)
+                                    .size(px(12.0))
+                                    .text_color(p.accent),
+                            )
+                        })
+                }))
+            })
+            .when(!schema_options.is_empty(), |el| {
+                el.child(div().h(px(1.0)).my_1().bg(p.border_subtle))
+                    .child(
+                        div()
+                            .px_2()
+                            .py_1()
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.fg_muted)
+                            .child("SCHEMA"),
+                    )
+                    .children(schema_options.into_iter().map(|ns| {
+                        let is_curr = ns == current_ns;
+                        let ns_click = ns.clone();
+                        div()
+                            .id(ElementId::Name(format!("ns-opt-{ns}").into()))
+                            .px_2()
+                            .py(px(5.0))
+                            .rounded(px(4.0))
+                            .cursor_pointer()
+                            .bg(if is_curr {
+                                p.selected
+                            } else {
+                                hsla(0.0, 0.0, 0.0, 0.0)
+                            })
+                            .hover(|s| s.bg(p.selected))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .text_size(px(12.0))
+                            .text_color(p.fg_primary)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_active_namespace(conn_id, ns_click.clone(), cx);
+                            }))
+                            .child(ns)
+                            .when(is_curr, |el| {
+                                el.child(
+                                    Icon::new(IconName::Check)
+                                        .size(px(12.0))
+                                        .text_color(p.accent),
+                                )
+                            })
                     }))
-                    .child(ns)
-                    .when(is_curr, |el| {
-                        el.child(
-                            Icon::new(IconName::Check)
-                                .size(px(12.0))
-                                .text_color(p.accent),
-                        )
-                    })
-            }))
+            })
             .into_any_element()
     }
 
