@@ -30,12 +30,12 @@ jobs:
             artifact: dbmng-linux-x86_64
             ext: tar.gz
             bin: dbmng
-          - os: macos-14
+          - os: macos-latest
             target: aarch64-apple-darwin
             artifact: dbmng-macos-aarch64
             ext: tar.gz
             bin: dbmng
-          - os: macos-14
+          - os: macos-latest
             target: x86_64-apple-darwin
             artifact: dbmng-macos-x86_64
             ext: tar.gz
