@@ -128,16 +128,17 @@ struct ScriptResultSet {
     buffer: ResultBuffer,
 }
 
-/// Maximum SQL file size loaded in full into the interactive editor (2 MB).
-/// Larger files or files with huge single lines open instantly in safe Preview + Stream-Execute mode.
-const MAX_EDITOR_FILE_BYTES: u64 = 2 * 1024 * 1024;
-/// Maximum single line length for full interactive editing (32 KB) to prevent text-shaper OOM/freezes.
-const MAX_EDITOR_LINE_BYTES: usize = 32 * 1024;
-/// Preview window size for huge SQL dumps (128 KB).
-const LARGE_PREVIEW_BYTES: usize = 128 * 1024;
+/// Maximum SQL file size loaded in full into the interactive editor (256 KB).
+/// Larger files or files with huge single lines open instantly in safe Preview + Stream-Execute mode
+/// so the editor and GPU text shaper can never freeze or crash on dumps (1 MB – multi-GB).
+const MAX_EDITOR_FILE_BYTES: u64 = 256 * 1024;
+/// Maximum single line length for full interactive editing (16 KB) to prevent text-shaper OOM/freezes.
+const MAX_EDITOR_LINE_BYTES: usize = 16 * 1024;
+/// Preview window size for large SQL files/dumps (64 KB).
+const LARGE_PREVIEW_BYTES: usize = 64 * 1024;
 /// Threshold above which per-frame statement scanning, full-file `sqlparser` diagnostics,
-/// `tree-sitter` highlighting, and SQLite workspace-state SQL snapshots are skipped (256 KB).
-const LARGE_SQL_THRESHOLD: usize = 256 * 1024;
+/// `tree-sitter` highlighting, soft-wrap, and SQLite workspace-state SQL snapshots are skipped (128 KB).
+const LARGE_SQL_THRESHOLD: usize = 128 * 1024;
 
 enum LoadedSqlFile {
     Full {
@@ -5563,8 +5564,9 @@ impl DbmngWorkspace {
                                     .text_size(px(11.5))
                                     .text_color(p.fg_primary)
                                     .child(format!(
-                                        "Safe preview ({reason}, {:.1} MB total) — showing first 128 KB so the UI stays fast.",
-                                        size_bytes as f64 / (1024.0 * 1024.0)
+                                        "Safe preview ({reason}, {:.1} MB total) — showing first {} KB so the UI stays fast.",
+                                        size_bytes as f64 / (1024.0 * 1024.0),
+                                        LARGE_PREVIEW_BYTES / 1024
                                     )),
                             )
                             .child(
