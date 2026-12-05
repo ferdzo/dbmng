@@ -11,7 +11,7 @@ Connect to a database, explore its schema, write queries, and inspect results in
 
 *Light-theme workspace from an earlier development build. Newer builds include additional database providers.*
 
-[Get started](#get-started) · [Connect a database](#connect-your-first-database) · [Shortcuts](#keyboard-shortcuts) · [Development](#development)
+[Install](#install) · [Get started](#get-started) · [Connect a database](#connect-your-first-database) · [Shortcuts](#keyboard-shortcuts) · [Development](#development)
 
 ## What you can do
 
@@ -33,6 +33,24 @@ Connect to a database, explore its schema, write queries, and inspect results in
 Provider registration supplies the connection picker's names, logos, defaults, and capabilities. Support for one engine does not imply identical SQL syntax or features across engines.
 
 ## Get started
+
+### Install
+
+**Linux & macOS:**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ferdzo/dbmng/develop/scripts/install.sh | sh
+```
+
+**Windows (PowerShell):**
+
+```powershell
+irm https://raw.githubusercontent.com/ferdzo/dbmng/develop/scripts/install.ps1 | iex
+```
+
+Or download a prebuilt archive directly from [GitHub Releases](https://github.com/ferdzo/dbmng/releases/latest).
+
+Optional environment variables: `DBMNG_VERSION=v0.1.0` to pin a version, `DBMNG_INSTALL_DIR=/custom/bin` to choose the install directory.
 
 ### Requirements
 
