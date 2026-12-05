@@ -228,13 +228,16 @@ struct ActiveStatementDecorator {
 
 impl LineDecorationProvider for ActiveStatementDecorator {
     fn line_decorations(&self, rows: std::ops::Range<usize>, cx: &App) -> Vec<LineDecoration> {
-        let Ok((sql, cursor)) = self
-            .editor
-            .read_with(cx, |e, _| (e.value().to_string(), e.cursor()))
-        else {
+        let Ok(Some((sql, cursor))) = self.editor.read_with(cx, |e, _| {
+            // Zero-allocation fast path: never materialize a multi-hundred-KB Rope on every frame.
+            if e.text().len() > LARGE_SQL_THRESHOLD {
+                return None;
+            }
+            Some((e.value().to_string(), e.cursor()))
+        }) else {
             return Vec::new();
         };
-        if sql.len() > LARGE_SQL_THRESHOLD || sql.trim().is_empty() {
+        if sql.trim().is_empty() {
             return Vec::new();
         }
         let engine = self.completion_state.engine();
@@ -781,14 +784,16 @@ impl DbmngWorkspace {
             .tabs
             .iter()
             .map(|t| {
-                let raw_sql = t.editor.read(cx).value().to_string();
-                // Don't bloat SQLite workspace_state with multi-megabyte SQL dumps already on disk.
-                let persisted_sql =
-                    if t.file_path.is_some() && (!t.dirty || raw_sql.len() > LARGE_SQL_THRESHOLD) {
-                        String::new()
-                    } else {
-                        raw_sql
-                    };
+                let text_len = t.editor.read(cx).text().len();
+                // Don't bloat SQLite workspace_state with multi-hundred-KB SQL dumps already on disk.
+                let persisted_sql = if (t.file_path.is_some()
+                    && (!t.dirty || text_len > LARGE_SQL_THRESHOLD))
+                    || text_len > MAX_EDITOR_FILE_BYTES as usize
+                {
+                    String::new()
+                } else {
+                    t.editor.read(cx).value().to_string()
+                };
                 PersistedTab {
                     title: t.title.clone(),
                     sql: persisted_sql,
@@ -1005,7 +1010,13 @@ impl DbmngWorkspace {
         };
         match read_sql_file_safe(&path) {
             Ok(LoadedSqlFile::Full { content, mtime, .. }) => {
-                tab.editor.update(cx, |e, cx| e.set_value(content, window, cx));
+                let is_large = content.len() > LARGE_SQL_THRESHOLD;
+                tab.editor.update(cx, |e, cx| {
+                    if is_large {
+                        e.set_soft_wrap(false, window, cx);
+                    }
+                    e.set_value(content, window, cx);
+                });
                 tab.file_mtime = mtime;
                 tab.dirty = false;
                 tab.external_change_detected = false;
@@ -1235,7 +1246,11 @@ impl DbmngWorkspace {
         let is_large = initial_sql.len() > LARGE_SQL_THRESHOLD;
         let editor = cx.new(|cx| {
             let mut state = EditorState::new(window, cx).default_value(initial_sql.clone());
-            if !is_large {
+            if is_large {
+                // Disable soft-wrap on large files so gpui-base doesn't synchronously shape
+                // thousands of lines on the UI thread; viewport virtualization handles the rest.
+                state = state.soft_wrap(false);
+            } else {
                 state = state.language("sql");
             }
             state.lsp_mut().completion_provider = Some(completion_provider);
@@ -1258,10 +1273,10 @@ impl DbmngWorkspace {
 
         let sub_editor = cx.subscribe(&editor, move |this, editor, event, cx| {
             if matches!(event, InputEvent::Change) {
-                let sql = editor.read(cx).value().to_string();
-                let diags = if sql.len() > LARGE_SQL_THRESHOLD {
+                let diags = if editor.read(cx).text().len() > LARGE_SQL_THRESHOLD {
                     Vec::new()
                 } else {
+                    let sql = editor.read(cx).value().to_string();
                     diagnose(&sql, this.active_engine())
                 };
                 if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) {
@@ -2245,6 +2260,15 @@ impl DbmngWorkspace {
         let Some(tab) = self.tabs.get(self.active_tab_idx) else {
             return;
         };
+        // Stream large on-disk SQL files directly from disk instead of parsing the whole buffer on the UI thread.
+        if tab.large_file_preview.is_some()
+            || (tab.file_path.is_some()
+                && !tab.dirty
+                && tab.editor.read(cx).text().len() > LARGE_SQL_THRESHOLD)
+        {
+            self.stream_execute_sql_file(self.active_tab_idx, cx);
+            return;
+        }
         let full_sql = tab.editor.read(cx).value().to_string();
         let engine = self.active_engine();
         let stmts: Vec<String> = split_statements(&full_sql, engine)
@@ -7077,7 +7101,12 @@ impl Render for DbmngWorkspace {
                     && this
                         .tabs
                         .first()
-                        .map(|t| !t.dirty && t.editor.read(cx).value().trim().is_empty())
+                        .map(|t| {
+                            !t.dirty
+                                && (t.editor.read(cx).text().len() == 0
+                                    || (t.editor.read(cx).text().len() <= LARGE_SQL_THRESHOLD
+                                        && t.editor.read(cx).value().trim().is_empty()))
+                        })
                         .unwrap_or(true)
                 {
                     window.remove_window();
