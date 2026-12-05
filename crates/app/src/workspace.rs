@@ -4974,11 +4974,16 @@ impl DbmngWorkspace {
                                             .items_center()
                                             .gap(px(5.0))
                                             .text_size(px(11.5))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.namespace_menu_open = false;
-                                                this.tab_conn_menu_open = !this.tab_conn_menu_open;
-                                                cx.notify();
-                                            }))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.namespace_menu_open = false;
+                                                    this.tab_conn_menu_open =
+                                                        !this.tab_conn_menu_open;
+                                                    cx.notify();
+                                                }),
+                                            )
                                             .when_some(active_cfg, |el, cfg| {
                                                 let is_live = active_live.is_some();
                                                 let is_connecting =
@@ -5029,7 +5034,6 @@ impl DbmngWorkspace {
                                         el.child(
                                             deferred(
                                                 anchored()
-                                                    .anchor(Anchor::TopRight)
                                                     .snap_to_window_with_margin(px(8.0))
                                                     .child(
                                                         div()
@@ -5152,12 +5156,16 @@ impl DbmngWorkspace {
                                                     .items_center()
                                                     .gap(px(4.0))
                                                     .text_size(px(11.5))
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.tab_conn_menu_open = false;
-                                                        this.namespace_menu_open =
-                                                            !this.namespace_menu_open;
-                                                        cx.notify();
-                                                    }))
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        cx.listener(|this, _, _, cx| {
+                                                            cx.stop_propagation();
+                                                            this.tab_conn_menu_open = false;
+                                                            this.namespace_menu_open =
+                                                                !this.namespace_menu_open;
+                                                            cx.notify();
+                                                        }),
+                                                    )
                                                     .child(
                                                         div()
                                                             .text_color(p.accent)
@@ -5174,7 +5182,6 @@ impl DbmngWorkspace {
                                                 el.child(
                                                     deferred(
                                                         anchored()
-                                                            .anchor(Anchor::TopRight)
                                                             .snap_to_window_with_margin(px(8.0))
                                                             .child(
                                                                 div()
@@ -5944,7 +5951,7 @@ impl DbmngWorkspace {
                 cx.notify();
             }))
             .on_click(|_, _, cx| cx.stop_propagation())
-            .overflow_y_scrollbar()
+            .overflow_y_scroll()
             .child(
                 div()
                     .px_2()
@@ -6167,7 +6174,7 @@ impl DbmngWorkspace {
                 cx.notify();
             }))
             .on_click(|_, _, cx| cx.stop_propagation())
-            .overflow_y_scrollbar()
+            .overflow_y_scroll()
             .when(!db_options.is_empty(), |el| {
                 el.child(
                     div()
