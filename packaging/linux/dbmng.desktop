@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=dbmng
+Comment=Fast, native desktop SQL IDE for PostgreSQL, MySQL, MariaDB, and SQLite
+Exec=dbmng
+Terminal=false
+Categories=Development;Database;IDE;
+Keywords=sql;database;postgres;postgresql;mysql;mariadb;sqlite;
+StartupNotify=true
+StartupWMClass=dbmng
