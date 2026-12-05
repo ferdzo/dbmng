@@ -197,6 +197,7 @@ impl ConnectionModal {
 
         self.engine = next;
         let desc = self.descriptor();
+        let is_file = desc.as_ref().map(|d| d.is_file_based).unwrap_or(false);
         let next_draft = self
             .drafts
             .get(&next)
@@ -208,22 +209,38 @@ impl ConnectionModal {
                         .map(|d| d.display_name)
                         .unwrap_or(next.display_name())
                 ),
-                host: "127.0.0.1".into(),
+                host: if is_file {
+                    String::new()
+                } else {
+                    "127.0.0.1".into()
+                },
                 port: desc
                     .as_ref()
                     .map(|d| d.default_port)
                     .unwrap_or_else(|| next.default_port())
                     .to_string(),
-                database: String::new(),
+                database: if is_file {
+                    ":memory:".into()
+                } else {
+                    String::new()
+                },
                 username: desc
                     .as_ref()
                     .map(|d| d.default_username)
                     .unwrap_or("")
                     .into(),
-                tls_mode: TlsMode::Prefer,
+                tls_mode: if is_file {
+                    TlsMode::Disable
+                } else {
+                    TlsMode::Prefer
+                },
                 read_only: false,
                 ca_cert: String::new(),
             });
+
+        if is_file {
+            self.form_tab = FormTab::General;
+        }
 
         self.name_input
             .update(cx, |s, cx| s.set_value(next_draft.name, window, cx));
@@ -260,22 +277,37 @@ impl ConnectionModal {
         let password = self.password_input.read(cx).value().to_string();
         let ca_cert = self.ca_cert_input.read(cx).value().to_string();
 
+        let is_file = self.engine.is_file_based();
         let mut cfg = ConnectionConfig::new(
             if name.trim().is_empty() {
-                format!("{}@{host}", self.engine.display_name())
+                if is_file {
+                    format!("Local {}", self.engine.display_name())
+                } else {
+                    format!("{}@{host}", self.engine.display_name())
+                }
             } else {
                 name.trim().to_string()
             },
             self.engine,
-            if host.trim().is_empty() {
+            if is_file {
+                String::new()
+            } else if host.trim().is_empty() {
                 "127.0.0.1".to_string()
             } else {
                 host.trim().to_string()
             },
-            port,
-            username.trim().to_string(),
+            if is_file { 0 } else { port },
+            if is_file {
+                String::new()
+            } else {
+                username.trim().to_string()
+            },
             if db.trim().is_empty() {
-                None
+                if is_file {
+                    Some(":memory:".to_string())
+                } else {
+                    None
+                }
             } else {
                 Some(db.trim().to_string())
             },
@@ -356,6 +388,10 @@ impl Render for ConnectionModal {
         let p = self.palette;
         let desc = self.descriptor();
         let is_editing = self.editing_id.is_some();
+        let is_file_based = desc
+            .as_ref()
+            .map(|d| d.is_file_based)
+            .unwrap_or_else(|| self.engine.is_file_based());
         let engine_label = desc
             .as_ref()
             .map(|d| d.display_name)
@@ -385,7 +421,13 @@ impl Render for ConnectionModal {
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
-                .child(div().text_size(px(12.0)).text_color(p.fg_muted).child(label))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.fg_secondary)
+                        .child(label),
+                )
                 .child(Input::new(input).small())
         };
 
@@ -541,7 +583,7 @@ impl Render for ConnectionModal {
                                                 .child(engine_badge(
                                                     prov.icon_asset,
                                                     prov.brand_color_hex,
-                                                    20.0,
+                                                    24.0,
                                                 ))
                                                 .child(
                                                     div()
@@ -597,62 +639,98 @@ impl Render for ConnectionModal {
                                                 ),
                                         )
                                     })
-                                    // General | TLS tabs
-                                    .child(
-                                        div()
-                                            .pb_2()
-                                            .border_b_1()
-                                            .border_color(p.border_default)
-                                            .flex()
-                                            .items_center()
-                                            .gap_4()
+                                    // General | TLS tabs (hidden for local file-based engines like SQLite)
+                                    .when(!is_file_based, |el| {
+                                        el.child(
+                                            div()
+                                                .pb_2()
+                                                .border_b_1()
+                                                .border_color(p.border_default)
+                                                .flex()
+                                                .items_center()
+                                                .gap_4()
+                                                .child(
+                                                    div()
+                                                        .id("conn-tab-general")
+                                                        .cursor_pointer()
+                                                        .text_size(px(12.0))
+                                                        .font_weight(
+                                                            if self.form_tab == FormTab::General {
+                                                                FontWeight::SEMIBOLD
+                                                            } else {
+                                                                FontWeight::NORMAL
+                                                            },
+                                                        )
+                                                        .text_color(
+                                                            if self.form_tab == FormTab::General {
+                                                                p.accent
+                                                            } else {
+                                                                p.fg_muted
+                                                            },
+                                                        )
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.form_tab = FormTab::General;
+                                                            cx.notify();
+                                                        }))
+                                                        .child("General"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id("conn-tab-tls")
+                                                        .cursor_pointer()
+                                                        .text_size(px(12.0))
+                                                        .font_weight(
+                                                            if self.form_tab == FormTab::Tls {
+                                                                FontWeight::SEMIBOLD
+                                                            } else {
+                                                                FontWeight::NORMAL
+                                                            },
+                                                        )
+                                                        .text_color(
+                                                            if self.form_tab == FormTab::Tls {
+                                                                p.accent
+                                                            } else {
+                                                                p.fg_muted
+                                                            },
+                                                        )
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.form_tab = FormTab::Tls;
+                                                            cx.notify();
+                                                        }))
+                                                        .child("TLS & Options"),
+                                                ),
+                                        )
+                                    })
+                                    // Form fields: file-based mode (SQLite)
+                                    .when(is_file_based, |el| {
+                                        el.child(field("Connection name", &self.name_input))
+                                            .child(field("Database file path", &self.database_input))
                                             .child(
                                                 div()
-                                                    .id("conn-tab-general")
-                                                    .cursor_pointer()
-                                                    .text_size(px(12.0))
-                                                    .font_weight(if self.form_tab == FormTab::General
-                                                    {
-                                                        FontWeight::SEMIBOLD
-                                                    } else {
-                                                        FontWeight::NORMAL
-                                                    })
-                                                    .text_color(if self.form_tab == FormTab::General
-                                                    {
-                                                        p.accent
-                                                    } else {
-                                                        p.fg_muted
-                                                    })
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.form_tab = FormTab::General;
-                                                        cx.notify();
-                                                    }))
-                                                    .child("General"),
+                                                    .text_size(px(11.5))
+                                                    .text_color(p.fg_muted)
+                                                    .child(
+                                                        "Enter a local .db / .sqlite file path, or :memory: for a temporary in-memory database.",
+                                                    ),
                                             )
                                             .child(
-                                                div()
-                                                    .id("conn-tab-tls")
-                                                    .cursor_pointer()
-                                                    .text_size(px(12.0))
-                                                    .font_weight(if self.form_tab == FormTab::Tls {
-                                                        FontWeight::SEMIBOLD
-                                                    } else {
-                                                        FontWeight::NORMAL
-                                                    })
-                                                    .text_color(if self.form_tab == FormTab::Tls {
-                                                        p.accent
-                                                    } else {
-                                                        p.fg_muted
-                                                    })
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.form_tab = FormTab::Tls;
-                                                        cx.notify();
-                                                    }))
-                                                    .child("TLS & Options"),
-                                            ),
-                                    )
-                                    // Form fields
-                                    .when(self.form_tab == FormTab::General, |el| {
+                                                div().pt_1().child(
+                                                    Button::new("file-ro-toggle")
+                                                        .small()
+                                                        .label(if self.read_only {
+                                                            "Read-Only: ON"
+                                                        } else {
+                                                            "Read-Only: OFF"
+                                                        })
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.read_only = !this.read_only;
+                                                            cx.notify();
+                                                        })),
+                                                ),
+                                            )
+                                    })
+                                    // Form fields: network server mode
+                                    .when(!is_file_based && self.form_tab == FormTab::General, |el| {
                                         el.child(field("Connection name", &self.name_input))
                                             .child(
                                                 div()
@@ -684,7 +762,7 @@ impl Render for ConnectionModal {
                                                     ))),
                                             )
                                     })
-                                    .when(self.form_tab == FormTab::Tls, |el| {
+                                    .when(!is_file_based && self.form_tab == FormTab::Tls, |el| {
                                         el.child(
                                             div()
                                                 .flex()

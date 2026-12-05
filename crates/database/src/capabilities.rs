@@ -58,4 +58,36 @@ impl DatabaseCapabilities {
             identifier_quote: '`',
         }
     }
+
+    pub fn mariadb() -> Self {
+        Self {
+            namespace_model: NamespaceModel::DatabaseAsSchema,
+            supports_query_cancellation: true,
+            supports_transactions: true,
+            supports_savepoints: true,
+            supports_returning: true,
+            supports_views: true,
+            supports_materialized_views: false,
+            supports_functions: true,
+            supports_procedures: true,
+            supports_explain: true,
+            identifier_quote: '`',
+        }
+    }
+
+    pub fn sqlite() -> Self {
+        Self {
+            namespace_model: NamespaceModel::DatabaseAsSchema,
+            supports_query_cancellation: true,
+            supports_transactions: true,
+            supports_savepoints: true,
+            supports_returning: true,
+            supports_views: true,
+            supports_materialized_views: false,
+            supports_functions: false,
+            supports_procedures: false,
+            supports_explain: true,
+            identifier_quote: '"',
+        }
+    }
 }

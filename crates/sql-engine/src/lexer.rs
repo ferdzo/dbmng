@@ -103,8 +103,8 @@ pub fn tokenize(sql: &str, engine: DatabaseEngine) -> Vec<Token> {
             continue;
         }
 
-        // MySQL `#` line comment
-        if engine == DatabaseEngine::MySql && b == b'#' {
+        // MySQL / MariaDB `#` line comment
+        if matches!(engine, DatabaseEngine::MySql | DatabaseEngine::MariaDb) && b == b'#' {
             i += 1;
             while i < len && bytes[i] != b'\n' {
                 i += 1;
@@ -146,7 +146,10 @@ pub fn tokenize(sql: &str, engine: DatabaseEngine) -> Vec<Token> {
         if b == b'\'' {
             i += 1;
             while i < len {
-                if engine == DatabaseEngine::MySql && bytes[i] == b'\\' && i + 1 < len {
+                if matches!(engine, DatabaseEngine::MySql | DatabaseEngine::MariaDb)
+                    && bytes[i] == b'\\'
+                    && i + 1 < len
+                {
                     i += 2;
                     continue;
                 }

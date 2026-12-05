@@ -77,6 +77,10 @@ pub struct PersistedTab {
     pub title: String,
     pub sql: String,
     pub connection_id: Option<Uuid>,
+    #[serde(default)]
+    pub file_path: Option<String>,
+    #[serde(default)]
+    pub dirty: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -86,6 +90,8 @@ pub struct WorkspaceState {
     pub tabs: Vec<PersistedTab>,
     pub sidebar_width: Option<f32>,
     pub editor_height_ratio: Option<f32>,
+    #[serde(default)]
+    pub results_open: Option<bool>,
 }
 
 /// Default application data directory (`~/.local/share/dbmng` on Linux).
@@ -421,9 +427,12 @@ mod tests {
                 title: "Query 1".into(),
                 sql: "SELECT 1".into(),
                 connection_id: Some(conn.id),
+                file_path: None,
+                dirty: false,
             }],
             sidebar_width: Some(280.0),
             editor_height_ratio: Some(0.45),
+            results_open: Some(false),
         };
         store.save_workspace_state(&ws).unwrap();
         assert_eq!(store.load_workspace_state().unwrap(), ws);
