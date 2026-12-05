@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
+use std::io::{BufRead, Read};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
@@ -126,27 +128,95 @@ struct ScriptResultSet {
     buffer: ResultBuffer,
 }
 
-/// Maximum SQL file size opened into the in-memory editor (20 MB) to prevent OOM/freezes.
-const MAX_EDITOR_FILE_BYTES: u64 = 20 * 1024 * 1024;
+/// Maximum SQL file size loaded in full into the interactive editor (2 MB).
+/// Larger files or files with huge single lines open instantly in safe Preview + Stream-Execute mode.
+const MAX_EDITOR_FILE_BYTES: u64 = 2 * 1024 * 1024;
+/// Maximum single line length for full interactive editing (32 KB) to prevent text-shaper OOM/freezes.
+const MAX_EDITOR_LINE_BYTES: usize = 32 * 1024;
+/// Preview window size for huge SQL dumps (128 KB).
+const LARGE_PREVIEW_BYTES: usize = 128 * 1024;
 /// Threshold above which per-frame statement scanning, full-file `sqlparser` diagnostics,
 /// `tree-sitter` highlighting, and SQLite workspace-state SQL snapshots are skipped (256 KB).
 const LARGE_SQL_THRESHOLD: usize = 256 * 1024;
 
-/// Safely read a SQL file up to `MAX_EDITOR_FILE_BYTES`, decoding invalid UTF-8 lossily
-/// so oversized or mixed-encoding dumps can never OOM or crash the app.
-fn read_sql_file_bounded(path: &std::path::Path) -> Result<(String, Option<SystemTime>, u64), String> {
+enum LoadedSqlFile {
+    Full {
+        content: String,
+        mtime: Option<SystemTime>,
+        size: u64,
+    },
+    LargePreview {
+        preview: String,
+        mtime: Option<SystemTime>,
+        size: u64,
+        reason: String,
+    },
+}
+
+/// Read only the first `LARGE_PREVIEW_BYTES` of a huge SQL file, capping line lengths so
+/// GPUI's text shaper stays fast and memory stays tiny regardless of file size (even multi-GB).
+fn read_sql_preview(path: &std::path::Path, size: u64, mtime: Option<SystemTime>, reason: String) -> Result<LoadedSqlFile, String> {
+    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut buf = vec![0u8; LARGE_PREVIEW_BYTES.min(size as usize)];
+    let n = file.read(&mut buf).map_err(|e| e.to_string())?;
+    buf.truncate(n);
+    let raw = String::from_utf8_lossy(&buf);
+    let mut preview = String::with_capacity(n.min(LARGE_PREVIEW_BYTES));
+    for line in raw.lines() {
+        if line.len() > 2000 {
+            let truncated: String = line.chars().take(2000).collect();
+            preview.push_str(&truncated);
+            preview.push_str("  /* ... line truncated in preview ... */\n");
+        } else {
+            preview.push_str(line);
+            preview.push('\n');
+        }
+    }
+    if size as usize > n {
+        preview.push_str(&format!(
+            "\n-- [Preview truncated at {:.0} KB of {:.1} MB — use 'Run Full File' to stream-execute from disk]\n",
+            n as f64 / 1024.0,
+            size as f64 / (1024.0 * 1024.0)
+        ));
+    }
+    Ok(LoadedSqlFile::LargePreview {
+        preview,
+        mtime,
+        size,
+        reason,
+    })
+}
+
+/// Safely inspect and read a SQL file. Never crashes or OOMs on huge dumps or huge single lines.
+fn read_sql_file_safe(path: &std::path::Path) -> Result<LoadedSqlFile, String> {
     let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
     let size = meta.len();
+    let mtime = meta.modified().ok();
     if size > MAX_EDITOR_FILE_BYTES {
-        return Err(format!(
-            "File is too large for the SQL editor ({:.1} MB > {:.0} MB limit).",
-            size as f64 / (1024.0 * 1024.0),
-            MAX_EDITOR_FILE_BYTES as f64 / (1024.0 * 1024.0)
-        ));
+        return read_sql_preview(
+            path,
+            size,
+            mtime,
+            format!("{:.1} MB file", size as f64 / (1024.0 * 1024.0)),
+        );
     }
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let content = String::from_utf8_lossy(&bytes).into_owned();
-    Ok((content, meta.modified().ok(), size))
+    if let Some(longest) = content.lines().map(str::len).max()
+        && longest > MAX_EDITOR_LINE_BYTES
+    {
+        return read_sql_preview(
+            path,
+            size,
+            mtime,
+            format!("contains {:.0} KB single line", longest as f64 / 1024.0),
+        );
+    }
+    Ok(LoadedSqlFile::Full {
+        content,
+        mtime,
+        size,
+    })
 }
 
 /// Highlights every line of the active SQL statement (across multiple lines/pages)
@@ -224,6 +294,10 @@ struct QueryTab {
     file_path: Option<PathBuf>,
     file_mtime: Option<SystemTime>,
     external_change_detected: bool,
+    /// Present when a huge SQL file is opened in safe preview mode `(size_bytes, reason)`.
+    large_file_preview: Option<(u64, String)>,
+    /// Cancellation flag for streaming disk execution of huge SQL dumps.
+    stream_cancel: Option<Arc<AtomicBool>>,
     title: String,
     editor: Entity<EditorState>,
     dirty: bool,
@@ -417,28 +491,36 @@ impl DbmngWorkspace {
                     .and_then(|p| std::fs::metadata(p).ok())
                     .and_then(|m| m.modified().ok());
                 // If tab is clean & backed by an existing file, read latest disk content safely
-                // (bounded by MAX_EDITOR_FILE_BYTES); if dirty, preserve the recovered buffer!
-                let (sql, ext_changed) = if let Some(ref p) = file_path {
-                    if let Ok((disk_sql, _, _)) = read_sql_file_bounded(p) {
-                        if restored_dirty {
-                            let differs = disk_sql != t.sql;
-                            (t.sql, differs)
-                        } else {
-                            (disk_sql, false)
+                // (huge files open in safe preview mode); if dirty, preserve recovered buffer!
+                let (sql, ext_changed, preview_meta) = if let Some(ref p) = file_path {
+                    match read_sql_file_safe(p) {
+                        Ok(LoadedSqlFile::Full { content, .. }) => {
+                            if restored_dirty {
+                                let differs = content != t.sql;
+                                (t.sql, differs, None)
+                            } else {
+                                (content, false, None)
+                            }
                         }
-                    } else {
-                        (t.sql, false)
+                        Ok(LoadedSqlFile::LargePreview {
+                            preview,
+                            size,
+                            reason,
+                            ..
+                        }) => (preview, false, Some((size, reason))),
+                        Err(_) => (t.sql, false, None),
                     }
                 } else {
-                    (t.sql, false)
+                    (t.sql, false, None)
                 };
                 workspace.add_tab(t.title, sql, window, cx);
                 if let Some(last) = workspace.tabs.last_mut() {
                     last.connection_id = conn_id;
                     last.file_path = file_path;
                     last.file_mtime = file_mtime;
-                    last.dirty = restored_dirty;
+                    last.dirty = restored_dirty && preview_meta.is_none();
                     last.external_change_detected = ext_changed;
+                    last.large_file_preview = preview_meta;
                 }
             }
             workspace.active_tab_idx = ws_state
@@ -748,16 +830,29 @@ impl DbmngWorkspace {
             let path_bg = path.clone();
             let (read_tx, read_rx) = tokio::sync::oneshot::channel();
             rt.rt.spawn_blocking(move || {
-                let _ = read_tx.send(read_sql_file_bounded(&path_bg));
+                let _ = read_tx.send(read_sql_file_safe(&path_bg));
             });
 
             match read_rx.await {
-                Ok(Ok((content, mtime, size))) => {
+                Ok(Ok(loaded)) => {
                     let title = path
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_else(|| "query.sql".into());
-                    let is_large = size as usize > LARGE_SQL_THRESHOLD;
+                    let (content, mtime, size, preview_meta) = match loaded {
+                        LoadedSqlFile::Full {
+                            content,
+                            mtime,
+                            size,
+                        } => (content, mtime, size, None),
+                        LoadedSqlFile::LargePreview {
+                            preview,
+                            mtime,
+                            size,
+                            reason,
+                        } => (preview, mtime, size, Some((size, reason))),
+                    };
+                    let is_large = size as usize > LARGE_SQL_THRESHOLD || preview_meta.is_some();
                     let _ = this.update_in(cx, |ws, window, cx| {
                         // Reuse existing tab if this file is already open
                         if let Some(existing_idx) = ws
@@ -776,9 +871,15 @@ impl DbmngWorkspace {
                             last.file_mtime = mtime;
                             last.dirty = false;
                             last.external_change_detected = false;
+                            last.large_file_preview = preview_meta.clone();
                         }
                         ws.persist_workspace_state(cx);
-                        ws.status_message = Some(if is_large {
+                        ws.status_message = Some(if let Some((_, ref reason)) = preview_meta {
+                            format!(
+                                "Opened {} in safe preview mode ({reason}) — click 'Run Full File' to stream-execute from disk",
+                                path.display()
+                            )
+                        } else if is_large {
                             format!(
                                 "Opened {} ({:.1} MB — large-file mode: live diagnostics paused)",
                                 path.display(),
@@ -902,14 +1003,30 @@ impl DbmngWorkspace {
         let Some(path) = tab.file_path.clone() else {
             return;
         };
-        match read_sql_file_bounded(&path) {
-            Ok((content, mtime, _)) => {
+        match read_sql_file_safe(&path) {
+            Ok(LoadedSqlFile::Full { content, mtime, .. }) => {
                 tab.editor.update(cx, |e, cx| e.set_value(content, window, cx));
                 tab.file_mtime = mtime;
                 tab.dirty = false;
                 tab.external_change_detected = false;
+                tab.large_file_preview = None;
                 self.persist_workspace_state(cx);
                 self.status_message = Some(format!("Reloaded {} from disk", path.display()));
+                cx.notify();
+            }
+            Ok(LoadedSqlFile::LargePreview {
+                preview,
+                mtime,
+                size,
+                reason,
+            }) => {
+                tab.editor.update(cx, |e, cx| e.set_value(preview, window, cx));
+                tab.file_mtime = mtime;
+                tab.dirty = false;
+                tab.external_change_detected = false;
+                tab.large_file_preview = Some((size, reason));
+                self.persist_workspace_state(cx);
+                self.status_message = Some(format!("Reloaded {} preview from disk", path.display()));
                 cx.notify();
             }
             Err(e) => {
@@ -917,6 +1034,192 @@ impl DbmngWorkspace {
                 cx.notify();
             }
         }
+    }
+
+    /// Stream-execute a large SQL dump file directly from disk with bounded O(1 statement) memory,
+    /// live progress updates, stop-on-error, and cancellation support.
+    fn stream_execute_sql_file(&mut self, tab_idx: usize, cx: &mut Context<Self>) {
+        let Some((conn_id, session, _, _)) = self.active_tab_session() else {
+            self.status_message =
+                Some("Connect this tab to a database before running the SQL file.".into());
+            cx.notify();
+            return;
+        };
+        let Some(tab) = self.tabs.get_mut(tab_idx) else {
+            return;
+        };
+        let Some(path) = tab.file_path.clone() else {
+            return;
+        };
+        let tab_id = tab.id;
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        tab.stream_cancel = Some(Arc::clone(&cancel_flag));
+        tab.results_tab = ResultsViewTab::Messages;
+        self.results_open = true;
+        self.status_message = Some(format!("Streaming {}...", path.display()));
+        cx.notify();
+
+        let rt = Arc::clone(&self.runtime);
+        let engine = self.active_engine();
+        cx.spawn(async move |this, cx| {
+            let (prog_tx, mut prog_rx) = tokio::sync::mpsc::channel::<Result<(usize, u64, u64), (usize, String)>>(16);
+            let cancel_bg = Arc::clone(&cancel_flag);
+            let path_bg = path.clone();
+
+            rt.rt.spawn(async move {
+                let total_bytes = std::fs::metadata(&path_bg).map(|m| m.len()).unwrap_or(0);
+                let file = match std::fs::File::open(&path_bg) {
+                    Ok(f) => f,
+                    Err(e) => {
+                        let _ = prog_tx.send(Err((0, e.to_string()))).await;
+                        return;
+                    }
+                };
+                let mut reader = std::io::BufReader::with_capacity(64 * 1024, file);
+                let mut line = Vec::new();
+                let mut buf = String::new();
+                let mut bytes_read = 0u64;
+                let mut executed = 0usize;
+
+                loop {
+                    if cancel_bg.load(Ordering::Relaxed) {
+                        let _ = prog_tx.send(Err((executed, "Stream execution cancelled.".into()))).await;
+                        return;
+                    }
+                    line.clear();
+                    let n = match reader.read_until(b'\n', &mut line) {
+                        Ok(n) => n,
+                        Err(e) => {
+                            let _ = prog_tx.send(Err((executed, e.to_string()))).await;
+                            return;
+                        }
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    bytes_read += n as u64;
+                    let text = String::from_utf8_lossy(&line);
+                    let trimmed = text.trim();
+                    if buf.is_empty() && (trimmed.is_empty() || trimmed.starts_with("--")) {
+                        continue;
+                    }
+                    buf.push_str(&text);
+
+                    // Flush complete statements once a line ends with ';' (verified via dialect-aware splitter)
+                    if trimmed.ends_with(';') {
+                        let stmts = split_statements(&buf, engine);
+                        if !stmts.is_empty() {
+                            for stmt in stmts {
+                                if cancel_bg.load(Ordering::Relaxed) {
+                                    let _ = prog_tx
+                                        .send(Err((executed, "Stream execution cancelled.".into())))
+                                        .await;
+                                    return;
+                                }
+                                let opts = QueryOptions {
+                                    channel_capacity: 4,
+                                    batch_size: 256,
+                                    max_rows: Some(100),
+                                };
+                                match session.execute_query(&stmt.sql, opts).await {
+                                    Ok(mut handle) => {
+                                        while let Some(ev) = handle.events.recv().await {
+                                            if let QueryEvent::Error(e) = ev {
+                                                let _ = prog_tx
+                                                    .send(Err((executed + 1, e.to_string())))
+                                                    .await;
+                                                return;
+                                            }
+                                        }
+                                        executed += 1;
+                                    }
+                                    Err(e) => {
+                                        let _ = prog_tx
+                                            .send(Err((executed + 1, e.to_string())))
+                                            .await;
+                                        return;
+                                    }
+                                }
+                            }
+                            buf.clear();
+                            if executed % 25 == 0 {
+                                let _ = prog_tx.try_send(Ok((executed, bytes_read, total_bytes)));
+                            }
+                        }
+                    }
+                }
+
+                // Execute any trailing statement without semicolon
+                let trailing = buf.trim();
+                if !trailing.is_empty() && !cancel_bg.load(Ordering::Relaxed) {
+                    let opts = QueryOptions {
+                        channel_capacity: 4,
+                        batch_size: 256,
+                        max_rows: Some(100),
+                    };
+                    match session.execute_query(trailing, opts).await {
+                        Ok(mut handle) => {
+                            while let Some(ev) = handle.events.recv().await {
+                                if let QueryEvent::Error(e) = ev {
+                                    let _ = prog_tx.send(Err((executed + 1, e.to_string()))).await;
+                                    return;
+                                }
+                            }
+                            executed += 1;
+                        }
+                        Err(e) => {
+                            let _ = prog_tx.send(Err((executed + 1, e.to_string()))).await;
+                            return;
+                        }
+                    }
+                }
+
+                let _ = prog_tx.send(Ok((executed, total_bytes, total_bytes))).await;
+            });
+
+            let mut final_msg = None;
+            while let Some(update) = prog_rx.recv().await {
+                match update {
+                    Ok((count, done_b, total_b)) => {
+                        let msg = if done_b >= total_b {
+                            format!(
+                                "Streamed {} successfully ({count} statements · {:.1} MB)",
+                                path.display(),
+                                total_b as f64 / (1024.0 * 1024.0)
+                            )
+                        } else {
+                            format!(
+                                "Streaming {}: {count} statements ({:.1} / {:.1} MB)...",
+                                path.display(),
+                                done_b as f64 / (1024.0 * 1024.0),
+                                total_b as f64 / (1024.0 * 1024.0)
+                            )
+                        };
+                        final_msg = Some(msg.clone());
+                        let _ = this.update(cx, |ws, cx| {
+                            ws.status_message = Some(msg);
+                            cx.notify();
+                        });
+                    }
+                    Err((stmt_no, err)) => {
+                        final_msg = Some(format!("Stopped at statement #{stmt_no}: {err}"));
+                        break;
+                    }
+                }
+            }
+
+            let _ = this.update(cx, |ws, cx| {
+                if let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    tab.stream_cancel = None;
+                }
+                if let Some(msg) = final_msg {
+                    ws.status_message = Some(msg);
+                }
+                let _ = conn_id;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn add_tab(
@@ -1008,6 +1311,8 @@ impl DbmngWorkspace {
             file_path: None,
             file_mtime: None,
             external_change_detected: false,
+            large_file_preview: None,
+            stream_cancel: None,
             title,
             editor,
             dirty: false,
@@ -2272,6 +2577,11 @@ impl DbmngWorkspace {
 
     fn cancel_active_query(&mut self, cx: &mut Context<Self>) {
         if let Some(tab) = self.tabs.get(self.active_tab_idx) {
+            if let Some(flag) = tab.stream_cancel.as_ref() {
+                flag.store(true, Ordering::Relaxed);
+                self.status_message = Some("Cancelling file stream...".into());
+                cx.notify();
+            }
             if let Some(canceller) = tab.canceller.clone() {
                 self.status_message = Some("Cancelling query...".into());
                 cx.notify();
@@ -2348,6 +2658,14 @@ impl DbmngWorkspace {
             return;
         }
 
+        // Guard against overwriting a huge file with its truncated preview!
+        if tab.large_file_preview.is_some() {
+            self.status_message = Some(
+                "Large-file preview is read-only to protect your full SQL dump on disk.".into(),
+            );
+            cx.notify();
+            return;
+        }
         // If backed by a real SQL file on disk, save directly to that file!
         if let Some(path) = tab.file_path.clone() {
             self.write_tab_to_path(tab_idx, path, close_after_save, window, cx);
@@ -5196,6 +5514,65 @@ impl DbmngWorkspace {
                                     )
                             }),
                     ),
+            )
+            // Large-file safe preview banner with direct disk streaming execution
+            .when_some(
+                active_tab.and_then(|t| t.large_file_preview.clone()),
+                |el, (size_bytes, reason)| {
+                    let tab_idx = self.active_tab_idx;
+                    let is_streaming = active_tab.is_some_and(|t| t.stream_cancel.is_some());
+                    el.child(
+                        div()
+                            .h(px(32.0))
+                            .px_3()
+                            .bg(p.accent.opacity(0.10))
+                            .border_b_1()
+                            .border_color(p.accent.opacity(0.30))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(11.5))
+                                    .text_color(p.fg_primary)
+                                    .child(format!(
+                                        "Safe preview ({reason}, {:.1} MB total) — showing first 128 KB so the UI stays fast.",
+                                        size_bytes as f64 / (1024.0 * 1024.0)
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .flex_shrink_0()
+                                    .child(if is_streaming {
+                                        Button::new("stream-stop")
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(IconName::Square)
+                                            .label("Stop Stream")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.cancel_active_query(cx);
+                                            }))
+                                            .into_any_element()
+                                    } else {
+                                        Button::new("stream-run-file")
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(IconName::Play)
+                                            .label("Run Full File from Disk")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.stream_execute_sql_file(tab_idx, cx);
+                                            }))
+                                            .into_any_element()
+                                    }),
+                            ),
+                    )
+                },
             )
             // External file change banner (non-intrusive, only when disk file changed outside dbmng)
             .when(
