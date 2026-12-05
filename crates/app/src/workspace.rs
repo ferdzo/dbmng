@@ -132,6 +132,23 @@ const MAX_EDITOR_FILE_BYTES: u64 = 20 * 1024 * 1024;
 /// `tree-sitter` highlighting, and SQLite workspace-state SQL snapshots are skipped (256 KB).
 const LARGE_SQL_THRESHOLD: usize = 256 * 1024;
 
+/// Safely read a SQL file up to `MAX_EDITOR_FILE_BYTES`, decoding invalid UTF-8 lossily
+/// so oversized or mixed-encoding dumps can never OOM or crash the app.
+fn read_sql_file_bounded(path: &std::path::Path) -> Result<(String, Option<SystemTime>, u64), String> {
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    let size = meta.len();
+    if size > MAX_EDITOR_FILE_BYTES {
+        return Err(format!(
+            "File is too large for the SQL editor ({:.1} MB > {:.0} MB limit).",
+            size as f64 / (1024.0 * 1024.0),
+            MAX_EDITOR_FILE_BYTES as f64 / (1024.0 * 1024.0)
+        ));
+    }
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let content = String::from_utf8_lossy(&bytes).into_owned();
+    Ok((content, meta.modified().ok(), size))
+}
+
 /// Highlights every line of the active SQL statement (across multiple lines/pages)
 /// by default as the cursor moves, plus a Play marker in the gutter on its first line.
 struct ActiveStatementDecorator {
@@ -290,7 +307,7 @@ impl DbmngWorkspace {
         cx: &mut Context<Self>,
     ) -> Self {
         let (connections, preferences, ws_state, saved_queries, query_history) = {
-            let guard = store.lock().unwrap();
+            let guard = store.lock().unwrap_or_else(|e| e.into_inner());
             let conns = guard.list_connections().unwrap_or_default();
             let prefs = guard.load_preferences().unwrap_or_default();
             let ws = guard.load_workspace_state().unwrap_or_default();
@@ -399,10 +416,10 @@ impl DbmngWorkspace {
                     .as_ref()
                     .and_then(|p| std::fs::metadata(p).ok())
                     .and_then(|m| m.modified().ok());
-                // If tab is clean & backed by an existing file, read latest disk content;
-                // if dirty, preserve the recovered unsaved SQL buffer!
+                // If tab is clean & backed by an existing file, read latest disk content safely
+                // (bounded by MAX_EDITOR_FILE_BYTES); if dirty, preserve the recovered buffer!
                 let (sql, ext_changed) = if let Some(ref p) = file_path {
-                    if let Ok(disk_sql) = std::fs::read_to_string(p) {
+                    if let Ok((disk_sql, _, _)) = read_sql_file_bounded(p) {
                         if restored_dirty {
                             let differs = disk_sql != t.sql;
                             (t.sql, differs)
@@ -731,21 +748,7 @@ impl DbmngWorkspace {
             let path_bg = path.clone();
             let (read_tx, read_rx) = tokio::sync::oneshot::channel();
             rt.rt.spawn_blocking(move || {
-                let res = (|| -> Result<(String, Option<SystemTime>, u64), String> {
-                    let meta = std::fs::metadata(&path_bg).map_err(|e| e.to_string())?;
-                    let size = meta.len();
-                    if size > MAX_EDITOR_FILE_BYTES {
-                        return Err(format!(
-                            "File is too large for the SQL editor ({:.1} MB > {:.0} MB limit).",
-                            size as f64 / (1024.0 * 1024.0),
-                            MAX_EDITOR_FILE_BYTES as f64 / (1024.0 * 1024.0)
-                        ));
-                    }
-                    let bytes = std::fs::read(&path_bg).map_err(|e| e.to_string())?;
-                    let content = String::from_utf8_lossy(&bytes).into_owned();
-                    Ok((content, meta.modified().ok(), size))
-                })();
-                let _ = read_tx.send(res);
+                let _ = read_tx.send(read_sql_file_bounded(&path_bg));
             });
 
             match read_rx.await {
@@ -899,9 +902,8 @@ impl DbmngWorkspace {
         let Some(path) = tab.file_path.clone() else {
             return;
         };
-        match std::fs::read_to_string(&path) {
-            Ok(content) => {
-                let mtime = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok());
+        match read_sql_file_bounded(&path) {
+            Ok((content, mtime, _)) => {
                 tab.editor.update(cx, |e, cx| e.set_value(content, window, cx));
                 tab.file_mtime = mtime;
                 tab.dirty = false;
@@ -4389,8 +4391,9 @@ impl DbmngWorkspace {
             .flex_col()
             .children(filtered.into_iter().map(|h| {
                 let sql = h.sql.clone();
-                let full_sql_tip: SharedString = if h.sql.len() > 600 {
-                    format!("{}…", &h.sql[..600]).into()
+                let full_sql_tip: SharedString = if h.sql.chars().count() > 600 {
+                    let prefix: String = h.sql.chars().take(600).collect();
+                    format!("{prefix}…").into()
                 } else {
                     h.sql.clone().into()
                 };
