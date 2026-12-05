@@ -1,98 +1,194 @@
 # dbmng
 
-A native, lightweight desktop database IDE written in Rust with **GPUI** (`gpui-kit`), inspired by DataGrip's database workflow and Zed's speed and responsiveness.
+**A native desktop workspace for SQL and databases.**
 
-No Electron, no browser runtime, no JVM, and no external backend service.
+Connect to a database, explore its schema, write queries, and inspect results in one compact interface. dbmng is built in Rust with GPUI, with a keyboard-driven workflow inspired by DataGrip and Zed.
 
-## Features
+> **Early development · v0.1.0**
+> Build from source using the instructions below. Features and database support are still evolving; see [current limitations](#current-limitations) before relying on a workflow.
 
-- **Native PostgreSQL & MySQL providers**: Pure-Rust async drivers (`tokio-postgres` + `rustls`, `mysql_async` + `rustls`) behind clean, engine-agnostic internal traits.
-- **Persistent sessions & transactions**: Explicit `BEGIN`, `COMMIT`, `ROLLBACK` controls with live transaction state tracking and out-of-band query cancellation (`CancelToken` for PostgreSQL, `KILL QUERY` for MySQL).
-- **Unified database & schema explorer**: Lazily loads databases, schemas/namespaces, tables, views, columns, primary/foreign keys, indexes, constraints, and functions/procedures — seamlessly adapting to PostgreSQL's `Database -> Schema -> Objects` model and MySQL's `Database -> Objects` model.
-- **Tabbed SQL editor**: Powered by GPUI's `Editor` with `tree-sitter-sql` syntax highlighting, line numbers, cursor-scoped statement execution (`Ctrl+Enter`), non-blocking `sqlparser` syntax diagnostics, and catalog-backed autocomplete with table alias resolution.
-- **Virtualized, bounded result grid**: Streams query results incrementally through bounded Tokio channels with backpressure, renders O(visible rows) via GPUI `uniform_list`, supports zero-copy indexed column sorting, live filtering, pagination, cell/row selection, clipboard copy (cell & TSV row), NULL/type-aware formatting, and CSV export.
-- **Local persistence & isolated credentials**: SQLite (`rusqlite`) stores connections, saved queries, query history, theme/preferences, and workspace tabs; passwords are stored separately via the OS keyring (`keyring` / Linux Secret Service) with an owner-only (`0600`) fallback for headless environments.
-- **Dark & Light themes** + essential keyboard shortcuts.
+![dbmng light-theme workspace with a database explorer, SQL editor, and results panel](docs/images/workspace.png)
 
-## Workspace Architecture
+*Light-theme workspace from an earlier development build. Newer builds include additional database providers.*
 
-See [docs/architecture.md](docs/architecture.md) and [docs/decisions.md](docs/decisions.md) for full details.
+[Get started](#get-started) · [Connect a database](#connect-your-first-database) · [Shortcuts](#keyboard-shortcuts) · [Development](#development)
 
-```text
-crates/
-  database/           # Core traits, ProviderDescriptor, DbValue, capabilities, NamespaceModel, CatalogCache
-  providers/
-    postgres/         # Native PostgreSQL provider (tokio-postgres + rustls)
-    mysql/            # Native MySQL provider (mysql_async + rustls)
-  sql-engine/         # Dialect-aware lexer, statement splitter, diagnostics, alias-aware autocomplete
-  result-engine/      # Bounded streaming buffer, indexed sort/filter, pagination, CSV export
-  storage/            # Local SQLite persistence + OS keyring credential store
-  app/                # Native GPUI desktop application (gpui-kit) + benchmark runner
+## What you can do
+
+- **Explore databases.** Browse databases, schemas, tables, views, columns, keys, indexes, constraints, and routines through a lazy-loading explorer. Available objects depend on the provider.
+- **Work in SQL tabs.** Keep multiple queries open with syntax highlighting, diagnostics, and catalog-backed autocomplete, including table-alias resolution. Run selected SQL, the statement at the cursor, or the entire script.
+- **Inspect query results.** Sort and filter fetched rows, paginate, copy cells or rows, and export CSV. The result grid uses virtualization and a configurable row cap, with a default of 50,000 buffered rows.
+- **Control your session.** Use transaction controls and cancel active queries where the provider supports them.
+- **Keep your workspace.** Store connection profiles, saved queries, query history, preferences, and workspace tabs locally. Switch between light and dark themes, or use the command palette to find connections and actions.
+
+## Database support
+
+| Database | Implementation | Coverage in this repository |
+| --- | --- | --- |
+| PostgreSQL | Native async driver with TLS | Live integration tests and a seeded PostgreSQL 17 demo |
+| MySQL | Native async driver with TLS | Live integration tests and a seeded MySQL 8.4 demo |
+| MariaDB | Dedicated provider using the MySQL protocol implementation | Provider metadata/capability unit test; no dedicated live test suite |
+| SQLite | Local database files or an in-memory database, using bundled SQLite | Provider tests; no server required |
+
+Provider registration supplies the connection picker's names, logos, defaults, and capabilities. Support for one engine does not imply identical SQL syntax or features across engines.
+
+## Get started
+
+### Requirements
+
+The documented desktop setup targets **Linux with Wayland**. Other desktop platforms have not been verified here.
+
+Install:
+
+- A current stable Rust toolchain with Cargo and Rust edition 2024 support.
+- A C/C++ build toolchain and `pkg-config`.
+- Development libraries for Wayland, xkbcommon, Fontconfig, FreeType, and D-Bus. Package names vary by distribution.
+
+Docker Compose is optional. You only need it for the bundled PostgreSQL/MySQL demo and live integration tests. You can connect to your own server or open a SQLite file without Docker.
+
+### Build and launch
+
+```bash
+git clone https://github.com/ferdzo/dbmng.git
+cd dbmng
+cargo run --locked --bin dbmng
 ```
 
-## Quick Start
+For an optimized build:
 
-### 1. Prerequisites (Linux)
+```bash
+cargo run --locked --release --bin dbmng
+```
 
-- Rust toolchain (`rustup`, Rust 1.88+ / Edition 2024)
-- Docker & Docker Compose (for local PostgreSQL 17 & MySQL 8.4 dev/test instances)
-- Linux Wayland/graphics dev libs (`wayland`, `xkbcommon`, `fontconfig`, `freetype`, `dbus`).
-  - Note: By default `dbmng` builds with GPUI's native **Wayland** backend. If you run on X11, install `libxkbcommon-x11-devel` (Fedora) / `libxkbcommon-x11-dev` (Ubuntu) and enable the `"x11"` feature on `gpui-kit` in `Cargo.toml`.
+The first build compiles the native UI and database dependencies and can take several minutes.
 
-### 2. Start Reproducible Dev Databases
+### Connect your first database
+
+1. Choose **Database → New Connection**, click the explorer's **+**, or press **Ctrl+N**.
+2. Search for and select a database engine.
+3. For a server connection, enter the host, port, database, username, and password. Configure TLS as required by your server. For SQLite, enter a local file path or use `:memory:` for a temporary database.
+4. Choose **Test Connection**, then **Save & Connect**. **Save Only** stores the profile without connecting.
+5. Expand the connection in the explorer and open a table, or create a query tab with **Ctrl+T**.
+
+Try a query supported by all four providers:
+
+```sql
+SELECT 1 AS hello;
+```
+
+Press **Ctrl+Enter** to run selected SQL, or the statement at the cursor when nothing is selected. A statement can span multiple lines. Use **Ctrl+Shift+Enter** to run a whole script.
+
+### Try the bundled demo
+
+From the repository root:
 
 ```bash
 docker compose up -d --wait
 ```
 
-This starts:
-- **PostgreSQL 17** on `127.0.0.1:15432` (`dbmng` / `dbmng_dev_password` / `dbmng_dev`)
-- **MySQL 8.4** on `127.0.0.1:13306` (`dbmng` / `dbmng_dev_password` / `dbmng_dev`)
+The demo includes sample tables, views, relationships, and data types.
 
-Both are pre-seeded with schemas, tables, views, foreign keys, indexes, constraints, functions, and diverse data types (`docker/postgres/init.sql`, `docker/mysql/init.sql`).
+| Setting | PostgreSQL | MySQL |
+| --- | --- | --- |
+| Host | `127.0.0.1` | `127.0.0.1` |
+| Port | `15432` | `13306` |
+| Database | `dbmng_dev` | `dbmng_dev` |
+| Username | `dbmng` | `dbmng` |
+| Password | `dbmng_dev_password` | `dbmng_dev_password` |
 
-### 3. Build & Run
+Create a connection using those values. The provider's standard default port differs from the demo's mapped port. These credentials are for local development.
 
-```bash
-cargo run --bin dbmng
-# Or optimized release build:
-cargo run --release --bin dbmng
+For example, run:
+
+```sql
+SELECT * FROM users LIMIT 100;
 ```
 
-On first launch, `dbmng` pre-populates the two local Docker connections in the sidebar so you can immediately connect, browse schemas, run queries, and test autocomplete.
-
-### 4. Run Tests
+Stop the demo containers when finished:
 
 ```bash
-# All unit tests + live PostgreSQL & MySQL integration tests:
-cargo test --workspace
+docker compose stop
 ```
 
-### 5. Run Benchmarks
+## Keyboard shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+Enter` | Run selected SQL, or the statement at the cursor |
+| `Ctrl+Shift+Enter` | Run the entire script |
+| `Esc` | Cancel the active query or dismiss an overlay, depending on context |
+| `Ctrl+T` | New query tab |
+| `Ctrl+W` | Close the active tab |
+| `Ctrl+Shift+T` | Reopen a closed tab |
+| `Ctrl+S` | Save the current query |
+| `Ctrl+N` | New database connection |
+| `Ctrl+K` | Open the command palette |
+| `Ctrl+B` | Toggle the sidebar |
+| `Ctrl+J` | Toggle the results panel |
+
+Switch themes through View or the command palette. Saving a query uses dbmng's local query store; it is not a general SQL file editor workflow.
+
+## Results, exports, and local data
+
+**Filtering and sorting apply to fetched results.** They do not rewrite your query or search the entire server-side table. The default 50,000-row cap limits the rows you can inspect and export; it is a row-count bound, not a fixed memory budget.
+
+**CSV export uses the filtered rows in their current sort order**, across the buffered result rather than just the current page. It does not fetch additional rows from the database. The app writes a timestamped `dbmng_export_*.csv` file to your Downloads folder and reports its path in the status bar. It falls back to your home folder if Downloads is unavailable. CSV represents NULL as an empty field.
+
+On Linux, dbmng keeps application data under `$XDG_DATA_HOME/dbmng`, normally `~/.local/share/dbmng`:
+
+| Item | Storage |
+| --- | --- |
+| Connections, saved queries, history, preferences, workspace | `dbmng.db` |
+| Passwords | OS keyring when available |
+| Password fallback when the keyring is unavailable | `.credentials.json`, an unencrypted local file with owner-only permissions on Unix |
+
+Connection profiles exclude passwords. Query text and history remain in the local application database and may contain values you type into SQL.
+
+## Current limitations
+
+- **PostgreSQL database browsing:** Expanding another database can inspect the connected database's catalog. Use a separate connection profile targeting the database you want to browse.
+- **Grid editing:** Inline cell updates and a visual table/DDL editor are not available. Use SQL for changes.
+- **Large exports:** CSV includes buffered results only. Direct streaming export of an entire query is not implemented.
+- **TLS client certificates:** PostgreSQL client-certificate authentication is not wired up. The existing TLS modes do not provide mTLS support.
+- **X11:** The default UI configuration enables Wayland. X11 requires the `x11` feature on `gpui-kit` in the root `Cargo.toml`, plus the xkbcommon X11 development library.
+
+## Development
+
+The Cargo workspace keeps database access, SQL intelligence, results, and persistence separate from the native UI.
+
+| Directory | Responsibility |
+| --- | --- |
+| `crates/app` | GPUI desktop interface and benchmark runner |
+| `crates/database` | Shared provider, session, catalog, value, and capability contracts |
+| `crates/providers` | PostgreSQL, MySQL, MariaDB, and SQLite implementations |
+| `crates/sql-engine` | Tokenization, statement ranges, diagnostics, and autocomplete |
+| `crates/result-engine` | Result buffering, sorting, filtering, pagination, and CSV |
+| `crates/storage` | Local SQLite persistence and credential storage |
+| `design` | Graphite specification, theme tokens, and interactive HTML reference |
+
+Run the core unit tests without database servers:
+
+```bash
+cargo test --locked -p dbmng-database -p dbmng-sql-engine -p dbmng-result-engine -p dbmng-storage
+```
+
+For the full workspace suite, start the seeded demo databases first. Integration tests expect those fixtures and exercise writes, transactions, and cancellation:
+
+```bash
+docker compose up -d --wait
+cargo test --locked --workspace
+```
+
+Run the benchmark script with the demo databases available:
 
 ```bash
 ./scripts/benchmark.sh
 ```
 
-See [docs/benchmarks.md](docs/benchmarks.md) for measured results.
+See [architecture](docs/architecture.md), [technical decisions](docs/decisions.md), and [recorded benchmark results](docs/benchmarks.md). Recorded measurements describe one environment; they are not performance guarantees. For UI work, start with the [Graphite design specification](design/DESIGN.md). Open `design/reference.html` in a browser to explore the illustrative design.
 
-## Keyboard Shortcuts
+### Report an issue or contribute
 
-| Shortcut | Action |
-|---|---|
-| `Ctrl+Enter` / `Cmd+Enter` | Execute SQL statement at cursor |
-| `Ctrl+Shift+Enter` | Execute all statements in tab |
-| `Esc` | Cancel running query / close modal |
-| `Ctrl+T` | New SQL editor tab |
-| `Ctrl+W` | Close active tab |
-| `Ctrl+S` | Save current query |
-| `Ctrl+N` | New database connection |
-| `Ctrl+Shift+T` | Toggle Dark / Light theme |
+[Open an issue](https://github.com/ferdzo/dbmng/issues) with your operating system, display session (Wayland/X11), database engine/version, reproduction steps, and expected behavior. Include a screenshot for UI problems and remove credentials or private query data from logs.
 
-## Documented Limitations & Unresolved Technical Decisions
-
-1. **PostgreSQL cross-database schema browsing**: PostgreSQL restricts catalog queries (`pg_namespace`, `pg_class`) to the currently connected database. Expanding a *different* database in the explorer currently inspects the active connection's catalog unless a dedicated per-database session is opened. Planned improvement: lazy per-database pooled sessions when expanding non-current PostgreSQL databases.
-2. **Wayland vs X11 feature selection**: `gpui-kit` is configured for native Wayland on Linux by default to avoid requiring `libxkbcommon-x11-devel` on Wayland-only systems; X11 users should enable the `x11` feature in `Cargo.toml`.
-3. **Inline cell editing & DDL generation**: The initial release focuses on fast read/write SQL execution, table browsing, sorting/filtering, and CSV export. Direct inline result-grid cell editing (generating `UPDATE` statements with primary-key tracking) and visual table DDL editors are deferred to a follow-up milestone.
-4. **TLS client certificates (mTLS)**: `TlsConfig` already models `client_cert_path` and `client_key_path`, and server CA verification (`VerifyCa` / `VerifyFull`) is wired up; client-certificate authentication (`with_client_auth_cert`) is not yet wired in `crates/providers/postgres/src/tls.rs`.
-5. **Result buffer cap**: `ResultBuffer` enforces a default 50,000-row in-memory cap (`max_buffered_rows`) to guarantee bounded memory. Streaming CSV export directly from the database cursor without buffering into memory is a natural next enhancement for multi-million-row exports.
+For a change, describe the user-visible behavior and how you verified it. Keep database-specific behavior in providers and preserve the SQL and result engines' independence from the UI.

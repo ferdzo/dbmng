@@ -95,6 +95,8 @@ struct PaletteEntry {
     label: String,
     detail: String,
     badge: &'static str,
+    engine: Option<DatabaseEngine>,
+    conn_status: Option<(&'static str, bool, bool)>,
     action: PaletteAction,
 }
 
@@ -114,6 +116,7 @@ enum ResultsViewTab {
 struct QueryTab {
     id: Uuid,
     saved_query_id: Option<Uuid>,
+    connection_id: Option<Uuid>,
     title: String,
     editor: Entity<EditorState>,
     dirty: bool,
@@ -149,6 +152,7 @@ pub struct DbmngWorkspace {
     sidebar_open: bool,
     results_open: bool,
     open_menu: Option<TopMenu>,
+    tab_conn_menu_open: bool,
     namespace_menu_open: bool,
     closed_tabs: Vec<ClosedTabSnapshot>,
     sidebar_filter_input: Entity<InputState>,
@@ -255,8 +259,9 @@ impl DbmngWorkspace {
             connecting_id: None,
             activity: ActivityView::Explorer,
             sidebar_open: true,
-            results_open: true,
+            results_open: ws_state.results_open.unwrap_or(false),
             open_menu: None,
+            tab_conn_menu_open: false,
             namespace_menu_open: false,
             closed_tabs: Vec::new(),
             sidebar_filter_input,
@@ -295,7 +300,11 @@ impl DbmngWorkspace {
             );
         } else {
             for t in ws_state.tabs {
+                let conn_id = t.connection_id;
                 workspace.add_tab(t.title, t.sql, window, cx);
+                if let Some(last) = workspace.tabs.last_mut() {
+                    last.connection_id = conn_id;
+                }
             }
             workspace.active_tab_idx = ws_state
                 .active_tab_index
@@ -338,8 +347,25 @@ impl DbmngWorkspace {
         cx.notify();
     }
 
+    /// Explicit connection assigned to the active SQL tab (independent of explorer selection).
+    fn active_tab_connection_id(&self) -> Option<Uuid> {
+        self.tabs
+            .get(self.active_tab_idx)
+            .and_then(|t| t.connection_id)
+    }
+
+    fn active_tab_live(&self) -> Option<&LiveConnection> {
+        self.active_tab_connection_id()
+            .and_then(|id| self.live_connections.get(&id))
+    }
+
+    fn active_tab_config(&self) -> Option<&ConnectionConfig> {
+        self.active_tab_connection_id()
+            .and_then(|id| self.connections.iter().find(|c| c.id == id))
+    }
+
     fn active_engine(&self) -> DatabaseEngine {
-        if let Some(id) = self.active_connection_id {
+        if let Some(id) = self.active_tab_connection_id().or(self.active_connection_id) {
             if let Some(live) = self.live_connections.get(&id) {
                 return live.config.engine;
             }
@@ -350,12 +376,42 @@ impl DbmngWorkspace {
         DatabaseEngine::Postgres
     }
 
+    fn assign_tab_connection(&mut self, conn_id: Uuid, cx: &mut Context<Self>) {
+        self.tab_conn_menu_open = false;
+        // Never silently switch away from an open transaction on the active tab
+        if let Some(live) = self.active_tab_live() {
+            let tx_state = live
+                .session_info
+                .as_ref()
+                .map(|i| i.transaction_state)
+                .unwrap_or(TransactionState::Idle);
+            if tx_state != TransactionState::Idle && live.config.id != conn_id {
+                self.status_message = Some(
+                    "Commit or rollback the active transaction before switching connections.".into(),
+                );
+                cx.notify();
+                return;
+            }
+        }
+        if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
+            tab.connection_id = Some(conn_id);
+        }
+        self.sync_completion_state();
+        self.persist_workspace_state(cx);
+        if let Some(cfg) = self.connections.iter().find(|c| c.id == conn_id) {
+            let state_hint = if self.live_connections.contains_key(&conn_id) {
+                "connected"
+            } else {
+                "disconnected — click Connect to open session"
+            };
+            self.status_message = Some(format!("Tab bound to {} ({state_hint})", cfg.name));
+        }
+        cx.notify();
+    }
+
     fn sync_completion_state(&self) {
         let engine = self.active_engine();
-        let catalog = self
-            .active_connection_id
-            .and_then(|id| self.live_connections.get(&id))
-            .map(|live| live.catalog.clone());
+        let catalog = self.active_tab_live().map(|live| live.catalog.clone());
         self.completion_state.update(engine, catalog);
     }
 
@@ -366,7 +422,7 @@ impl DbmngWorkspace {
             .map(|t| PersistedTab {
                 title: t.title.clone(),
                 sql: t.editor.read(cx).value().to_string(),
-                connection_id: self.active_connection_id,
+                connection_id: t.connection_id,
             })
             .collect();
         let state = WorkspaceState {
@@ -375,6 +431,7 @@ impl DbmngWorkspace {
             tabs,
             sidebar_width: None,
             editor_height_ratio: None,
+            results_open: Some(self.results_open),
         };
         if let Ok(guard) = self.store.lock() {
             let _ = guard.save_workspace_state(&state);
@@ -440,10 +497,12 @@ impl DbmngWorkspace {
                 .cell_selectable(true)
         });
 
+        let inherited_conn_id = self.active_tab_connection_id().or(self.active_connection_id);
         let diags = diagnose(&initial_sql, self.active_engine());
         self.tabs.push(QueryTab {
             id: tab_id,
             saved_query_id: None,
+            connection_id: inherited_conn_id,
             title,
             editor,
             dirty: false,
@@ -618,6 +677,11 @@ impl DbmngWorkspace {
         if self.active_connection_id == Some(id) {
             self.active_connection_id = None;
         }
+        for tab in &mut self.tabs {
+            if tab.connection_id == Some(id) {
+                tab.connection_id = None;
+            }
+        }
         self.sync_completion_state();
         self.status_message = Some("Connection deleted.".into());
         cx.notify();
@@ -699,6 +763,11 @@ impl DbmngWorkspace {
                             },
                         );
                         ws.active_connection_id = Some(id);
+                        if let Some(tab) = ws.tabs.get_mut(ws.active_tab_idx)
+                            && tab.connection_id.is_none()
+                        {
+                            tab.connection_id = Some(id);
+                        }
                         ws.expanded_connections.insert(id);
                         ws.connecting_id = None;
                         ws.status_message = Some(format!("Connected to {}", cfg.name));
@@ -1088,8 +1157,12 @@ impl DbmngWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.active_connection_id = Some(conn_id);
-        let engine = self.active_engine();
+        let engine = self
+            .connections
+            .iter()
+            .find(|c| c.id == conn_id)
+            .map(|c| c.engine)
+            .unwrap_or_else(|| self.active_engine());
         let sql = build_table_browse_query(
             engine,
             Some(&namespace),
@@ -1100,6 +1173,10 @@ impl DbmngWorkspace {
             None,
         );
         self.add_tab(table, sql.clone(), window, cx);
+        if let Some(tab) = self.tabs.last_mut() {
+            tab.connection_id = Some(conn_id);
+        }
+        self.sync_completion_state();
         self.execute_sql(sql, cx);
     }
 
@@ -1111,11 +1188,19 @@ impl DbmngWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.active_connection_id = Some(conn_id);
-        let engine = self.active_engine();
+        let engine = self
+            .connections
+            .iter()
+            .find(|c| c.id == conn_id)
+            .map(|c| c.engine)
+            .unwrap_or_else(|| self.active_engine());
         let qualified = quote_qualified(engine, Some(&namespace), &table);
         let sql = format!("SELECT *\nFROM {qualified}\nLIMIT 100;\n");
         self.add_tab(format!("{table}.sql"), sql, window, cx);
+        if let Some(tab) = self.tabs.last_mut() {
+            tab.connection_id = Some(conn_id);
+        }
+        self.sync_completion_state();
     }
 
     fn count_table_rows(
@@ -1126,11 +1211,19 @@ impl DbmngWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.active_connection_id = Some(conn_id);
-        let engine = self.active_engine();
+        let engine = self
+            .connections
+            .iter()
+            .find(|c| c.id == conn_id)
+            .map(|c| c.engine)
+            .unwrap_or_else(|| self.active_engine());
         let qualified = quote_qualified(engine, Some(&namespace), &table);
         let sql = format!("SELECT COUNT(*) AS row_count FROM {qualified};");
         self.add_tab(format!("count_{table}"), sql.clone(), window, cx);
+        if let Some(tab) = self.tabs.last_mut() {
+            tab.connection_id = Some(conn_id);
+        }
+        self.sync_completion_state();
         self.execute_sql(sql, cx);
     }
 
@@ -1138,13 +1231,19 @@ impl DbmngWorkspace {
         let Some(tab) = self.tabs.get(self.active_tab_idx) else {
             return;
         };
-        let full_sql = tab.editor.read(cx).value().to_string();
-        let cursor = tab.editor.read(cx).cursor();
-        let engine = self.active_engine();
-
-        let sql = statement_at_cursor(&full_sql, cursor, engine)
-            .map(|s| s.sql)
-            .unwrap_or_else(|| full_sql.trim().to_string());
+        let editor = tab.editor.read(cx);
+        // Ctrl+Enter runs selected SQL when a non-empty selection exists; otherwise statement at cursor.
+        let selected = editor.selected_value().trim().to_string();
+        let sql = if !selected.is_empty() {
+            selected
+        } else {
+            let full_sql = editor.value().to_string();
+            let cursor = editor.cursor();
+            let engine = self.active_engine();
+            statement_at_cursor(&full_sql, cursor, engine)
+                .map(|s| s.sql)
+                .unwrap_or_else(|| full_sql.trim().to_string())
+        };
 
         if sql.is_empty() {
             self.status_message = Some("Nothing to execute.".into());
@@ -1173,13 +1272,15 @@ impl DbmngWorkspace {
     }
 
     fn execute_sql(&mut self, sql: String, cx: &mut Context<Self>) {
-        let Some(conn_id) = self.active_connection_id else {
-            self.status_message = Some("Not connected — click a connection in the sidebar.".into());
+        let Some(conn_id) = self.active_tab_connection_id() else {
+            self.status_message =
+                Some("No connection selected for this tab — pick a connection in the toolbar.".into());
             cx.notify();
             return;
         };
         let Some(live) = self.live_connections.get(&conn_id) else {
-            self.status_message = Some("Connection is not active — click to connect.".into());
+            self.status_message =
+                Some("Selected connection is disconnected — connect it to execute SQL.".into());
             cx.notify();
             return;
         };
@@ -1365,7 +1466,7 @@ impl DbmngWorkspace {
     }
 
     fn run_tx_command(&mut self, action: &'static str, cx: &mut Context<Self>) {
-        let Some(conn_id) = self.active_connection_id else {
+        let Some(conn_id) = self.active_tab_connection_id() else {
             return;
         };
         let Some(live) = self.live_connections.get(&conn_id) else {
@@ -1624,10 +1725,21 @@ impl DbmngWorkspace {
         let mut entries = Vec::new();
 
         for cfg in &self.connections {
+            let is_live = self.live_connections.contains_key(&cfg.id);
+            let is_connecting = self.connecting_id == Some(cfg.id);
+            let status_label = if is_live {
+                "Connected"
+            } else if is_connecting {
+                "Connecting..."
+            } else {
+                "Disconnected"
+            };
             entries.push(PaletteEntry {
                 label: cfg.name.clone(),
                 detail: cfg.summary(),
                 badge: "CONN",
+                engine: Some(cfg.engine),
+                conn_status: Some((status_label, is_live, is_connecting)),
                 action: PaletteAction::Connect(cfg.id),
             });
         }
@@ -1638,6 +1750,8 @@ impl DbmngWorkspace {
                     label: format!("{}.{}", tbl.namespace, tbl.name),
                     detail: format!("{} · {}", live.config.name, tbl.kind.label()),
                     badge: "TABLE",
+                    engine: None,
+                    conn_status: None,
                     action: PaletteAction::BrowseTable {
                         conn_id,
                         namespace: tbl.namespace.clone(),
@@ -1651,7 +1765,9 @@ impl DbmngWorkspace {
             entries.push(PaletteEntry {
                 label: sq.name.clone(),
                 detail: sq.sql.replace('\n', " "),
-                badge: "QUERY",
+                badge: "SAVED",
+                engine: None,
+                conn_status: None,
                 action: PaletteAction::OpenSavedQuery {
                     name: sq.name.clone(),
                     sql: sq.sql.clone(),
@@ -1664,36 +1780,48 @@ impl DbmngWorkspace {
                 label: "New Query Tab".into(),
                 detail: "Ctrl+T".into(),
                 badge: "CMD",
+                engine: None,
+                conn_status: None,
                 action: PaletteAction::NewTab,
             },
             PaletteEntry {
                 label: "New Database Connection".into(),
                 detail: "Ctrl+N".into(),
                 badge: "CMD",
+                engine: None,
+                conn_status: None,
                 action: PaletteAction::NewConnection,
             },
             PaletteEntry {
                 label: "Refresh Database Catalog".into(),
                 detail: "Reload databases, schemas, and tables".into(),
                 badge: "CMD",
+                engine: None,
+                conn_status: None,
                 action: PaletteAction::RefreshCatalog,
             },
             PaletteEntry {
                 label: "Toggle Dark / Light Theme".into(),
                 detail: "Ctrl+Shift+T".into(),
                 badge: "CMD",
+                engine: None,
+                conn_status: None,
                 action: PaletteAction::ToggleTheme,
             },
             PaletteEntry {
                 label: "Toggle Sidebar".into(),
                 detail: "Ctrl+B".into(),
                 badge: "CMD",
+                engine: None,
+                conn_status: None,
                 action: PaletteAction::ToggleSidebar,
             },
             PaletteEntry {
                 label: "Export Current Result to CSV".into(),
                 detail: "Save fetched rows as CSV".into(),
                 badge: "CMD",
+                engine: None,
+                conn_status: None,
                 action: PaletteAction::ExportCsv,
             },
         ]);
@@ -1787,6 +1915,8 @@ impl DbmngWorkspace {
                 let act = entry.action.clone();
                 let label = entry.label.clone();
                 let detail = entry.detail.clone();
+                let entry_engine = entry.engine;
+                let entry_status = entry.conn_status;
                 list_items.push(
                     div()
                         .id(ElementId::Name(format!("pal-{idx}").into()))
@@ -1816,16 +1946,26 @@ impl DbmngWorkspace {
                         }))
                         .child(
                             div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
                                 .min_w_0()
-                                .truncate()
-                                .text_size(px(13.0))
-                                .font_weight(if is_sel {
-                                    FontWeight::MEDIUM
-                                } else {
-                                    FontWeight::NORMAL
+                                .when_some(entry_engine, |el, eng| {
+                                    el.child(self.render_engine_mark(eng))
                                 })
-                                .text_color(p.fg_primary)
-                                .child(label),
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(13.0))
+                                        .font_weight(if is_sel {
+                                            FontWeight::MEDIUM
+                                        } else {
+                                            FontWeight::NORMAL
+                                        })
+                                        .text_color(p.fg_primary)
+                                        .child(label),
+                                ),
                         )
                         .child(
                             div()
@@ -1833,6 +1973,29 @@ impl DbmngWorkspace {
                                 .items_center()
                                 .gap_2()
                                 .flex_shrink_0()
+                                .when_some(
+                                    entry_status,
+                                    |el, (status_lbl, is_live, is_connecting)| {
+                                        let color = if is_live {
+                                            p.success
+                                        } else if is_connecting {
+                                            p.warning
+                                        } else {
+                                            p.fg_muted
+                                        };
+                                        el.child(
+                                            div()
+                                                .px(px(5.0))
+                                                .py(px(1.0))
+                                                .rounded(px(3.0))
+                                                .bg(color.opacity(0.14))
+                                                .text_size(px(10.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(color)
+                                                .child(status_lbl),
+                                        )
+                                    },
+                                )
                                 .child(
                                     div()
                                         .text_size(px(11.5))
@@ -2342,8 +2505,8 @@ impl DbmngWorkspace {
             .h_full()
             .flex_shrink_0()
             .bg(p.panel)
-            .border_r_1()
-            .border_color(p.border_subtle)
+            .rounded(px(6.0))
+            .overflow_hidden()
             .py_2()
             .flex()
             .flex_col()
@@ -2360,12 +2523,15 @@ impl DbmngWorkspace {
                         IconName::Database,
                         "Database Explorer (Ctrl+B)",
                         self.sidebar_open && self.activity == ActivityView::Explorer,
-                        Box::new(|this, _, _, cx| {
+                        Box::new(|this, _, window, cx| {
                             if this.activity == ActivityView::Explorer {
                                 this.sidebar_open = !this.sidebar_open;
                             } else {
                                 this.activity = ActivityView::Explorer;
                                 this.sidebar_open = true;
+                                this.sidebar_filter_input.update(cx, |s, cx| {
+                                    s.set_placeholder("Filter objects...", window, cx);
+                                });
                             }
                             cx.notify();
                         }),
@@ -2375,12 +2541,15 @@ impl DbmngWorkspace {
                         IconName::Bookmark,
                         "Saved Queries",
                         self.sidebar_open && self.activity == ActivityView::Saved,
-                        Box::new(|this, _, _, cx| {
+                        Box::new(|this, _, window, cx| {
                             if this.activity == ActivityView::Saved {
                                 this.sidebar_open = !this.sidebar_open;
                             } else {
                                 this.activity = ActivityView::Saved;
                                 this.sidebar_open = true;
+                                this.sidebar_filter_input.update(cx, |s, cx| {
+                                    s.set_placeholder("Search saved queries...", window, cx);
+                                });
                             }
                             cx.notify();
                         }),
@@ -2390,12 +2559,15 @@ impl DbmngWorkspace {
                         IconName::Clock,
                         "Query History",
                         self.sidebar_open && self.activity == ActivityView::History,
-                        Box::new(|this, _, _, cx| {
+                        Box::new(|this, _, window, cx| {
                             if this.activity == ActivityView::History {
                                 this.sidebar_open = !this.sidebar_open;
                             } else {
                                 this.activity = ActivityView::History;
                                 this.sidebar_open = true;
+                                this.sidebar_filter_input.update(cx, |s, cx| {
+                                    s.set_placeholder("Search query history...", window, cx);
+                                });
                             }
                             cx.notify();
                         }),
@@ -2442,8 +2614,8 @@ impl DbmngWorkspace {
         div()
             .size_full()
             .bg(p.panel)
-            .border_r_1()
-            .border_color(p.border_subtle)
+            .rounded(px(6.0))
+            .overflow_hidden()
             .flex()
             .flex_col()
             // Sidebar header (36px, stronger section hierarchy)
@@ -3353,6 +3525,11 @@ impl DbmngWorkspace {
             .flex_col()
             .children(filtered.into_iter().map(|h| {
                 let sql = h.sql.clone();
+                let full_sql_tip: SharedString = if h.sql.len() > 600 {
+                    format!("{}…", &h.sql[..600]).into()
+                } else {
+                    h.sql.clone().into()
+                };
                 let time_label = h.executed_at.format("%H:%M:%S").to_string();
                 let preview = h
                     .sql
@@ -3361,6 +3538,16 @@ impl DbmngWorkspace {
                     .filter(|l| !l.is_empty())
                     .collect::<Vec<_>>()
                     .join(" ");
+                let conn_meta = h
+                    .connection_id
+                    .and_then(|cid| self.connections.iter().find(|c| c.id == cid))
+                    .map(|cfg| {
+                        let label = match cfg.database.as_deref().filter(|s| !s.is_empty()) {
+                            Some(db) => format!("{} · {db}", cfg.name),
+                            None => cfg.name.clone(),
+                        };
+                        (cfg.engine, label)
+                    });
                 div()
                     .id(ElementId::Name(format!("hist-{}", h.id).into()))
                     .px_2()
@@ -3369,6 +3556,9 @@ impl DbmngWorkspace {
                     .border_color(p.border_subtle)
                     .cursor_pointer()
                     .hover(|s| s.bg(p.hover))
+                    .tooltip(move |window, cx| {
+                        Tooltip::new(full_sql_tip.clone()).build(window, cx)
+                    })
                     .flex()
                     .flex_col()
                     .gap(px(4.0))
@@ -3410,6 +3600,24 @@ impl DbmngWorkspace {
                                     .child(format!("{} ms", h.duration_ms)),
                             ),
                     )
+                    .when_some(conn_meta, |el, (eng, label)| {
+                        el.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
+                                .min_w_0()
+                                .child(self.render_engine_mark(eng))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(11.0))
+                                        .text_color(p.fg_secondary)
+                                        .child(label),
+                                ),
+                        )
+                    })
                     .child(
                         div()
                             .text_size(px(12.5))
@@ -3424,24 +3632,47 @@ impl DbmngWorkspace {
     fn render_editor_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
         let active_tab = self.tabs.get(self.active_tab_idx);
-        let active_live = self
-            .active_connection_id
-            .and_then(|id| self.live_connections.get(&id));
+        let tab_conn_id = self.active_tab_connection_id();
+        let active_live = self.active_tab_live();
+        let active_cfg = self.active_tab_config();
         let is_running = active_tab
             .map(|t| t.table.read(cx).delegate().buffer.status == ExecutionStatus::Running)
             .unwrap_or(false);
+        let has_selection = active_tab
+            .map(|t| !t.editor.read(cx).selected_value().trim().is_empty())
+            .unwrap_or(false);
+        let can_execute = active_live.is_some() && !is_running;
+        let disabled_reason: &'static str = if is_running {
+            "A query is already running in this tab"
+        } else if active_cfg.is_some() {
+            "This tab's connection is disconnected — click Connect to execute SQL"
+        } else {
+            "Select and connect a database for this tab to run SQL"
+        };
+        let run_tooltip: &'static str = if !can_execute {
+            disabled_reason
+        } else if has_selection {
+            "Run selected SQL (Ctrl+Enter)"
+        } else {
+            "Run statement at cursor (Ctrl+Enter)"
+        };
+        let run_all_tooltip: &'static str = if !can_execute {
+            disabled_reason
+        } else {
+            "Run entire SQL script (Ctrl+Shift+Enter)"
+        };
 
         div()
             .size_full()
             .flex()
             .flex_col()
             .bg(p.editor)
-            // 1. Modern Document Tab Bar (34px, clean borderless pills + subtle active surface)
+            // 1. Document Tab Bar (32px per Graphite spec)
             .child(
                 div()
-                    .h(px(34.0))
+                    .h(px(32.0))
                     .px_1()
-                    .pt(px(3.0))
+                    .pt(px(2.0))
                     .bg(p.panel)
                     .border_b_1()
                     .border_color(p.border_subtle)
@@ -3472,6 +3703,9 @@ impl DbmngWorkspace {
                             .gap(px(7.0))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.active_tab_idx = idx;
+                                this.tab_conn_menu_open = false;
+                                this.namespace_menu_open = false;
+                                this.sync_completion_state();
                                 cx.notify();
                             }))
                             .on_mouse_down(
@@ -3614,7 +3848,7 @@ impl DbmngWorkspace {
                             .items_center()
                             .gap(px(6.0))
                             .flex_shrink_0()
-                            // Primary Run action
+                            // Primary Run action (visibly disabled with tooltip when tab cannot execute)
                             .child(
                                 div()
                                     .id("ed-run")
@@ -3622,32 +3856,68 @@ impl DbmngWorkspace {
                                     .h(px(24.0))
                                     .px(px(10.0))
                                     .rounded(px(4.0))
-                                    .bg(p.success.opacity(0.16))
-                                    .hover(|s| s.bg(p.success.opacity(0.26)))
-                                    .active(|s| s.bg(p.success.opacity(0.34)))
+                                    .bg(if can_execute {
+                                        p.success.opacity(0.16)
+                                    } else {
+                                        p.elevated.opacity(0.5)
+                                    })
+                                    .when(can_execute, |el| {
+                                        el.cursor_pointer()
+                                            .hover(|s| s.bg(p.success.opacity(0.26)))
+                                            .active(|s| s.bg(p.success.opacity(0.34)))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.run_statement_at_cursor(cx);
+                                            }))
+                                    })
                                     .focus(|s| s.border_1().border_color(p.accent))
-                                    .cursor_pointer()
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(run_tooltip).build(window, cx)
+                                    })
                                     .flex()
                                     .items_center()
                                     .gap(px(5.0))
                                     .text_size(px(12.0))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(p.success)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.run_statement_at_cursor(cx);
-                                    }))
+                                    .text_color(if can_execute {
+                                        p.success
+                                    } else {
+                                        p.fg_disabled
+                                    })
                                     .child(Icon::new(IconName::Play).size(px(12.5)))
-                                    .child("Run"),
+                                    .child(if has_selection && can_execute {
+                                        "Run Selection"
+                                    } else {
+                                        "Run"
+                                    }),
                             )
                             .child(
-                                Button::new("ed-run-all")
-                                    .ghost()
-                                    .xsmall()
-                                    .label("Run All")
-                                    .tooltip("Run all statements (Ctrl+Shift+Enter)")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.run_all_statements(cx);
-                                    })),
+                                div()
+                                    .id("ed-run-all")
+                                    .focusable()
+                                    .h(px(24.0))
+                                    .px(px(8.0))
+                                    .rounded(px(4.0))
+                                    .when(can_execute, |el| {
+                                        el.cursor_pointer()
+                                            .hover(|s| s.bg(p.hover).text_color(p.fg_primary))
+                                            .active(|s| s.bg(p.pressed))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.run_all_statements(cx);
+                                            }))
+                                    })
+                                    .focus(|s| s.border_1().border_color(p.accent))
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(run_all_tooltip).build(window, cx)
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(12.0))
+                                    .text_color(if can_execute {
+                                        p.fg_secondary
+                                    } else {
+                                        p.fg_disabled
+                                    })
+                                    .child("Run All"),
                             )
                             .when(is_running, |el| {
                                 el.child(
@@ -3745,12 +4015,110 @@ impl DbmngWorkspace {
                                     })
                             }),
                     )
-                    // Right side: understated, shrink-safe connection + schema switcher
+                    // Right side: explicit per-tab connection + state selector, and separate namespace selector
                     .child(
                         div()
                             .flex()
                             .items_center()
+                            .gap(px(6.0))
                             .min_w_0()
+                            // 1. Per-tab connection & state trigger
+                            .child(
+                                div()
+                                    .relative()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .id("tab-conn-pill")
+                                            .focusable()
+                                            .h(px(24.0))
+                                            .px(px(6.0))
+                                            .min_w_0()
+                                            .rounded(px(4.0))
+                                            .hover(|s| s.bg(p.hover))
+                                            .focus(|s| s.border_1().border_color(p.accent))
+                                            .cursor_pointer()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(5.0))
+                                            .text_size(px(11.5))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.namespace_menu_open = false;
+                                                this.tab_conn_menu_open = !this.tab_conn_menu_open;
+                                                cx.notify();
+                                            }))
+                                            .when_some(active_cfg, |el, cfg| {
+                                                let is_live = active_live.is_some();
+                                                let is_connecting =
+                                                    self.connecting_id == Some(cfg.id);
+                                                let (dot_color, state_label) = if is_live {
+                                                    (p.success, "Connected")
+                                                } else if is_connecting {
+                                                    (p.warning, "Connecting...")
+                                                } else {
+                                                    (p.fg_muted, "Disconnected")
+                                                };
+                                                el.child(self.render_engine_mark(cfg.engine))
+                                                    .child(
+                                                        div()
+                                                            .min_w_0()
+                                                            .truncate()
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(p.fg_primary)
+                                                            .child(cfg.name.clone()),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex_shrink_0()
+                                                            .text_size(px(10.5))
+                                                            .text_color(dot_color)
+                                                            .child(format!("· {state_label}")),
+                                                    )
+                                            })
+                                            .when(active_cfg.is_none(), |el| {
+                                                el.child(
+                                                    Icon::new(IconName::Database)
+                                                        .size(px(13.0))
+                                                        .text_color(p.fg_muted),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_color(p.fg_muted)
+                                                        .child("No Connection"),
+                                                )
+                                            })
+                                            .child(
+                                                Icon::new(IconName::ChevronDown)
+                                                    .size(px(11.0))
+                                                    .text_color(p.fg_muted),
+                                            ),
+                                    )
+                                    .when(self.tab_conn_menu_open, |el| {
+                                        el.child(
+                                            deferred(self.render_tab_connection_menu(cx))
+                                                .with_priority(1),
+                                        )
+                                    }),
+                            )
+                            // Quick Connect button when tab is bound to a disconnected saved connection
+                            .when_some(
+                                tab_conn_id.filter(|id| {
+                                    active_live.is_none() && self.connecting_id != Some(*id)
+                                }),
+                                |el, cid| {
+                                    el.child(
+                                        Button::new("ed-connect-bound")
+                                            .ghost()
+                                            .xsmall()
+                                            .label("Connect")
+                                            .tooltip("Connect this tab's database")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.connect_or_activate(cid, cx);
+                                            })),
+                                    )
+                                },
+                            )
+                            // 2. Separate namespace/schema switcher when connected
                             .when_some(active_live, |el, live| {
                                 let ns_label = live
                                     .session_info
@@ -3758,71 +4126,50 @@ impl DbmngWorkspace {
                                     .and_then(|i| i.current_namespace.clone())
                                     .or_else(|| live.config.database.clone())
                                     .unwrap_or_else(|| "default".into());
-                                el.child(
-                                    div()
-                                        .relative()
-                                        .min_w_0()
-                                        .child(
-                                            div()
-                                                .id("ed-context-pill")
-                                                .focusable()
-                                                .h(px(24.0))
-                                                .px(px(6.0))
-                                                .min_w_0()
-                                                .rounded(px(4.0))
-                                                .hover(|s| s.bg(p.hover))
-                                                .focus(|s| s.border_1().border_color(p.accent))
-                                                .cursor_pointer()
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(5.0))
-                                                .text_size(px(11.5))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.namespace_menu_open =
-                                                        !this.namespace_menu_open;
-                                                    cx.notify();
-                                                }))
-                                                .child(self.render_engine_mark(live.config.engine))
-                                                .child(
-                                                    div()
-                                                        .min_w_0()
-                                                        .truncate()
-                                                        .text_color(p.fg_secondary)
-                                                        .child(live.config.name.clone()),
-                                                )
-                                                .child(div().text_color(p.fg_muted).child("/"))
-                                                .child(
-                                                    div()
-                                                        .flex_shrink_0()
-                                                        .text_color(p.fg_primary)
-                                                        .child(ns_label),
-                                                )
-                                                .child(
-                                                    Icon::new(IconName::ChevronDown)
-                                                        .size(px(11.0))
-                                                        .text_color(p.fg_muted),
-                                                ),
-                                        )
-                                        .when(self.namespace_menu_open, |el| {
-                                            el.child(
-                                                deferred(self.render_namespace_menu(cx))
-                                                    .with_priority(1),
+                                el.child(div().w(px(1.0)).h(px(14.0)).bg(p.border_subtle))
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .flex_shrink_0()
+                                            .child(
+                                                div()
+                                                    .id("ed-context-pill")
+                                                    .focusable()
+                                                    .h(px(24.0))
+                                                    .px(px(6.0))
+                                                    .rounded(px(4.0))
+                                                    .hover(|s| s.bg(p.hover))
+                                                    .focus(|s| s.border_1().border_color(p.accent))
+                                                    .cursor_pointer()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(4.0))
+                                                    .text_size(px(11.5))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.tab_conn_menu_open = false;
+                                                        this.namespace_menu_open =
+                                                            !this.namespace_menu_open;
+                                                        cx.notify();
+                                                    }))
+                                                    .child(
+                                                        div()
+                                                            .text_color(p.accent)
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .child(ns_label),
+                                                    )
+                                                    .child(
+                                                        Icon::new(IconName::ChevronDown)
+                                                            .size(px(11.0))
+                                                            .text_color(p.fg_muted),
+                                                    ),
                                             )
-                                        }),
-                                )
-                            })
-                            .when(active_live.is_none(), |el| {
-                                el.child(
-                                    Button::new("ed-add-conn")
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(IconName::Plus)
-                                        .label("Connect")
-                                        .tooltip("Add a database connection (Ctrl+N)")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.open_connection_modal(None, window, cx);
-                                        })),
-                                )
+                                            .when(self.namespace_menu_open, |el| {
+                                                el.child(
+                                                    deferred(self.render_namespace_menu(cx))
+                                                        .with_priority(1),
+                                                )
+                                            }),
+                                    )
                             }),
                     ),
             )
@@ -4135,6 +4482,7 @@ impl DbmngWorkspace {
                                     .tooltip("Hide Results Panel (Ctrl+J)")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.results_open = false;
+                                        this.persist_workspace_state(cx);
                                         cx.notify();
                                     })),
                             ),
@@ -4203,6 +4551,7 @@ impl DbmngWorkspace {
                         .into_any_element()
                 } else {
                     DataTable::new(&tab.table)
+                        .xsmall()
                         .stripe(true)
                         .bordered(false)
                         .header_row_height(px(36.0))
@@ -4321,9 +4670,150 @@ impl DbmngWorkspace {
             .children(items)
     }
 
+    fn render_tab_connection_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette;
+        let bound_id = self.active_tab_connection_id();
+
+        div()
+            .id("tab-conn-menu-popup")
+            .absolute()
+            .top(px(28.0))
+            .right_0()
+            .min_w(px(260.0))
+            .max_h(px(300.0))
+            .bg(p.overlay)
+            .border_1()
+            .border_color(p.border_strong)
+            .rounded(px(6.0))
+            .p_1()
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.tab_conn_menu_open = false;
+                cx.notify();
+            }))
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .overflow_y_scrollbar()
+            .child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.fg_muted)
+                    .child("TAB CONNECTION"),
+            )
+            .when(self.connections.is_empty(), |el| {
+                el.child(
+                    div()
+                        .px_2()
+                        .py_2()
+                        .text_size(px(12.0))
+                        .text_color(p.fg_muted)
+                        .child("No saved connections yet."),
+                )
+            })
+            .children(self.connections.iter().map(|cfg| {
+                let cid = cfg.id;
+                let is_bound = bound_id == Some(cid);
+                let is_live = self.live_connections.contains_key(&cid);
+                let is_connecting = self.connecting_id == Some(cid);
+                let (state_text, state_color) = if is_live {
+                    ("Connected", p.success)
+                } else if is_connecting {
+                    ("Connecting...", p.warning)
+                } else {
+                    ("Disconnected", p.fg_muted)
+                };
+                div()
+                    .id(ElementId::Name(format!("tab-conn-opt-{cid}").into()))
+                    .px_2()
+                    .py(px(6.0))
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .bg(if is_bound {
+                        p.selected
+                    } else {
+                        hsla(0.0, 0.0, 0.0, 0.0)
+                    })
+                    .hover(|s| s.bg(if is_bound { p.selected } else { p.hover }))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.assign_tab_connection(cid, cx);
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .min_w_0()
+                            .child(self.render_engine_mark(cfg.engine))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(12.0))
+                                    .font_weight(if is_bound {
+                                        FontWeight::MEDIUM
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(p.fg_primary)
+                                    .child(cfg.name.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .flex_shrink_0()
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(state_color)
+                                    .child(state_text),
+                            )
+                            .when(is_bound, |el| {
+                                el.child(
+                                    Icon::new(IconName::Check)
+                                        .size(px(12.0))
+                                        .text_color(p.accent),
+                                )
+                            }),
+                    )
+            }))
+            .child(div().h(px(1.0)).my_1().bg(p.border_subtle))
+            .child(
+                div()
+                    .id("tab-conn-new")
+                    .px_2()
+                    .py(px(5.0))
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.hover))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .text_size(px(12.0))
+                    .text_color(p.accent)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.tab_conn_menu_open = false;
+                        this.open_connection_modal(None, window, cx);
+                    }))
+                    .child(Icon::new(IconName::Plus).size(px(12.0)))
+                    .child("New Connection..."),
+            )
+            .into_any_element()
+    }
+
     fn render_namespace_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
-        let Some(conn_id) = self.active_connection_id else {
+        let Some(conn_id) = self.active_tab_connection_id() else {
             return div().into_any_element();
         };
         let Some(live) = self.live_connections.get(&conn_id) else {
@@ -4798,6 +5288,9 @@ impl Render for DbmngWorkspace {
                 } else if this.pending_close_tab.is_some() {
                     this.pending_close_tab = None;
                     cx.notify();
+                } else if this.tab_conn_menu_open {
+                    this.tab_conn_menu_open = false;
+                    cx.notify();
                 } else if this.namespace_menu_open {
                     this.namespace_menu_open = false;
                     cx.notify();
@@ -4841,6 +5334,7 @@ impl Render for DbmngWorkspace {
             }))
             .on_action(cx.listener(|this, _: &ToggleResults, _, cx| {
                 this.results_open = !this.results_open;
+                this.persist_workspace_state(cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &OpenCommandPalette, window, cx| {
@@ -4853,35 +5347,64 @@ impl Render for DbmngWorkspace {
             .flex()
             .flex_col()
             .child(self.render_titlebar(cx))
-            // Restrained flat-docked Graphite workspace: editor & results dominate
+            // Graphite panel separation: 4px canvas gaps + 6px panel corners with usable splitters
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
+                    .p(px(4.0))
+                    .gap(px(4.0))
                     .flex()
                     .child(self.render_activity_bar(cx))
                     .child(div().flex_1().min_w_0().h_full().child({
                         let render_work = |this: &Self, cx: &mut Context<Self>| {
-                            div()
-                                .size_full()
-                                .bg(p.editor)
-                                .child(if this.results_open {
-                                    v_resizable("editor-result-v-split")
-                                        .child(
-                                            resizable_panel()
-                                                .size(px(340.0))
-                                                .size_range(px(140.0)..px(900.0))
-                                                .child(this.render_editor_panel(cx)),
-                                        )
-                                        .child(
-                                            resizable_panel()
-                                                .size_range(px(140.0)..px(900.0))
-                                                .child(this.render_results_panel(cx)),
-                                        )
-                                        .into_any_element()
-                                } else {
-                                    this.render_editor_panel(cx).into_any_element()
-                                })
+                            if this.results_open {
+                                v_resizable("editor-result-v-split")
+                                    .child(
+                                        resizable_panel()
+                                            .size(px(340.0))
+                                            .size_range(px(140.0)..px(900.0))
+                                            .child(
+                                                div()
+                                                    .size_full()
+                                                    .pb(px(2.0))
+                                                    .child(
+                                                        div()
+                                                            .size_full()
+                                                            .rounded(px(6.0))
+                                                            .overflow_hidden()
+                                                            .bg(p.editor)
+                                                            .child(this.render_editor_panel(cx)),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(
+                                        resizable_panel()
+                                            .size_range(px(140.0)..px(900.0))
+                                            .child(
+                                                div()
+                                                    .size_full()
+                                                    .pt(px(2.0))
+                                                    .child(
+                                                        div()
+                                                            .size_full()
+                                                            .rounded(px(6.0))
+                                                            .overflow_hidden()
+                                                            .bg(p.grid_bg)
+                                                            .child(this.render_results_panel(cx)),
+                                                    ),
+                                            ),
+                                    )
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .size_full()
+                                    .rounded(px(6.0))
+                                    .overflow_hidden()
+                                    .bg(p.editor)
+                                    .child(this.render_editor_panel(cx))
+                                    .into_any_element()
+                            }
                         };
 
                         if self.sidebar_open {
@@ -4890,9 +5413,21 @@ impl Render for DbmngWorkspace {
                                     resizable_panel()
                                         .size(px(260.0))
                                         .size_range(px(180.0)..px(460.0))
-                                        .child(self.render_sidebar(cx)),
+                                        .child(
+                                            div()
+                                                .size_full()
+                                                .pr(px(2.0))
+                                                .child(self.render_sidebar(cx)),
+                                        ),
                                 )
-                                .child(resizable_panel().child(render_work(self, cx)))
+                                .child(
+                                    resizable_panel().child(
+                                        div()
+                                            .size_full()
+                                            .pl(px(2.0))
+                                            .child(render_work(self, cx)),
+                                    ),
+                                )
                                 .into_any_element()
                         } else {
                             render_work(self, cx).into_any_element()

@@ -86,6 +86,8 @@ pub struct WorkspaceState {
     pub tabs: Vec<PersistedTab>,
     pub sidebar_width: Option<f32>,
     pub editor_height_ratio: Option<f32>,
+    #[serde(default)]
+    pub results_open: Option<bool>,
 }
 
 /// Default application data directory (`~/.local/share/dbmng` on Linux).
@@ -424,6 +426,7 @@ mod tests {
             }],
             sidebar_width: Some(280.0),
             editor_height_ratio: Some(0.45),
+            results_open: Some(false),
         };
         store.save_workspace_state(&ws).unwrap();
         assert_eq!(store.load_workspace_state().unwrap(), ws);

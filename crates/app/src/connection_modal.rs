@@ -421,7 +421,13 @@ impl Render for ConnectionModal {
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
-                .child(div().text_size(px(12.0)).text_color(p.fg_muted).child(label))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.fg_secondary)
+                        .child(label),
+                )
                 .child(Input::new(input).small())
         };
 
@@ -577,7 +583,7 @@ impl Render for ConnectionModal {
                                                 .child(engine_badge(
                                                     prov.icon_asset,
                                                     prov.brand_color_hex,
-                                                    20.0,
+                                                    24.0,
                                                 ))
                                                 .child(
                                                     div()
