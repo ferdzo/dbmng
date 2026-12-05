@@ -39,12 +39,31 @@ impl AppRuntime {
         &self,
         config: ConnectionConfig,
         credentials: ConnectionCredentials,
-    ) -> tokio::sync::oneshot::Receiver<DbResult<String>> {
+    ) -> tokio::sync::oneshot::Receiver<DbResult<(String, Vec<String>)>> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let registry = Arc::clone(&self.registry);
         self.rt.spawn(async move {
             let res = match registry.get(config.engine) {
-                Ok(provider) => provider.test_connection(&config, &credentials).await,
+                Ok(provider) => match provider.connect(&config, &credentials).await {
+                    Ok(session) => {
+                        let version = session
+                            .session_info()
+                            .await
+                            .ok()
+                            .map(|info| info.server_version)
+                            .unwrap_or_else(|| "Connected".to_string());
+                        let databases = session
+                            .list_databases()
+                            .await
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|d| d.name)
+                            .collect();
+                        let _ = session.close().await;
+                        Ok((version, databases))
+                    }
+                    Err(e) => Err(e),
+                },
                 Err(e) => Err(e),
             };
             let _ = tx.send(res);

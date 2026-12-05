@@ -65,6 +65,7 @@ pub struct ConnectionModal {
     ca_cert_input: Entity<InputState>,
 
     test_status: Option<Result<String, String>>,
+    detected_databases: Vec<String>,
     testing: bool,
     runtime: Arc<AppRuntime>,
     _subscriptions: Vec<Subscription>,
@@ -168,6 +169,7 @@ impl ConnectionModal {
             password_input: make_input(pwd, "Stored in OS keyring", true, window, cx),
             ca_cert_input: make_input(ca, "Optional CA certificate PEM path", false, window, cx),
             test_status: None,
+            detected_databases: Vec::new(),
             testing: false,
             runtime,
             _subscriptions: vec![sub_search],
@@ -260,6 +262,7 @@ impl ConnectionModal {
         self.tls_mode = next_draft.tls_mode;
         self.read_only = next_draft.read_only;
         self.test_status = None;
+        self.detected_databases.clear();
         cx.notify();
     }
 
@@ -348,22 +351,55 @@ impl ConnectionModal {
         cx.notify();
     }
 
-    fn test_connection(&mut self, cx: &mut Context<Self>) {
+    fn test_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (cfg, creds) = self.build_config(cx);
         self.testing = true;
         self.test_status = None;
+        self.detected_databases.clear();
         cx.notify();
 
         let rx = self.runtime.spawn_test_connection(cfg, creds);
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let result = rx.await;
-            let _ = this.update(cx, |modal, cx| {
+            let _ = this.update_in(cx, |modal, window, cx| {
                 modal.testing = false;
-                modal.test_status = Some(match result {
-                    Ok(Ok(version)) => Ok(format!("Connected: {version}")),
-                    Ok(Err(e)) => Err(e.to_string()),
-                    Err(_) => Err("Connection test task cancelled".into()),
-                });
+                match result {
+                    Ok(Ok((version, databases))) => {
+                        let current_db = modal.database_input.read(cx).value().trim().to_string();
+                        if current_db.is_empty() && !databases.is_empty() {
+                            // Prefer the first user database over maintenance/system databases.
+                            let picked = databases
+                                .iter()
+                                .find(|d| {
+                                    !matches!(
+                                        d.as_str(),
+                                        "postgres"
+                                            | "template0"
+                                            | "template1"
+                                            | "information_schema"
+                                            | "mysql"
+                                            | "performance_schema"
+                                            | "sys"
+                                    )
+                                })
+                                .or_else(|| databases.first())
+                                .cloned();
+                            if let Some(db) = picked {
+                                modal
+                                    .database_input
+                                    .update(cx, |s, cx| s.set_value(db, window, cx));
+                            }
+                        }
+                        modal.detected_databases = databases;
+                        modal.test_status = Some(Ok(format!("Connected: {version}")));
+                    }
+                    Ok(Err(e)) => {
+                        modal.test_status = Some(Err(e.to_string()));
+                    }
+                    Err(_) => {
+                        modal.test_status = Some(Err("Connection test task cancelled".into()));
+                    }
+                }
                 cx.notify();
             });
         })
@@ -748,6 +784,88 @@ impl Render for ConnectionModal {
                                                     ),
                                             )
                                             .child(field("Database", &self.database_input))
+                                            .when(!self.detected_databases.is_empty(), |el| {
+                                                let current_db = self
+                                                    .database_input
+                                                    .read(cx)
+                                                    .value()
+                                                    .trim()
+                                                    .to_string();
+                                                el.child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_wrap()
+                                                        .items_center()
+                                                        .gap_1()
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(11.0))
+                                                                .text_color(p.fg_muted)
+                                                                .mr_1()
+                                                                .child("Detected:"),
+                                                        )
+                                                        .children(
+                                                            self.detected_databases
+                                                                .iter()
+                                                                .take(12)
+                                                                .enumerate()
+                                                                .map(|(ix, db_name)| {
+                                                                    let is_sel =
+                                                                        current_db == *db_name;
+                                                                    let db_clone = db_name.clone();
+                                                                    div()
+                                                                        .id(("detected-db", ix))
+                                                                        .px_2()
+                                                                        .py(px(2.0))
+                                                                        .rounded(px(4.0))
+                                                                        .border_1()
+                                                                        .border_color(if is_sel {
+                                                                            p.accent
+                                                                        } else {
+                                                                            p.border_subtle
+                                                                        })
+                                                                        .bg(if is_sel {
+                                                                            p.accent.opacity(0.14)
+                                                                        } else {
+                                                                            p.elevated
+                                                                        })
+                                                                        .hover(|s| {
+                                                                            s.bg(p.hover)
+                                                                        })
+                                                                        .cursor_pointer()
+                                                                        .text_size(px(11.0))
+                                                                        .text_color(if is_sel {
+                                                                            p.accent
+                                                                        } else {
+                                                                            p.fg_secondary
+                                                                        })
+                                                                        .on_mouse_down(
+                                                                            MouseButton::Left,
+                                                                            cx.listener(
+                                                                                move |this,
+                                                                                      _,
+                                                                                      window,
+                                                                                      cx| {
+                                                                                    this.database_input
+                                                                                        .update(
+                                                                                            cx,
+                                                                                            |s, cx| {
+                                                                                                s.set_value(
+                                                                                                    db_clone.clone(),
+                                                                                                    window,
+                                                                                                    cx,
+                                                                                                );
+                                                                                            },
+                                                                                        );
+                                                                                    cx.notify();
+                                                                                },
+                                                                            ),
+                                                                        )
+                                                                        .child(db_name.clone())
+                                                                }),
+                                                        ),
+                                                )
+                                            })
                                             .child(
                                                 div()
                                                     .flex()
@@ -818,41 +936,59 @@ impl Render for ConnectionModal {
                                     .when_some(self.test_status.clone(), |el, status| match status {
                                         Ok(msg) => el.child(
                                             div()
+                                                .w_full()
                                                 .p_2()
                                                 .rounded(px(4.0))
                                                 .bg(p.success.opacity(0.14))
                                                 .border_1()
                                                 .border_color(p.success.opacity(0.4))
                                                 .flex()
-                                                .items_center()
+                                                .items_start()
                                                 .gap_2()
                                                 .text_size(px(11.5))
                                                 .text_color(p.fg_primary)
                                                 .child(
                                                     Icon::new(IconName::Check)
                                                         .size(px(13.0))
+                                                        .mt(px(2.0))
+                                                        .flex_shrink_0()
                                                         .text_color(p.success),
                                                 )
-                                                .child(msg),
+                                                .child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .flex_1()
+                                                        .overflow_hidden()
+                                                        .child(msg),
+                                                ),
                                         ),
                                         Err(err) => el.child(
                                             div()
+                                                .w_full()
                                                 .p_2()
                                                 .rounded(px(4.0))
                                                 .bg(p.error.opacity(0.14))
                                                 .border_1()
                                                 .border_color(p.error.opacity(0.4))
                                                 .flex()
-                                                .items_center()
+                                                .items_start()
                                                 .gap_2()
                                                 .text_size(px(11.5))
                                                 .text_color(p.error)
                                                 .child(
                                                     Icon::new(IconName::CircleAlert)
                                                         .size(px(13.0))
+                                                        .mt(px(2.0))
+                                                        .flex_shrink_0()
                                                         .text_color(p.error),
                                                 )
-                                                .child(err),
+                                                .child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .flex_1()
+                                                        .overflow_hidden()
+                                                        .child(err),
+                                                ),
                                         ),
                                     }),
                             ),
@@ -877,9 +1013,9 @@ impl Render for ConnectionModal {
                                     } else {
                                         "Test Connection"
                                     })
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_click(cx.listener(|this, _, window, cx| {
                                         if !this.testing {
-                                            this.test_connection(cx);
+                                            this.test_connection(window, cx);
                                         }
                                     })),
                             )

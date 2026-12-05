@@ -361,12 +361,17 @@ impl PostgresProvider {
     fn build_pg_config(
         config: &ConnectionConfig,
         credentials: &ConnectionCredentials,
+        dbname_override: Option<&str>,
     ) -> Config {
         let mut pg = Config::new();
         pg.host(&config.host);
         pg.port(config.port);
         pg.user(&config.username);
-        if let Some(db) = &config.database
+        if let Some(db) = dbname_override {
+            if !db.is_empty() {
+                pg.dbname(db);
+            }
+        } else if let Some(db) = &config.database
             && !db.is_empty()
         {
             pg.dbname(db);
@@ -379,13 +384,11 @@ impl PostgresProvider {
         pg
     }
 
-    async fn connect_raw(
-        config: &ConnectionConfig,
-        credentials: &ConnectionCredentials,
+    async fn connect_with_pg_config(
+        pg_cfg: Config,
+        tls: &dbmng_database::TlsConfig,
     ) -> DbResult<Client> {
-        let pg_cfg = Self::build_pg_config(config, credentials);
-
-        match config.tls.mode {
+        match tls.mode {
             TlsMode::Disable => {
                 let (client, connection) = pg_cfg.connect(NoTls).await.map_err(map_pg_error)?;
                 tokio::spawn(async move {
@@ -396,7 +399,7 @@ impl PostgresProvider {
                 Ok(client)
             }
             TlsMode::Prefer => {
-                let connector = build_rustls_connector(&config.tls)?;
+                let connector = build_rustls_connector(tls)?;
                 match pg_cfg.connect(connector).await {
                     Ok((client, connection)) => {
                         tokio::spawn(async move {
@@ -420,7 +423,7 @@ impl PostgresProvider {
                 }
             }
             TlsMode::Require | TlsMode::VerifyCa | TlsMode::VerifyFull => {
-                let connector = build_rustls_connector(&config.tls)?;
+                let connector = build_rustls_connector(tls)?;
                 let (client, connection) = pg_cfg.connect(connector).await.map_err(map_pg_error)?;
                 tokio::spawn(async move {
                     if let Err(e) = connection.await {
@@ -428,6 +431,41 @@ impl PostgresProvider {
                     }
                 });
                 Ok(client)
+            }
+        }
+    }
+
+    async fn connect_raw(
+        config: &ConnectionConfig,
+        credentials: &ConnectionCredentials,
+    ) -> DbResult<Client> {
+        let explicit_db = config
+            .database
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        if let Some(db) = explicit_db {
+            let pg_cfg = Self::build_pg_config(config, credentials, Some(db));
+            return Self::connect_with_pg_config(pg_cfg, &config.tls).await;
+        }
+
+        // No database specified: connect to the standard `postgres` maintenance database first
+        // instead of letting tokio-postgres treat the username as a database name.
+        let maintenance_cfg = Self::build_pg_config(config, credentials, Some("postgres"));
+        match Self::connect_with_pg_config(maintenance_cfg, &config.tls).await {
+            Ok(client) => Ok(client),
+            Err(first_err) => {
+                let msg = first_err.to_string().to_ascii_lowercase();
+                if (msg.contains("does not exist") || msg.contains("3d000"))
+                    && !config.username.eq_ignore_ascii_case("postgres")
+                {
+                    let fallback_cfg =
+                        Self::build_pg_config(config, credentials, Some(&config.username));
+                    Self::connect_with_pg_config(fallback_cfg, &config.tls).await
+                } else {
+                    Err(first_err)
+                }
             }
         }
     }
