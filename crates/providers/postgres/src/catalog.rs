@@ -12,7 +12,9 @@ pub async fn list_databases(client: &Client) -> DbResult<Vec<DatabaseInfo>> {
             "SELECT datname, datname = current_database() AS is_current
              FROM pg_database
              WHERE datistemplate = false
-             ORDER BY datname",
+               AND datallowconn = true
+               AND has_database_privilege(datname, 'CONNECT')
+             ORDER BY is_current DESC, datname",
             &[],
         )
         .await

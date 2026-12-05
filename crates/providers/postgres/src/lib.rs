@@ -5,6 +5,7 @@ pub mod error;
 pub mod tls;
 pub mod types;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -54,10 +55,35 @@ impl QueryCanceller for PostgresCanceller {
 pub struct PostgresSession {
     client: Arc<Client>,
     config: ConnectionConfig,
+    credentials: ConnectionCredentials,
+    current_db: String,
+    db_clients: Arc<RwLock<HashMap<String, Arc<Client>>>>,
     tx_state: Arc<RwLock<TransactionState>>,
 }
 
 impl PostgresSession {
+    async fn client_for_database(&self, database: &str) -> DbResult<Arc<Client>> {
+        if database.is_empty() || database == self.current_db {
+            return Ok(Arc::clone(&self.client));
+        }
+        {
+            let guard = self.db_clients.read().await;
+            if let Some(existing) = guard.get(database)
+                && !existing.is_closed()
+            {
+                return Ok(Arc::clone(existing));
+            }
+        }
+        let mut target_cfg = self.config.clone();
+        target_cfg.database = Some(database.to_string());
+        let new_client = Arc::new(PostgresProvider::connect_raw(&target_cfg, &self.credentials).await?);
+        self.db_clients
+            .write()
+            .await
+            .insert(database.to_string(), Arc::clone(&new_client));
+        Ok(new_client)
+    }
+
     fn update_tx_state_for_sql(sql: &str, tx_state: &mut TransactionState) {
         let trimmed = sql.trim_start().to_ascii_uppercase();
         if trimmed.starts_with("BEGIN") || trimmed.starts_with("START TRANSACTION") {
@@ -77,24 +103,28 @@ impl CatalogProvider for PostgresSession {
     }
 
     async fn list_namespaces(&self, database: &str) -> DbResult<Vec<NamespaceInfo>> {
-        catalog::list_namespaces(&self.client, database).await
+        let client = self.client_for_database(database).await?;
+        catalog::list_namespaces(&client, database).await
     }
 
     async fn list_tables(&self, database: &str, namespace: &str) -> DbResult<Vec<TableInfo>> {
-        catalog::list_tables(&self.client, database, namespace).await
+        let client = self.client_for_database(database).await?;
+        catalog::list_tables(&client, database, namespace).await
     }
 
     async fn list_routines(&self, database: &str, namespace: &str) -> DbResult<Vec<RoutineInfo>> {
-        catalog::list_routines(&self.client, database, namespace).await
+        let client = self.client_for_database(database).await?;
+        catalog::list_routines(&client, database, namespace).await
     }
 
     async fn get_table_details(
         &self,
-        _database: &str,
+        database: &str,
         namespace: &str,
         table: &str,
     ) -> DbResult<TableDetails> {
-        catalog::get_table_details(&self.client, namespace, table).await
+        let client = self.client_for_database(database).await?;
+        catalog::get_table_details(&client, namespace, table).await
     }
 }
 
@@ -518,9 +548,17 @@ impl DatabaseProvider for PostgresProvider {
                 .await
                 .map_err(map_pg_error)?;
         }
+        let current_db: String = client
+            .query_one("SELECT current_database()", &[])
+            .await
+            .map(|r| r.get::<_, String>(0))
+            .unwrap_or_else(|_| config.database.clone().unwrap_or_default());
         Ok(Arc::new(PostgresSession {
             client: Arc::new(client),
             config: config.clone(),
+            credentials: credentials.clone(),
+            current_db,
+            db_clients: Arc::new(RwLock::new(HashMap::new())),
             tx_state: Arc::new(RwLock::new(TransactionState::Idle)),
         }))
     }
