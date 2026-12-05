@@ -5,6 +5,7 @@ pub mod error;
 pub mod tls;
 pub mod types;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -54,10 +55,35 @@ impl QueryCanceller for PostgresCanceller {
 pub struct PostgresSession {
     client: Arc<Client>,
     config: ConnectionConfig,
+    credentials: ConnectionCredentials,
+    current_db: String,
+    db_clients: Arc<RwLock<HashMap<String, Arc<Client>>>>,
     tx_state: Arc<RwLock<TransactionState>>,
 }
 
 impl PostgresSession {
+    async fn client_for_database(&self, database: &str) -> DbResult<Arc<Client>> {
+        if database.is_empty() || database == self.current_db {
+            return Ok(Arc::clone(&self.client));
+        }
+        {
+            let guard = self.db_clients.read().await;
+            if let Some(existing) = guard.get(database)
+                && !existing.is_closed()
+            {
+                return Ok(Arc::clone(existing));
+            }
+        }
+        let mut target_cfg = self.config.clone();
+        target_cfg.database = Some(database.to_string());
+        let new_client = Arc::new(PostgresProvider::connect_raw(&target_cfg, &self.credentials).await?);
+        self.db_clients
+            .write()
+            .await
+            .insert(database.to_string(), Arc::clone(&new_client));
+        Ok(new_client)
+    }
+
     fn update_tx_state_for_sql(sql: &str, tx_state: &mut TransactionState) {
         let trimmed = sql.trim_start().to_ascii_uppercase();
         if trimmed.starts_with("BEGIN") || trimmed.starts_with("START TRANSACTION") {
@@ -77,24 +103,28 @@ impl CatalogProvider for PostgresSession {
     }
 
     async fn list_namespaces(&self, database: &str) -> DbResult<Vec<NamespaceInfo>> {
-        catalog::list_namespaces(&self.client, database).await
+        let client = self.client_for_database(database).await?;
+        catalog::list_namespaces(&client, database).await
     }
 
     async fn list_tables(&self, database: &str, namespace: &str) -> DbResult<Vec<TableInfo>> {
-        catalog::list_tables(&self.client, database, namespace).await
+        let client = self.client_for_database(database).await?;
+        catalog::list_tables(&client, database, namespace).await
     }
 
     async fn list_routines(&self, database: &str, namespace: &str) -> DbResult<Vec<RoutineInfo>> {
-        catalog::list_routines(&self.client, database, namespace).await
+        let client = self.client_for_database(database).await?;
+        catalog::list_routines(&client, database, namespace).await
     }
 
     async fn get_table_details(
         &self,
-        _database: &str,
+        database: &str,
         namespace: &str,
         table: &str,
     ) -> DbResult<TableDetails> {
-        catalog::get_table_details(&self.client, namespace, table).await
+        let client = self.client_for_database(database).await?;
+        catalog::get_table_details(&client, namespace, table).await
     }
 }
 
@@ -361,12 +391,17 @@ impl PostgresProvider {
     fn build_pg_config(
         config: &ConnectionConfig,
         credentials: &ConnectionCredentials,
+        dbname_override: Option<&str>,
     ) -> Config {
         let mut pg = Config::new();
         pg.host(&config.host);
         pg.port(config.port);
         pg.user(&config.username);
-        if let Some(db) = &config.database
+        if let Some(db) = dbname_override {
+            if !db.is_empty() {
+                pg.dbname(db);
+            }
+        } else if let Some(db) = &config.database
             && !db.is_empty()
         {
             pg.dbname(db);
@@ -379,13 +414,11 @@ impl PostgresProvider {
         pg
     }
 
-    async fn connect_raw(
-        config: &ConnectionConfig,
-        credentials: &ConnectionCredentials,
+    async fn connect_with_pg_config(
+        pg_cfg: Config,
+        tls: &dbmng_database::TlsConfig,
     ) -> DbResult<Client> {
-        let pg_cfg = Self::build_pg_config(config, credentials);
-
-        match config.tls.mode {
+        match tls.mode {
             TlsMode::Disable => {
                 let (client, connection) = pg_cfg.connect(NoTls).await.map_err(map_pg_error)?;
                 tokio::spawn(async move {
@@ -396,7 +429,7 @@ impl PostgresProvider {
                 Ok(client)
             }
             TlsMode::Prefer => {
-                let connector = build_rustls_connector(&config.tls)?;
+                let connector = build_rustls_connector(tls)?;
                 match pg_cfg.connect(connector).await {
                     Ok((client, connection)) => {
                         tokio::spawn(async move {
@@ -420,7 +453,7 @@ impl PostgresProvider {
                 }
             }
             TlsMode::Require | TlsMode::VerifyCa | TlsMode::VerifyFull => {
-                let connector = build_rustls_connector(&config.tls)?;
+                let connector = build_rustls_connector(tls)?;
                 let (client, connection) = pg_cfg.connect(connector).await.map_err(map_pg_error)?;
                 tokio::spawn(async move {
                     if let Err(e) = connection.await {
@@ -428,6 +461,41 @@ impl PostgresProvider {
                     }
                 });
                 Ok(client)
+            }
+        }
+    }
+
+    async fn connect_raw(
+        config: &ConnectionConfig,
+        credentials: &ConnectionCredentials,
+    ) -> DbResult<Client> {
+        let explicit_db = config
+            .database
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        if let Some(db) = explicit_db {
+            let pg_cfg = Self::build_pg_config(config, credentials, Some(db));
+            return Self::connect_with_pg_config(pg_cfg, &config.tls).await;
+        }
+
+        // No database specified: connect to the standard `postgres` maintenance database first
+        // instead of letting tokio-postgres treat the username as a database name.
+        let maintenance_cfg = Self::build_pg_config(config, credentials, Some("postgres"));
+        match Self::connect_with_pg_config(maintenance_cfg, &config.tls).await {
+            Ok(client) => Ok(client),
+            Err(first_err) => {
+                let msg = first_err.to_string().to_ascii_lowercase();
+                if (msg.contains("does not exist") || msg.contains("3d000"))
+                    && !config.username.eq_ignore_ascii_case("postgres")
+                {
+                    let fallback_cfg =
+                        Self::build_pg_config(config, credentials, Some(&config.username));
+                    Self::connect_with_pg_config(fallback_cfg, &config.tls).await
+                } else {
+                    Err(first_err)
+                }
             }
         }
     }
@@ -480,9 +548,17 @@ impl DatabaseProvider for PostgresProvider {
                 .await
                 .map_err(map_pg_error)?;
         }
+        let current_db: String = client
+            .query_one("SELECT current_database()", &[])
+            .await
+            .map(|r| r.get::<_, String>(0))
+            .unwrap_or_else(|_| config.database.clone().unwrap_or_default());
         Ok(Arc::new(PostgresSession {
             client: Arc::new(client),
             config: config.clone(),
+            credentials: credentials.clone(),
+            current_db,
+            db_clients: Arc::new(RwLock::new(HashMap::new())),
             tx_state: Arc::new(RwLock::new(TransactionState::Idle)),
         }))
     }
