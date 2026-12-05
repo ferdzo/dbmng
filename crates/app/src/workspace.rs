@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use chrono::Utc;
 use dbmng_database::{
@@ -50,7 +52,9 @@ gpui_kit::actions!(
         NewTab,
         CloseTab,
         ReopenClosedTab,
+        OpenSqlFile,
         SaveQueryAction,
+        SaveSqlFileAs,
         ToggleTheme,
         NewConnection,
         ToggleSidebar,
@@ -181,10 +185,22 @@ impl LineDecorationProvider for ActiveStatementDecorator {
     }
 }
 
+/// Independent database session dedicated to a single SQL tab (isolated transactions,
+/// temp tables, and search_path/USE state).
+struct TabSession {
+    conn_id: Uuid,
+    session: Arc<dyn DatabaseSession>,
+    session_info: Option<SessionInfo>,
+}
+
 struct QueryTab {
     id: Uuid,
     saved_query_id: Option<Uuid>,
     connection_id: Option<Uuid>,
+    dedicated_session: Option<TabSession>,
+    file_path: Option<PathBuf>,
+    file_mtime: Option<SystemTime>,
+    external_change_detected: bool,
     title: String,
     editor: Entity<EditorState>,
     dirty: bool,
@@ -371,9 +387,35 @@ impl DbmngWorkspace {
         } else {
             for t in ws_state.tabs {
                 let conn_id = t.connection_id;
-                workspace.add_tab(t.title, t.sql, window, cx);
+                let file_path = t.file_path.map(PathBuf::from);
+                let restored_dirty = t.dirty;
+                let file_mtime = file_path
+                    .as_ref()
+                    .and_then(|p| std::fs::metadata(p).ok())
+                    .and_then(|m| m.modified().ok());
+                // If tab is clean & backed by an existing file, read latest disk content;
+                // if dirty, preserve the recovered unsaved SQL buffer!
+                let (sql, ext_changed) = if let Some(ref p) = file_path {
+                    if let Ok(disk_sql) = std::fs::read_to_string(p) {
+                        if restored_dirty {
+                            let differs = disk_sql != t.sql;
+                            (t.sql, differs)
+                        } else {
+                            (disk_sql, false)
+                        }
+                    } else {
+                        (t.sql, false)
+                    }
+                } else {
+                    (t.sql, false)
+                };
+                workspace.add_tab(t.title, sql, window, cx);
                 if let Some(last) = workspace.tabs.last_mut() {
                     last.connection_id = conn_id;
+                    last.file_path = file_path;
+                    last.file_mtime = file_mtime;
+                    last.dirty = restored_dirty;
+                    last.external_change_detected = ext_changed;
                 }
             }
             workspace.active_tab_idx = ws_state
@@ -422,6 +464,150 @@ impl DbmngWorkspace {
         self.tabs
             .get(self.active_tab_idx)
             .and_then(|t| t.connection_id)
+    }
+
+    /// Returns `(conn_id, session, session_info, is_dedicated)` for the active SQL tab.
+    /// If the tab has an independent dedicated session for its bound connection, uses that;
+    /// otherwise falls back to the connection's shared live session.
+    fn active_tab_session(
+        &self,
+    ) -> Option<(Uuid, Arc<dyn DatabaseSession>, Option<&SessionInfo>, bool)> {
+        let tab = self.tabs.get(self.active_tab_idx)?;
+        let conn_id = tab.connection_id?;
+        if let Some(ded) = tab.dedicated_session.as_ref()
+            && ded.conn_id == conn_id
+        {
+            return Some((
+                conn_id,
+                Arc::clone(&ded.session),
+                ded.session_info.as_ref(),
+                true,
+            ));
+        }
+        let live = self.live_connections.get(&conn_id)?;
+        Some((
+            conn_id,
+            Arc::clone(&live.session),
+            live.session_info.as_ref(),
+            false,
+        ))
+    }
+
+    /// Number of tabs currently sharing the default (non-dedicated) session of `conn_id`.
+    fn shared_session_tab_count(&self, conn_id: Uuid) -> usize {
+        self.tabs
+            .iter()
+            .filter(|t| {
+                t.connection_id == Some(conn_id)
+                    && !t
+                        .dedicated_session
+                        .as_ref()
+                        .is_some_and(|d| d.conn_id == conn_id)
+            })
+            .count()
+    }
+
+    fn open_dedicated_session_for_active_tab(&mut self, cx: &mut Context<Self>) {
+        self.tab_conn_menu_open = false;
+        let Some(tab) = self.tabs.get(self.active_tab_idx) else {
+            return;
+        };
+        let tab_id = tab.id;
+        let Some(conn_id) = tab.connection_id else {
+            self.status_message = Some("Bind this tab to a connection first.".into());
+            cx.notify();
+            return;
+        };
+        let Some(cfg) = self.connections.iter().find(|c| c.id == conn_id).cloned() else {
+            return;
+        };
+        let password = self
+            .credentials
+            .get_password(&cfg.credential_key())
+            .ok()
+            .flatten();
+        let creds = ConnectionCredentials { password };
+        self.status_message = Some(format!(
+            "Opening independent session on {}...",
+            cfg.name
+        ));
+        cx.notify();
+
+        let rx = self.runtime.spawn_connect(cfg.clone(), creds);
+        let rt = Arc::clone(&self.runtime);
+        cx.spawn(async move |this, cx| match rx.await {
+            Ok(Ok(session)) => {
+                let (info_tx, info_rx) = tokio::sync::oneshot::channel();
+                let sess_clone = Arc::clone(&session);
+                rt.rt.spawn(async move {
+                    let _ = info_tx.send(sess_clone.session_info().await.ok());
+                });
+                let session_info = info_rx.await.ok().flatten();
+                let _ = this.update(cx, |ws, cx| {
+                    if let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        if let Some(old) = tab.dedicated_session.take() {
+                            let old_sess = old.session;
+                            ws.runtime.rt.spawn(async move {
+                                let _ = old_sess.close().await;
+                            });
+                        }
+                        let pid_label = session_info
+                            .as_ref()
+                            .and_then(|i| i.backend_pid)
+                            .map(|p| format!(" (PID {p})"))
+                            .unwrap_or_default();
+                        tab.dedicated_session = Some(TabSession {
+                            conn_id,
+                            session,
+                            session_info,
+                        });
+                        ws.status_message = Some(format!(
+                            "Opened independent session for '{}'{}",
+                            tab.title, pid_label
+                        ));
+                    }
+                    cx.notify();
+                });
+            }
+            Ok(Err(e)) => {
+                let _ = this.update(cx, |ws, cx| {
+                    ws.status_message = Some(format!("Failed to open independent session: {e}"));
+                    cx.notify();
+                });
+            }
+            Err(_) => {}
+        })
+        .detach();
+    }
+
+    fn release_dedicated_session_for_active_tab(&mut self, cx: &mut Context<Self>) {
+        self.tab_conn_menu_open = false;
+        let Some(tab) = self.tabs.get_mut(self.active_tab_idx) else {
+            return;
+        };
+        if let Some(ded) = tab.dedicated_session.as_ref() {
+            let tx_state = ded
+                .session_info
+                .as_ref()
+                .map(|i| i.transaction_state)
+                .unwrap_or(TransactionState::Idle);
+            if tx_state != TransactionState::Idle {
+                self.status_message = Some(
+                    "Commit or rollback the active transaction before closing this independent session."
+                        .into(),
+                );
+                cx.notify();
+                return;
+            }
+        }
+        if let Some(old) = tab.dedicated_session.take() {
+            let old_sess = old.session;
+            self.runtime.rt.spawn(async move {
+                let _ = old_sess.close().await;
+            });
+            self.status_message = Some("Switched tab back to shared connection session.".into());
+            cx.notify();
+        }
     }
 
     fn active_tab_live(&self) -> Option<&LiveConnection> {
@@ -493,6 +679,8 @@ impl DbmngWorkspace {
                 title: t.title.clone(),
                 sql: t.editor.read(cx).value().to_string(),
                 connection_id: t.connection_id,
+                file_path: t.file_path.as_ref().map(|p| p.to_string_lossy().into_owned()),
+                dirty: t.dirty,
             })
             .collect();
         let state = WorkspaceState {
@@ -505,6 +693,180 @@ impl DbmngWorkspace {
         };
         if let Ok(guard) = self.store.lock() {
             let _ = guard.save_workspace_state(&state);
+        }
+    }
+
+    fn open_sql_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Open SQL File".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            match std::fs::read_to_string(&path) {
+                Ok(content) => {
+                    let mtime = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok());
+                    let title = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "query.sql".into());
+                    let _ = this.update_in(cx, |ws, window, cx| {
+                        // Reuse existing tab if this file is already open
+                        if let Some(existing_idx) = ws
+                            .tabs
+                            .iter()
+                            .position(|t| t.file_path.as_ref() == Some(&path))
+                        {
+                            ws.active_tab_idx = existing_idx;
+                            ws.check_external_file_change(existing_idx, cx);
+                            cx.notify();
+                            return;
+                        }
+                        ws.add_tab(title, content, window, cx);
+                        if let Some(last) = ws.tabs.last_mut() {
+                            last.file_path = Some(path.clone());
+                            last.file_mtime = mtime;
+                            last.dirty = false;
+                            last.external_change_detected = false;
+                        }
+                        ws.persist_workspace_state(cx);
+                        ws.status_message = Some(format!("Opened {}", path.display()));
+                        cx.notify();
+                    });
+                }
+                Err(e) => {
+                    let _ = this.update(cx, |ws, cx| {
+                        ws.status_message = Some(format!("Failed to open file: {e}"));
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn save_sql_file_as(&mut self, tab_idx: usize, close_after_save: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(tab_idx) else {
+            return;
+        };
+        let suggested = tab
+            .file_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| {
+                let base = tab.title.trim().replace(' ', "_");
+                if base.ends_with(".sql") {
+                    base
+                } else {
+                    format!("{base}.sql")
+                }
+            });
+        let start_dir = tab
+            .file_path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(PathBuf::from)
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("."));
+
+        let rx = cx.prompt_for_new_path(&start_dir, Some(&suggested));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(path))) = rx.await else {
+                return;
+            };
+            let _ = this.update_in(cx, |ws, window, cx| {
+                ws.write_tab_to_path(tab_idx, path, close_after_save, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn write_tab_to_path(
+        &mut self,
+        tab_idx: usize,
+        path: PathBuf,
+        close_after_save: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tabs.get_mut(tab_idx) else {
+            return;
+        };
+        let sql = tab.editor.read(cx).value().to_string();
+        match std::fs::write(&path, &sql) {
+            Ok(()) => {
+                let mtime = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok());
+                let title = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| tab.title.clone());
+                tab.title = title;
+                tab.file_path = Some(path.clone());
+                tab.file_mtime = mtime;
+                tab.dirty = false;
+                tab.external_change_detected = false;
+                self.save_dialog_tab = None;
+                self.persist_workspace_state(cx);
+                self.status_message = Some(format!("Saved {}", path.display()));
+                if close_after_save {
+                    self.force_close_tab(tab_idx, window, cx);
+                } else {
+                    cx.notify();
+                }
+            }
+            Err(e) => {
+                self.status_message = Some(format!("Failed to save file: {e}"));
+                cx.notify();
+            }
+        }
+    }
+
+    fn check_external_file_change(&mut self, tab_idx: usize, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get_mut(tab_idx) else {
+            return;
+        };
+        let Some(path) = tab.file_path.as_ref() else {
+            return;
+        };
+        if let Ok(meta) = std::fs::metadata(path)
+            && let Ok(disk_mtime) = meta.modified()
+            && tab.file_mtime.is_some_and(|known| disk_mtime > known)
+        {
+            tab.external_change_detected = true;
+            cx.notify();
+        }
+    }
+
+    fn reload_tab_from_disk(&mut self, tab_idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get_mut(tab_idx) else {
+            return;
+        };
+        let Some(path) = tab.file_path.clone() else {
+            return;
+        };
+        match std::fs::read_to_string(&path) {
+            Ok(content) => {
+                let mtime = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok());
+                tab.editor.update(cx, |e, cx| e.set_value(content, window, cx));
+                tab.file_mtime = mtime;
+                tab.dirty = false;
+                tab.external_change_detected = false;
+                self.persist_workspace_state(cx);
+                self.status_message = Some(format!("Reloaded {} from disk", path.display()));
+                cx.notify();
+            }
+            Err(e) => {
+                self.status_message = Some(format!("Reload failed: {e}"));
+                cx.notify();
+            }
         }
     }
 
@@ -584,6 +946,10 @@ impl DbmngWorkspace {
             id: tab_id,
             saved_query_id: None,
             connection_id: inherited_conn_id,
+            dedicated_session: None,
+            file_path: None,
+            file_mtime: None,
+            external_change_detected: false,
             title,
             editor,
             dirty: false,
@@ -626,11 +992,22 @@ impl DbmngWorkspace {
                 }
             }
         }
+        if let Some(tab) = self.tabs.get_mut(idx) {
+            if let Some(ded) = tab.dedicated_session.take() {
+                let sess = ded.session;
+                self.runtime.rt.spawn(async move {
+                    let _ = sess.close().await;
+                });
+            }
+        }
         if self.tabs.len() <= 1 {
             if let Some(tab) = self.tabs.first_mut() {
                 tab.editor.update(cx, |e, cx| e.set_value("", window, cx));
                 tab.dirty = false;
                 tab.saved_query_id = None;
+                tab.file_path = None;
+                tab.file_mtime = None;
+                tab.external_change_detected = false;
                 let fresh = ResultBuffer::new(
                     self.preferences.max_buffered_rows,
                     self.preferences.page_size,
@@ -945,19 +1322,44 @@ impl DbmngWorkspace {
         cx: &mut Context<Self>,
     ) {
         self.namespace_menu_open = false;
-        let Some(live) = self.live_connections.get_mut(&conn_id) else {
-            return;
-        };
-        let is_db_as_schema =
-            live.session.capabilities().namespace_model == NamespaceModel::DatabaseAsSchema;
+        let active_tab_id = self.tabs.get(self.active_tab_idx).map(|t| t.id);
+        let use_dedicated = self
+            .tabs
+            .get(self.active_tab_idx)
+            .and_then(|t| t.dedicated_session.as_ref())
+            .is_some_and(|d| d.conn_id == conn_id);
 
-        if let Some(info) = live.session_info.as_mut() {
-            info.current_namespace = Some(namespace.clone());
-            if is_db_as_schema {
-                info.current_database = Some(namespace.clone());
+        let session = if use_dedicated {
+            let Some(tab) = self.tabs.get_mut(self.active_tab_idx) else {
+                return;
+            };
+            let Some(ded) = tab.dedicated_session.as_mut() else {
+                return;
+            };
+            let is_db_as_schema =
+                ded.session.capabilities().namespace_model == NamespaceModel::DatabaseAsSchema;
+            if let Some(info) = ded.session_info.as_mut() {
+                info.current_namespace = Some(namespace.clone());
+                if is_db_as_schema {
+                    info.current_database = Some(namespace.clone());
+                }
             }
-        }
-        let session = Arc::clone(&live.session);
+            Arc::clone(&ded.session)
+        } else {
+            let Some(live) = self.live_connections.get_mut(&conn_id) else {
+                return;
+            };
+            let is_db_as_schema =
+                live.session.capabilities().namespace_model == NamespaceModel::DatabaseAsSchema;
+            if let Some(info) = live.session_info.as_mut() {
+                info.current_namespace = Some(namespace.clone());
+                if is_db_as_schema {
+                    info.current_database = Some(namespace.clone());
+                }
+            }
+            Arc::clone(&live.session)
+        };
+
         let rt = Arc::clone(&self.runtime);
         let ns_label = namespace.clone();
         self.status_message = Some(format!("Switched schema to {ns_label}"));
@@ -973,8 +1375,15 @@ impl DbmngWorkspace {
 
             if let Ok((res, info)) = rx.await {
                 let _ = this.update(cx, |ws, cx| {
-                    if let Some(live) = ws.live_connections.get_mut(&conn_id) {
-                        if let Some(i) = info {
+                    if let Some(i) = info {
+                        if use_dedicated {
+                            if let Some(tid) = active_tab_id
+                                && let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == tid)
+                                && let Some(ded) = tab.dedicated_session.as_mut()
+                            {
+                                ded.session_info = Some(i);
+                            }
+                        } else if let Some(live) = ws.live_connections.get_mut(&conn_id) {
                             live.session_info = Some(i);
                         }
                     }
@@ -1412,16 +1821,16 @@ impl DbmngWorkspace {
     /// Execute one or more SQL statements sequentially with per-statement result sets
     /// and an explicit stop-on-error policy.
     fn execute_script(&mut self, statements: Vec<String>, cx: &mut Context<Self>) {
-        let Some(conn_id) = self.active_tab_connection_id() else {
-            self.status_message = Some(
-                "No connection selected for this tab — pick a connection in the toolbar.".into(),
-            );
-            cx.notify();
-            return;
-        };
-        let Some(live) = self.live_connections.get(&conn_id) else {
-            self.status_message =
-                Some("Selected connection is disconnected — connect it to execute SQL.".into());
+        let Some((conn_id, session, _, is_dedicated)) = self.active_tab_session() else {
+            if self.active_tab_connection_id().is_some() {
+                self.status_message = Some(
+                    "Selected connection is disconnected — connect it to execute SQL.".into(),
+                );
+            } else {
+                self.status_message = Some(
+                    "No connection selected for this tab — pick a connection in the toolbar.".into(),
+                );
+            }
             cx.notify();
             return;
         };
@@ -1459,7 +1868,6 @@ impl DbmngWorkspace {
         });
         cx.notify();
 
-        let session = Arc::clone(&live.session);
         let rt = Arc::clone(&self.runtime);
         let store = Arc::clone(&self.store);
         let max_rows = Some(max_buffered);
@@ -1681,10 +2089,16 @@ impl DbmngWorkspace {
             });
             let updated_info = info_rx.await.ok().flatten();
             let _ = this.update(cx, |ws, cx| {
-                if let Some(live) = ws.live_connections.get_mut(&conn_id)
-                    && let Some(info) = updated_info
-                {
-                    live.session_info = Some(info);
+                if let Some(info) = updated_info {
+                    if is_dedicated {
+                        if let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == tab_id)
+                            && let Some(ded) = tab.dedicated_session.as_mut()
+                        {
+                            ded.session_info = Some(info);
+                        }
+                    } else if let Some(live) = ws.live_connections.get_mut(&conn_id) {
+                        live.session_info = Some(info);
+                    }
                 }
                 if let Ok(guard) = ws.store.lock() {
                     ws.query_history = guard.list_history(100).unwrap_or_default();
@@ -1728,13 +2142,10 @@ impl DbmngWorkspace {
     }
 
     fn run_tx_command(&mut self, action: &'static str, cx: &mut Context<Self>) {
-        let Some(conn_id) = self.active_tab_connection_id() else {
+        let Some((conn_id, session, _, is_dedicated)) = self.active_tab_session() else {
             return;
         };
-        let Some(live) = self.live_connections.get(&conn_id) else {
-            return;
-        };
-        let session = Arc::clone(&live.session);
+        let tab_id = self.tabs.get(self.active_tab_idx).map(|t| t.id);
         let rt = Arc::clone(&self.runtime);
 
         cx.spawn(async move |this, cx| {
@@ -1752,8 +2163,15 @@ impl DbmngWorkspace {
 
             if let Ok((res, info)) = rx.await {
                 let _ = this.update(cx, |ws, cx| {
-                    if let Some(live) = ws.live_connections.get_mut(&conn_id) {
-                        if let Some(i) = info {
+                    if let Some(i) = info {
+                        if is_dedicated {
+                            if let Some(tid) = tab_id
+                                && let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == tid)
+                                && let Some(ded) = tab.dedicated_session.as_mut()
+                            {
+                                ded.session_info = Some(i);
+                            }
+                        } else if let Some(live) = ws.live_connections.get_mut(&conn_id) {
                             live.session_info = Some(i);
                         }
                     }
@@ -1786,6 +2204,12 @@ impl DbmngWorkspace {
         if sql.trim().is_empty() {
             self.status_message = Some("Nothing to save — query tab is empty.".into());
             cx.notify();
+            return;
+        }
+
+        // If backed by a real SQL file on disk, save directly to that file!
+        if let Some(path) = tab.file_path.clone() {
+            self.write_tab_to_path(tab_idx, path, close_after_save, window, cx);
             return;
         }
 
@@ -2560,10 +2984,31 @@ impl DbmngWorkspace {
                 );
                 rows.push(
                     item(
+                        "m-open-file",
+                        "Open SQL File...",
+                        "Ctrl+O",
+                        Box::new(|ws, window, cx| ws.open_sql_file(window, cx)),
+                    )
+                    .into_any_element(),
+                );
+                rows.push(
+                    item(
                         "m-save",
-                        "Save Query...",
+                        "Save",
                         "Ctrl+S",
                         Box::new(|ws, window, cx| ws.save_current_query(window, cx)),
+                    )
+                    .into_any_element(),
+                );
+                rows.push(
+                    item(
+                        "m-save-as",
+                        "Save As SQL File...",
+                        "Ctrl+Shift+S",
+                        Box::new(|ws, window, cx| {
+                            let idx = ws.active_tab_idx;
+                            ws.save_sql_file_as(idx, false, window, cx);
+                        }),
                     )
                     .into_any_element(),
                 );
@@ -3977,6 +4422,7 @@ impl DbmngWorkspace {
                                 this.tab_conn_menu_open = false;
                                 this.namespace_menu_open = false;
                                 this.sync_completion_state();
+                                this.check_external_file_change(idx, cx);
                                 cx.notify();
                             }))
                             .on_mouse_down(
@@ -4389,6 +4835,56 @@ impl DbmngWorkspace {
                                     )
                                 },
                             )
+                            // Session isolation badge (Isolated vs Shared across N tabs)
+                            .when_some(self.active_tab_session(), |el, (cid, _, s_info, is_ded)| {
+                                let shared_n = self.shared_session_tab_count(cid);
+                                if is_ded {
+                                    let pid_txt = s_info
+                                        .and_then(|i| i.backend_pid)
+                                        .map(|p| format!(" (PID {p})"))
+                                        .unwrap_or_default();
+                                    let tip: SharedString = format!(
+                                        "Independent session{pid_txt} — transactions, temp tables, and schema changes only affect this tab."
+                                    )
+                                    .into();
+                                    el.child(
+                                        div()
+                                            .id("ed-session-isolated")
+                                            .px(px(6.0))
+                                            .py(px(2.0))
+                                            .rounded(px(3.0))
+                                            .bg(p.accent.opacity(0.16))
+                                            .text_size(px(10.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(p.accent)
+                                            .tooltip(move |window, cx| {
+                                                Tooltip::new(tip.clone()).build(window, cx)
+                                            })
+                                            .child("Isolated"),
+                                    )
+                                } else if shared_n > 1 {
+                                    let tip: SharedString = format!(
+                                        "Shared session across {shared_n} tabs — transactions, temp tables, and schema changes affect all {shared_n} tabs. Open the connection menu to isolate this tab."
+                                    )
+                                    .into();
+                                    el.child(
+                                        div()
+                                            .id("ed-session-shared")
+                                            .px(px(6.0))
+                                            .py(px(2.0))
+                                            .rounded(px(3.0))
+                                            .bg(p.elevated)
+                                            .text_size(px(10.5))
+                                            .text_color(p.fg_muted)
+                                            .tooltip(move |window, cx| {
+                                                Tooltip::new(tip.clone()).build(window, cx)
+                                            })
+                                            .child(format!("Shared ({shared_n})")),
+                                    )
+                                } else {
+                                    el
+                                }
+                            })
                             // 2. Separate namespace/schema switcher when connected
                             .when_some(active_live, |el, live| {
                                 let ns_label = live
@@ -4443,6 +4939,71 @@ impl DbmngWorkspace {
                                     )
                             }),
                     ),
+            )
+            // External file change banner (non-intrusive, only when disk file changed outside dbmng)
+            .when(
+                active_tab.is_some_and(|t| t.external_change_detected),
+                |el| {
+                    let tab_idx = self.active_tab_idx;
+                    el.child(
+                        div()
+                            .h(px(30.0))
+                            .px_3()
+                            .bg(p.warning.opacity(0.12))
+                            .border_b_1()
+                            .border_color(p.warning.opacity(0.35))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .text_size(px(11.5))
+                                    .text_color(p.fg_primary)
+                                    .child(
+                                        Icon::new(IconName::CircleAlert)
+                                            .size(px(13.0))
+                                            .text_color(p.warning),
+                                    )
+                                    .child("This SQL file was modified on disk outside dbmng."),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        Button::new("ext-keep-mine")
+                                            .ghost()
+                                            .xsmall()
+                                            .label("Keep Mine")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if let Some(tab) = this.tabs.get_mut(tab_idx) {
+                                                    tab.external_change_detected = false;
+                                                    if let Some(path) = tab.file_path.as_ref() {
+                                                        tab.file_mtime = std::fs::metadata(path)
+                                                            .ok()
+                                                            .and_then(|m| m.modified().ok());
+                                                    }
+                                                }
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("ext-reload")
+                                            .ghost()
+                                            .xsmall()
+                                            .label("Reload from Disk")
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.reload_tab_from_disk(tab_idx, window, cx);
+                                            })),
+                                    ),
+                            ),
+                    )
+                },
             )
             // 3. SQL Code Editor (fills 100% of remaining pane height)
             .child(
@@ -5229,6 +5790,48 @@ impl DbmngWorkspace {
                             }),
                     )
             }))
+            .when_some(self.active_tab_session(), |el, (_, _, _, is_ded)| {
+                el.child(div().h(px(1.0)).my_1().bg(p.border_subtle))
+                    .child(if !is_ded {
+                        div()
+                            .id("tab-conn-open-dedicated")
+                            .px_2()
+                            .py(px(5.0))
+                            .rounded(px(4.0))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(p.hover))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .text_size(px(12.0))
+                            .text_color(p.fg_primary)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_dedicated_session_for_active_tab(cx);
+                            }))
+                            .child(Icon::new(IconName::Database).size(px(12.0)).text_color(p.accent))
+                            .child("Open Independent Session for Tab")
+                            .into_any_element()
+                    } else {
+                        div()
+                            .id("tab-conn-release-dedicated")
+                            .px_2()
+                            .py(px(5.0))
+                            .rounded(px(4.0))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(p.hover))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .text_size(px(12.0))
+                            .text_color(p.fg_secondary)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.release_dedicated_session_for_active_tab(cx);
+                            }))
+                            .child(Icon::new(IconName::RefreshCw).size(px(12.0)))
+                            .child("Switch Back to Shared Session")
+                            .into_any_element()
+                    })
+            })
             .child(div().h(px(1.0)).my_1().bg(p.border_subtle))
             .child(
                 div()
@@ -5415,51 +6018,67 @@ impl DbmngWorkspace {
                         div()
                             .flex()
                             .items_center()
-                            .justify_end()
-                            .gap_2()
+                            .justify_between()
                             .child(
-                                Button::new("save-dlg-cancel")
+                                Button::new("save-dlg-to-file")
                                     .ghost()
                                     .small()
-                                    .label("Cancel")
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .label("Save to .sql File...")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
                                         this.save_dialog_tab = None;
-                                        cx.notify();
+                                        this.save_sql_file_as(tab_idx, close_after_save, window, cx);
                                     })),
                             )
                             .child(
                                 div()
-                                    .id("save-dlg-confirm")
-                                    .focusable()
-                                    .h(px(28.0))
-                                    .px(px(12.0))
-                                    .rounded(px(4.0))
-                                    .bg(p.accent)
-                                    .hover(|s| s.bg(p.accent.opacity(0.9)))
-                                    .active(|s| s.bg(p.accent.opacity(0.8)))
-                                    .focus(|s| s.border_1().border_color(p.fg_primary))
-                                    .cursor_pointer()
                                     .flex()
                                     .items_center()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(p.fg_inverse)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        let name = this.save_name_input.read(cx).value().to_string();
-                                        this.commit_save_query(
-                                            tab_idx,
-                                            None,
-                                            name,
-                                            close_after_save,
-                                            window,
-                                            cx,
-                                        );
-                                    }))
-                                    .child(if close_after_save {
-                                        "Save & Close"
-                                    } else {
-                                        "Save"
-                                    }),
+                                    .gap_2()
+                                    .child(
+                                        Button::new("save-dlg-cancel")
+                                            .ghost()
+                                            .small()
+                                            .label("Cancel")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.save_dialog_tab = None;
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("save-dlg-confirm")
+                                            .focusable()
+                                            .h(px(28.0))
+                                            .px(px(12.0))
+                                            .rounded(px(4.0))
+                                            .bg(p.accent)
+                                            .hover(|s| s.bg(p.accent.opacity(0.9)))
+                                            .active(|s| s.bg(p.accent.opacity(0.8)))
+                                            .focus(|s| s.border_1().border_color(p.fg_primary))
+                                            .cursor_pointer()
+                                            .flex()
+                                            .items_center()
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(p.fg_inverse)
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                let name =
+                                                    this.save_name_input.read(cx).value().to_string();
+                                                this.commit_save_query(
+                                                    tab_idx,
+                                                    None,
+                                                    name,
+                                                    close_after_save,
+                                                    window,
+                                                    cx,
+                                                );
+                                            }))
+                                            .child(if close_after_save {
+                                                "Save & Close"
+                                            } else {
+                                                "Save"
+                                            }),
+                                    ),
                             ),
                     ),
             )
@@ -5789,8 +6408,15 @@ impl Render for DbmngWorkspace {
             .on_action(cx.listener(|this, _: &ReopenClosedTab, window, cx| {
                 this.reopen_closed_tab(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &OpenSqlFile, window, cx| {
+                this.open_sql_file(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &SaveQueryAction, window, cx| {
                 this.save_current_query(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SaveSqlFileAs, window, cx| {
+                let idx = this.active_tab_idx;
+                this.save_sql_file_as(idx, false, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleTheme, window, cx| {
                 this.toggle_theme(window, cx);
@@ -5932,8 +6558,12 @@ pub fn bind_workspace_keys(cx: &mut App) {
         KeyBinding::new("cmd-w", CloseTab, None),
         KeyBinding::new("ctrl-shift-t", ReopenClosedTab, None),
         KeyBinding::new("cmd-shift-t", ReopenClosedTab, None),
+        KeyBinding::new("ctrl-o", OpenSqlFile, None),
+        KeyBinding::new("cmd-o", OpenSqlFile, None),
         KeyBinding::new("ctrl-s", SaveQueryAction, None),
         KeyBinding::new("cmd-s", SaveQueryAction, None),
+        KeyBinding::new("ctrl-shift-s", SaveSqlFileAs, None),
+        KeyBinding::new("cmd-shift-s", SaveSqlFileAs, None),
         KeyBinding::new("ctrl-n", NewConnection, None),
         KeyBinding::new("cmd-n", NewConnection, None),
         KeyBinding::new("ctrl-b", ToggleSidebar, None),

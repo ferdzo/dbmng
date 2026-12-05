@@ -77,6 +77,10 @@ pub struct PersistedTab {
     pub title: String,
     pub sql: String,
     pub connection_id: Option<Uuid>,
+    #[serde(default)]
+    pub file_path: Option<String>,
+    #[serde(default)]
+    pub dirty: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -423,6 +427,8 @@ mod tests {
                 title: "Query 1".into(),
                 sql: "SELECT 1".into(),
                 connection_id: Some(conn.id),
+                file_path: None,
+                dirty: false,
             }],
             sidebar_width: Some(280.0),
             editor_height_ratio: Some(0.45),
