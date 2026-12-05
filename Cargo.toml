@@ -5,6 +5,8 @@ members = [
     "crates/database",
     "crates/providers/postgres",
     "crates/providers/mysql",
+    "crates/providers/mariadb",
+    "crates/providers/sqlite",
     "crates/sql-engine",
     "crates/result-engine",
     "crates/storage",
@@ -21,6 +23,8 @@ license = "MIT OR Apache-2.0"
 dbmng-database = { path = "crates/database" }
 dbmng-postgres = { path = "crates/providers/postgres" }
 dbmng-mysql = { path = "crates/providers/mysql" }
+dbmng-mariadb = { path = "crates/providers/mariadb" }
+dbmng-sqlite = { path = "crates/providers/sqlite" }
 dbmng-sql-engine = { path = "crates/sql-engine" }
 dbmng-result-engine = { path = "crates/result-engine" }
 dbmng-storage = { path = "crates/storage" }

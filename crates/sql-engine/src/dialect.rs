@@ -1,10 +1,11 @@
 use dbmng_database::DatabaseEngine;
-use sqlparser::dialect::{Dialect, MySqlDialect, PostgreSqlDialect};
+use sqlparser::dialect::{Dialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect};
 
 pub fn sqlparser_dialect(engine: DatabaseEngine) -> Box<dyn Dialect> {
     match engine {
         DatabaseEngine::Postgres => Box::new(PostgreSqlDialect {}),
-        DatabaseEngine::MySql => Box::new(MySqlDialect {}),
+        DatabaseEngine::MySql | DatabaseEngine::MariaDb => Box::new(MySqlDialect {}),
+        DatabaseEngine::Sqlite => Box::new(SQLiteDialect {}),
     }
 }
 
@@ -30,7 +31,10 @@ pub fn is_keyword(word: &str, engine: DatabaseEngine) -> bool {
     COMMON_KEYWORDS.contains(&upper.as_str())
         || match engine {
             DatabaseEngine::Postgres => POSTGRES_KEYWORDS.contains(&upper.as_str()),
-            DatabaseEngine::MySql => MYSQL_KEYWORDS.contains(&upper.as_str()),
+            DatabaseEngine::MySql | DatabaseEngine::MariaDb => {
+                MYSQL_KEYWORDS.contains(&upper.as_str())
+            }
+            DatabaseEngine::Sqlite => SQLITE_KEYWORDS.contains(&upper.as_str()),
         }
 }
 
@@ -38,7 +42,8 @@ pub fn keywords_for(engine: DatabaseEngine) -> Vec<&'static str> {
     let mut list = COMMON_KEYWORDS.to_vec();
     match engine {
         DatabaseEngine::Postgres => list.extend_from_slice(POSTGRES_KEYWORDS),
-        DatabaseEngine::MySql => list.extend_from_slice(MYSQL_KEYWORDS),
+        DatabaseEngine::MySql | DatabaseEngine::MariaDb => list.extend_from_slice(MYSQL_KEYWORDS),
+        DatabaseEngine::Sqlite => list.extend_from_slice(SQLITE_KEYWORDS),
     }
     list
 }
@@ -47,7 +52,8 @@ pub fn functions_for(engine: DatabaseEngine) -> Vec<(&'static str, &'static str)
     let mut list = COMMON_FUNCTIONS.to_vec();
     match engine {
         DatabaseEngine::Postgres => list.extend_from_slice(POSTGRES_FUNCTIONS),
-        DatabaseEngine::MySql => list.extend_from_slice(MYSQL_FUNCTIONS),
+        DatabaseEngine::MySql | DatabaseEngine::MariaDb => list.extend_from_slice(MYSQL_FUNCTIONS),
+        DatabaseEngine::Sqlite => list.extend_from_slice(SQLITE_FUNCTIONS),
     }
     list
 }
@@ -108,6 +114,35 @@ const MYSQL_KEYWORDS: &[&str] = &[
     "MEDIUMINT",
     "BIGINT",
     "DATETIME",
+    "RETURNING",
+];
+
+const SQLITE_KEYWORDS: &[&str] = &[
+    "AUTOINCREMENT",
+    "PRAGMA",
+    "ATTACH",
+    "DETACH",
+    "VACUUM",
+    "REINDEX",
+    "WITHOUT",
+    "ROWID",
+    "STRICT",
+    "GLOB",
+    "REGEXP",
+    "RETURNING",
+    "CONFLICT",
+    "DO",
+    "NOTHING",
+    "REPLACE",
+    "ABORT",
+    "FAIL",
+    "IGNORE",
+    "TEMP",
+    "TEMPORARY",
+    "INTEGER",
+    "REAL",
+    "TEXT",
+    "BLOB",
 ];
 
 const COMMON_FUNCTIONS: &[(&str, &str)] = &[
@@ -154,4 +189,18 @@ const MYSQL_FUNCTIONS: &[(&str, &str)] = &[
     ("JSON_OBJECT", "JSON_OBJECT(k, v, ...)"),
     ("DATABASE", "DATABASE() -> string"),
     ("VERSION", "VERSION() -> string"),
+];
+
+const SQLITE_FUNCTIONS: &[(&str, &str)] = &[
+    ("IFNULL", "IFNULL(expr1, expr2)"),
+    ("IIF", "IIF(cond, true_val, false_val)"),
+    ("TYPEOF", "TYPEOF(expr) -> text"),
+    ("GROUP_CONCAT", "GROUP_CONCAT(expr[, sep]) -> text"),
+    ("STRFTIME", "STRFTIME(format, timestring, ...) -> text"),
+    ("DATETIME", "DATETIME(timestring, ...) -> text"),
+    ("JSON_EXTRACT", "JSON_EXTRACT(json, path)"),
+    ("JSON_OBJECT", "JSON_OBJECT(k, v, ...)"),
+    ("SQLITE_VERSION", "SQLITE_VERSION() -> text"),
+    ("CHANGES", "CHANGES() -> integer"),
+    ("LAST_INSERT_ROWID", "LAST_INSERT_ROWID() -> integer"),
 ];

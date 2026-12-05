@@ -7,6 +7,8 @@ use uuid::Uuid;
 pub enum DatabaseEngine {
     Postgres,
     MySql,
+    MariaDb,
+    Sqlite,
 }
 
 impl DatabaseEngine {
@@ -14,20 +16,31 @@ impl DatabaseEngine {
         match self {
             DatabaseEngine::Postgres => "PostgreSQL",
             DatabaseEngine::MySql => "MySQL",
+            DatabaseEngine::MariaDb => "MariaDB",
+            DatabaseEngine::Sqlite => "SQLite",
         }
     }
 
     pub fn default_port(&self) -> u16 {
         match self {
             DatabaseEngine::Postgres => 5432,
-            DatabaseEngine::MySql => 3306,
+            DatabaseEngine::MySql | DatabaseEngine::MariaDb => 3306,
+            DatabaseEngine::Sqlite => 0,
         }
+    }
+
+    pub fn is_file_based(&self) -> bool {
+        matches!(self, DatabaseEngine::Sqlite)
     }
 
     pub fn quote_identifier(&self, ident: &str) -> String {
         match self {
-            DatabaseEngine::Postgres => format!("\"{}\"", ident.replace('"', "\"\"")),
-            DatabaseEngine::MySql => format!("`{}`", ident.replace('`', "``")),
+            DatabaseEngine::Postgres | DatabaseEngine::Sqlite => {
+                format!("\"{}\"", ident.replace('"', "\"\""))
+            }
+            DatabaseEngine::MySql | DatabaseEngine::MariaDb => {
+                format!("`{}`", ident.replace('`', "``"))
+            }
         }
     }
 }
@@ -120,6 +133,15 @@ impl ConnectionConfig {
     }
 
     pub fn summary(&self) -> String {
+        if self.engine.is_file_based() {
+            return self
+                .database
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .or_else(|| (!self.host.is_empty()).then_some(self.host.as_str()))
+                .unwrap_or(":memory:")
+                .to_string();
+        }
         let db = self.database.as_deref().unwrap_or("(default)");
         format!("{}@{}:{}/{}", self.username, self.host, self.port, db)
     }

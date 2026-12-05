@@ -1,0 +1,10 @@
+[package]
+name = "dbmng-mariadb"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dbmng-database.workspace = true
+dbmng-mysql.workspace = true
+async-trait.workspace = true

@@ -3,8 +3,10 @@ use std::sync::Arc;
 use dbmng_database::{
     ConnectionConfig, ConnectionCredentials, DatabaseSession, DbResult, ProviderRegistry,
 };
+use dbmng_mariadb::MariaDbProvider;
 use dbmng_mysql::MySqlProvider;
 use dbmng_postgres::PostgresProvider;
+use dbmng_sqlite::SqliteProvider;
 use tokio::runtime::{Builder, Runtime};
 
 /// Dedicated multi-threaded Tokio runtime for all non-blocking database I/O.
@@ -24,6 +26,8 @@ impl AppRuntime {
         let mut registry = ProviderRegistry::new();
         registry.register(Arc::new(PostgresProvider::new()));
         registry.register(Arc::new(MySqlProvider::new()));
+        registry.register(Arc::new(MariaDbProvider::new()));
+        registry.register(Arc::new(SqliteProvider::new()));
 
         Ok(Self {
             rt,

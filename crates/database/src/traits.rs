@@ -98,6 +98,7 @@ pub struct ProviderDescriptor {
     pub brand_color_hex: u32,
     pub default_port: u16,
     pub default_username: &'static str,
+    pub is_file_based: bool,
     pub capabilities: DatabaseCapabilities,
 }
 

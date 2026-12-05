@@ -356,6 +356,7 @@ impl DatabaseProvider for MySqlProvider {
             brand_color_hex: 0x00A8C6,
             default_port: 3306,
             default_username: "root",
+            is_file_based: false,
             capabilities: DatabaseCapabilities::mysql(),
         }
     }

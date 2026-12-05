@@ -449,6 +449,7 @@ impl DatabaseProvider for PostgresProvider {
             brand_color_hex: 0x5294E2,
             default_port: 5432,
             default_username: "postgres",
+            is_file_based: false,
             capabilities: DatabaseCapabilities::postgres(),
         }
     }
