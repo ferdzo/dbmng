@@ -43,6 +43,7 @@ gpui_kit::actions!(
     [
         RunStatement,
         RunAll,
+        SelectStatement,
         CancelQuery,
         NewTab,
         CloseTab,
@@ -113,6 +114,12 @@ enum ResultsViewTab {
     Messages,
 }
 
+struct ScriptResultSet {
+    statement_index: usize,
+    sql: String,
+    buffer: ResultBuffer,
+}
+
 struct QueryTab {
     id: Uuid,
     saved_query_id: Option<Uuid>,
@@ -121,6 +128,8 @@ struct QueryTab {
     editor: Entity<EditorState>,
     dirty: bool,
     table: Entity<TableState<ResultTableDelegate>>,
+    result_sets: Vec<ScriptResultSet>,
+    active_result_set_idx: usize,
     results_tab: ResultsViewTab,
     diagnostics: Vec<SqlDiagnostic>,
     canceller: Option<Arc<dyn QueryCanceller>>,
@@ -507,6 +516,8 @@ impl DbmngWorkspace {
             editor,
             dirty: false,
             table,
+            result_sets: Vec::new(),
+            active_result_set_idx: 0,
             results_tab: ResultsViewTab::Result,
             diagnostics: diags,
             canceller: None,
@@ -1227,30 +1238,85 @@ impl DbmngWorkspace {
         self.execute_sql(sql, cx);
     }
 
+    fn select_current_statement(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(self.active_tab_idx) else {
+            return;
+        };
+        let (full_sql, cursor) = {
+            let editor = tab.editor.read(cx);
+            (editor.value().to_string(), editor.cursor())
+        };
+        let engine = self.active_engine();
+        if let Some(stmt) = statement_at_cursor(&full_sql, cursor, engine) {
+            let editor = tab.editor.clone();
+            editor.update(cx, |e, cx| {
+                e.set_selected_range(stmt.range, cx);
+            });
+            cx.notify();
+        }
+    }
+
+    fn select_result_set(&mut self, idx: usize, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get_mut(self.active_tab_idx) else {
+            return;
+        };
+        let Some(rs) = tab.result_sets.get(idx) else {
+            return;
+        };
+        let buf = rs.buffer.clone();
+        tab.active_result_set_idx = idx;
+        tab.results_tab = ResultsViewTab::Result;
+        tab.table.update(cx, |t, cx| {
+            t.delegate_mut().buffer = buf;
+            t.delegate_mut().rebuild_columns();
+            t.refresh(cx);
+        });
+        cx.notify();
+    }
+
     fn run_statement_at_cursor(&mut self, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(self.active_tab_idx) else {
             return;
         };
-        let editor = tab.editor.read(cx);
-        // Ctrl+Enter runs selected SQL when a non-empty selection exists; otherwise statement at cursor.
-        let selected = editor.selected_value().trim().to_string();
-        let sql = if !selected.is_empty() {
-            selected
-        } else {
-            let full_sql = editor.value().to_string();
-            let cursor = editor.cursor();
-            let engine = self.active_engine();
-            statement_at_cursor(&full_sql, cursor, engine)
-                .map(|s| s.sql)
-                .unwrap_or_else(|| full_sql.trim().to_string())
+        let engine = self.active_engine();
+        let (selected, full_sql, cursor) = {
+            let editor = tab.editor.read(cx);
+            (
+                editor.selected_value().trim().to_string(),
+                editor.value().to_string(),
+                editor.cursor(),
+            )
         };
 
-        if sql.is_empty() {
+        let statements: Vec<String> = if !selected.is_empty() {
+            let stmts = split_statements(&selected, engine);
+            if stmts.is_empty() {
+                vec![selected]
+            } else {
+                stmts.into_iter().map(|s| s.sql).collect()
+            }
+        } else if let Some(stmt) = statement_at_cursor(&full_sql, cursor, engine) {
+            // Visually select the entire statement (even across multiple lines/pages)
+            let editor = tab.editor.clone();
+            editor.update(cx, |e, cx| {
+                e.set_selected_range(stmt.range, cx);
+            });
+            vec![stmt.sql]
+        } else {
+            let trimmed = full_sql.trim().to_string();
+            if trimmed.is_empty() {
+                Vec::new()
+            } else {
+                vec![trimmed]
+            }
+        };
+
+        if statements.is_empty() {
             self.status_message = Some("Nothing to execute.".into());
             cx.notify();
             return;
         }
-        self.execute_sql(sql, cx);
+        self.execute_script(statements, cx);
     }
 
     fn run_all_statements(&mut self, cx: &mut Context<Self>) {
@@ -1259,22 +1325,30 @@ impl DbmngWorkspace {
         };
         let full_sql = tab.editor.read(cx).value().to_string();
         let engine = self.active_engine();
-        let stmts = split_statements(&full_sql, engine);
-        let sql = if stmts.len() == 1 {
-            stmts[0].sql.clone()
-        } else {
-            full_sql.trim().to_string()
-        };
-        if sql.is_empty() {
+        let stmts: Vec<String> = split_statements(&full_sql, engine)
+            .into_iter()
+            .map(|s| s.sql)
+            .filter(|s| !s.trim().is_empty())
+            .collect();
+        if stmts.is_empty() {
+            self.status_message = Some("Nothing to execute.".into());
+            cx.notify();
             return;
         }
-        self.execute_sql(sql, cx);
+        self.execute_script(stmts, cx);
     }
 
     fn execute_sql(&mut self, sql: String, cx: &mut Context<Self>) {
+        self.execute_script(vec![sql], cx);
+    }
+
+    /// Execute one or more SQL statements sequentially with per-statement result sets
+    /// and an explicit stop-on-error policy.
+    fn execute_script(&mut self, statements: Vec<String>, cx: &mut Context<Self>) {
         let Some(conn_id) = self.active_tab_connection_id() else {
-            self.status_message =
-                Some("No connection selected for this tab — pick a connection in the toolbar.".into());
+            self.status_message = Some(
+                "No connection selected for this tab — pick a connection in the toolbar.".into(),
+            );
             cx.notify();
             return;
         };
@@ -1289,166 +1363,287 @@ impl DbmngWorkspace {
             return;
         };
         let tab_id = tab.id;
+        let max_buffered = self.preferences.max_buffered_rows;
+        let page_size = self.preferences.page_size;
+        let total_stmts = statements.len();
+
+        tab.result_sets = statements
+            .iter()
+            .enumerate()
+            .map(|(i, sql)| ScriptResultSet {
+                statement_index: i,
+                sql: sql.clone(),
+                buffer: ResultBuffer::new(max_buffered, page_size),
+            })
+            .collect();
+        tab.active_result_set_idx = 0;
         tab.table.update(cx, |t, cx| {
+            t.delegate_mut().buffer = ResultBuffer::new(max_buffered, page_size);
             t.delegate_mut().buffer.begin_execution();
             t.delegate_mut().rebuild_columns();
             t.refresh(cx);
         });
         tab.results_tab = ResultsViewTab::Result;
         self.results_open = true;
-        self.status_message = Some("Executing query...".into());
+        self.status_message = Some(if total_stmts > 1 {
+            format!("Executing statement 1/{total_stmts}...")
+        } else {
+            "Executing query...".into()
+        });
         cx.notify();
 
         let session = Arc::clone(&live.session);
         let rt = Arc::clone(&self.runtime);
         let store = Arc::clone(&self.store);
-        let max_rows = Some(self.preferences.max_buffered_rows);
+        let max_rows = Some(max_buffered);
 
         cx.spawn(async move |this, cx| {
-            let (handle_tx, handle_rx) = tokio::sync::oneshot::channel();
-            let sql_exec = sql.clone();
-            let sess_exec = Arc::clone(&session);
-            rt.rt.spawn(async move {
-                let opts = QueryOptions {
-                    channel_capacity: 32,
-                    batch_size: 256,
-                    max_rows,
-                };
-                let res = sess_exec.execute_query(&sql_exec, opts).await;
-                let _ = handle_tx.send(res);
-            });
+            let mut total_duration_ms = 0u64;
+            let mut stopped_on_error = false;
+            let mut last_rows_idx: Option<usize> = None;
 
-            let handle = match handle_rx.await {
-                Ok(Ok(h)) => h,
-                Ok(Err(e)) => {
+            for (stmt_idx, sql) in statements.into_iter().enumerate() {
+                if stmt_idx > 0 {
                     let _ = this.update(cx, |ws, cx| {
                         if let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == tab_id) {
+                            tab.active_result_set_idx = stmt_idx;
                             tab.table.update(cx, |t, cx| {
-                                t.delegate_mut().buffer.consume_event(QueryEvent::Error(e.clone()));
+                                t.delegate_mut().buffer = ResultBuffer::new(max_buffered, page_size);
+                                t.delegate_mut().buffer.begin_execution();
+                                t.delegate_mut().rebuild_columns();
                                 t.refresh(cx);
                             });
-                            tab.results_tab = ResultsViewTab::Messages;
                         }
-                        ws.status_message = Some(format!("Query error: {e}"));
+                        ws.status_message =
+                            Some(format!("Executing statement {}/{total_stmts}...", stmt_idx + 1));
                         cx.notify();
                     });
-                    return;
-                }
-                Err(_) => return,
-            };
-
-            let mut events = handle.events;
-            let canceller = handle.canceller;
-            let _ = this.update(cx, |ws, cx| {
-                if let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == tab_id) {
-                    tab.canceller = canceller.clone();
-                }
-                cx.notify();
-            });
-
-            while let Some(ev) = events.recv().await {
-                let mut finished_meta: Option<(bool, u64, Option<usize>, Option<String>)> = None;
-                match &ev {
-                    QueryEvent::Complete {
-                        total_rows_streamed,
-                        duration_ms,
-                        ..
-                    } => {
-                        finished_meta =
-                            Some((true, *duration_ms, Some(*total_rows_streamed), None));
-                    }
-                    QueryEvent::Error(e) => {
-                        finished_meta = Some((false, 0, None, Some(e.to_string())));
-                    }
-                    _ => {}
                 }
 
-                let keep_going = this
-                    .update(cx, |ws, cx| {
-                        if let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == tab_id) {
-                            let is_cols_or_done = matches!(
-                                ev,
-                                QueryEvent::Columns(_)
-                                    | QueryEvent::Complete { .. }
-                                    | QueryEvent::Error(_)
-                            );
-                            let more = tab.table.update(cx, |t, cx| {
-                                let m = t.delegate_mut().buffer.consume_event(ev);
-                                if is_cols_or_done {
-                                    t.delegate_mut().rebuild_columns();
+                let (handle_tx, handle_rx) = tokio::sync::oneshot::channel();
+                let sql_exec = sql.clone();
+                let sess_exec = Arc::clone(&session);
+                rt.rt.spawn(async move {
+                    let opts = QueryOptions {
+                        channel_capacity: 32,
+                        batch_size: 256,
+                        max_rows,
+                    };
+                    let res = sess_exec.execute_query(&sql_exec, opts).await;
+                    let _ = handle_tx.send(res);
+                });
+
+                let handle = match handle_rx.await {
+                    Ok(Ok(h)) => h,
+                    Ok(Err(e)) => {
+                        let _ = this.update(cx, |ws, cx| {
+                            if let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == tab_id) {
+                                tab.table.update(cx, |t, cx| {
+                                    t.delegate_mut()
+                                        .buffer
+                                        .consume_event(QueryEvent::Error(e.clone()));
+                                    t.refresh(cx);
+                                });
+                                let snap = tab.table.read(cx).delegate().buffer.clone();
+                                if let Some(rs) = tab.result_sets.get_mut(stmt_idx) {
+                                    rs.buffer = snap;
                                 }
-                                t.refresh(cx);
-                                m
-                            });
-                            if !more {
-                                tab.canceller = None;
-                                let (status, cols_empty, rows_affected, total_rows, dur_ms, err_s) = {
-                                    let buf = &tab.table.read(cx).delegate().buffer;
-                                    (
-                                        buf.status,
-                                        buf.columns.is_empty(),
-                                        buf.rows_affected,
-                                        buf.total_rows_seen,
-                                        buf.duration_ms,
-                                        buf.error.as_ref().map(|e| format!("Error: {e}")),
-                                    )
-                                };
-                                if status == ExecutionStatus::Failed
-                                    || (cols_empty && rows_affected.is_some())
-                                {
-                                    tab.results_tab = ResultsViewTab::Messages;
-                                }
-                                ws.status_message = match status {
-                                    ExecutionStatus::Completed => {
-                                        Some(format!("{total_rows} rows · {dur_ms} ms"))
-                                    }
-                                    ExecutionStatus::Cancelled => Some("Query cancelled.".into()),
-                                    ExecutionStatus::Failed => err_s,
-                                    _ => None,
-                                };
+                                tab.results_tab = ResultsViewTab::Messages;
                             }
+                            ws.status_message = Some(if total_stmts > 1 {
+                                format!(
+                                    "Stopped on error at statement {}/{total_stmts}: {e}",
+                                    stmt_idx + 1
+                                )
+                            } else {
+                                format!("Query error: {e}")
+                            });
                             cx.notify();
-                            more
-                        } else {
-                            false
+                        });
+                        if let Ok(guard) = store.lock() {
+                            let _ = guard.record_history(
+                                Some(conn_id),
+                                &sql,
+                                0,
+                                None,
+                                false,
+                                Some(&e.to_string()),
+                            );
                         }
-                    })
-                    .unwrap_or(false);
-
-                if let Some((ok, dur, rows, err_msg)) = finished_meta {
-                    if let Ok(guard) = store.lock() {
-                        let _ = guard.record_history(
-                            Some(conn_id),
-                            &sql,
-                            dur,
-                            rows,
-                            ok,
-                            err_msg.as_deref(),
-                        );
+                        stopped_on_error = true;
+                        break;
                     }
-                    let (info_tx, info_rx) = tokio::sync::oneshot::channel();
-                    let sess_info = Arc::clone(&session);
-                    rt.rt.spawn(async move {
-                        let _ = info_tx.send(sess_info.session_info().await.ok());
-                    });
-                    let updated_info = info_rx.await.ok().flatten();
-                    let _ = this.update(cx, |ws, cx| {
-                        if let Some(live) = ws.live_connections.get_mut(&conn_id) {
-                            if let Some(info) = updated_info {
-                                live.session_info = Some(info);
+                    Err(_) => {
+                        stopped_on_error = true;
+                        break;
+                    }
+                };
+
+                let mut events = handle.events;
+                let canceller = handle.canceller;
+                let _ = this.update(cx, |ws, cx| {
+                    if let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        tab.canceller = canceller.clone();
+                    }
+                    cx.notify();
+                });
+
+                let mut stmt_failed_or_cancelled = false;
+                while let Some(ev) = events.recv().await {
+                    let mut finished_meta: Option<(bool, u64, Option<usize>, Option<String>)> = None;
+                    match &ev {
+                        QueryEvent::Complete {
+                            total_rows_streamed,
+                            duration_ms,
+                            ..
+                        } => {
+                            total_duration_ms += *duration_ms;
+                            finished_meta =
+                                Some((true, *duration_ms, Some(*total_rows_streamed), None));
+                        }
+                        QueryEvent::Error(e) => {
+                            stmt_failed_or_cancelled = true;
+                            finished_meta = Some((false, 0, None, Some(e.to_string())));
+                        }
+                        _ => {}
+                    }
+
+                    let keep_going = this
+                        .update(cx, |ws, cx| {
+                            if let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == tab_id) {
+                                let is_cols_or_done = matches!(
+                                    ev,
+                                    QueryEvent::Columns(_)
+                                        | QueryEvent::Complete { .. }
+                                        | QueryEvent::Error(_)
+                                );
+                                let more = tab.table.update(cx, |t, cx| {
+                                    let m = t.delegate_mut().buffer.consume_event(ev);
+                                    if is_cols_or_done {
+                                        t.delegate_mut().rebuild_columns();
+                                    }
+                                    t.refresh(cx);
+                                    m
+                                });
+                                if !more {
+                                    tab.canceller = None;
+                                    let snap = tab.table.read(cx).delegate().buffer.clone();
+                                    let status = snap.status;
+                                    let has_cols = !snap.columns.is_empty();
+                                    let rows_affected = snap.rows_affected;
+                                    let total_rows = snap.total_rows_seen;
+                                    let dur_ms = snap.duration_ms;
+                                    let err_s = snap.error.as_ref().map(|e| format!("Error: {e}"));
+                                    if has_cols {
+                                        last_rows_idx = Some(stmt_idx);
+                                    }
+                                    if let Some(rs) = tab.result_sets.get_mut(stmt_idx) {
+                                        rs.buffer = snap;
+                                    }
+                                    if status == ExecutionStatus::Failed
+                                        || status == ExecutionStatus::Cancelled
+                                    {
+                                        stmt_failed_or_cancelled = true;
+                                        tab.results_tab = ResultsViewTab::Messages;
+                                    } else if total_stmts == 1
+                                        && !has_cols
+                                        && rows_affected.is_some()
+                                    {
+                                        tab.results_tab = ResultsViewTab::Messages;
+                                    }
+                                    if total_stmts == 1 {
+                                        ws.status_message = match status {
+                                            ExecutionStatus::Completed => {
+                                                Some(format!("{total_rows} rows · {dur_ms} ms"))
+                                            }
+                                            ExecutionStatus::Cancelled => {
+                                                Some("Query cancelled.".into())
+                                            }
+                                            ExecutionStatus::Failed => err_s,
+                                            _ => None,
+                                        };
+                                    } else if status == ExecutionStatus::Failed {
+                                        ws.status_message = Some(format!(
+                                            "Stopped on error at statement {}/{total_stmts}",
+                                            stmt_idx + 1
+                                        ));
+                                    } else if status == ExecutionStatus::Cancelled {
+                                        ws.status_message = Some(format!(
+                                            "Cancelled at statement {}/{total_stmts}",
+                                            stmt_idx + 1
+                                        ));
+                                    }
+                                }
+                                cx.notify();
+                                more
+                            } else {
+                                false
                             }
+                        })
+                        .unwrap_or(false);
+
+                    if let Some((ok, dur, rows, err_msg)) = finished_meta {
+                        if let Ok(guard) = store.lock() {
+                            let _ = guard.record_history(
+                                Some(conn_id),
+                                &sql,
+                                dur,
+                                rows,
+                                ok,
+                                err_msg.as_deref(),
+                            );
                         }
-                        if let Ok(guard) = ws.store.lock() {
-                            ws.query_history = guard.list_history(100).unwrap_or_default();
-                        }
-                        cx.notify();
-                    });
+                    }
+
+                    if !keep_going {
+                        break;
+                    }
                 }
 
-                if !keep_going {
+                if stmt_failed_or_cancelled {
+                    stopped_on_error = true;
                     break;
                 }
             }
+
+            // Refresh session info & history once after script finishes
+            let (info_tx, info_rx) = tokio::sync::oneshot::channel();
+            let sess_info = Arc::clone(&session);
+            rt.rt.spawn(async move {
+                let _ = info_tx.send(sess_info.session_info().await.ok());
+            });
+            let updated_info = info_rx.await.ok().flatten();
+            let _ = this.update(cx, |ws, cx| {
+                if let Some(live) = ws.live_connections.get_mut(&conn_id)
+                    && let Some(info) = updated_info
+                {
+                    live.session_info = Some(info);
+                }
+                if let Ok(guard) = ws.store.lock() {
+                    ws.query_history = guard.list_history(100).unwrap_or_default();
+                }
+                if total_stmts > 1 && !stopped_on_error {
+                    if let Some(show_idx) = last_rows_idx
+                        && let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == tab_id)
+                        && let Some(rs) = tab.result_sets.get(show_idx)
+                    {
+                        let buf = rs.buffer.clone();
+                        tab.active_result_set_idx = show_idx;
+                        tab.results_tab = ResultsViewTab::Result;
+                        tab.table.update(cx, |t, cx| {
+                            t.delegate_mut().buffer = buf;
+                            t.delegate_mut().rebuild_columns();
+                            t.refresh(cx);
+                        });
+                    } else if let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        tab.results_tab = ResultsViewTab::Messages;
+                    }
+                    ws.status_message = Some(format!(
+                        "Completed {total_stmts} statements · {total_duration_ms} ms"
+                    ));
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -2416,6 +2611,15 @@ impl DbmngWorkspace {
                         "Run All Statements",
                         "Ctrl+Shift+Enter",
                         Box::new(|ws, _, cx| ws.run_all_statements(cx)),
+                    )
+                    .into_any_element(),
+                );
+                rows.push(
+                    item(
+                        "m-select-stmt",
+                        "Select Current Statement",
+                        "Ctrl+Shift+L",
+                        Box::new(|ws, _, cx| ws.select_current_statement(cx)),
                     )
                     .into_any_element(),
                 );
@@ -4197,6 +4401,7 @@ impl DbmngWorkspace {
                                         .separator()
                                         .menu("Run Statement at Cursor", Box::new(RunStatement))
                                         .menu("Run All Statements", Box::new(RunAll))
+                                        .menu("Select Current Statement", Box::new(SelectStatement))
                                         .menu("Save Query", Box::new(SaveQueryAction))
                                 }),
                         )
@@ -4278,38 +4483,96 @@ impl DbmngWorkspace {
                             .items_center()
                             .gap_4()
                             .flex_shrink_0()
-                            .child(
-                                div()
-                                    .id("res-tab-result")
-                                    .h(px(36.0))
-                                    .cursor_pointer()
-                                    .flex()
-                                    .items_center()
-                                    .border_b_2()
-                                    .border_color(if tab.results_tab == ResultsViewTab::Result {
-                                        p.accent
-                                    } else {
-                                        hsla(0.0, 0.0, 0.0, 0.0)
-                                    })
-                                    .text_size(px(12.5))
-                                    .font_weight(if tab.results_tab == ResultsViewTab::Result {
-                                        FontWeight::SEMIBOLD
-                                    } else {
-                                        FontWeight::MEDIUM
-                                    })
-                                    .text_color(if tab.results_tab == ResultsViewTab::Result {
-                                        p.fg_primary
-                                    } else {
-                                        p.fg_muted
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if let Some(t) = this.tabs.get_mut(this.active_tab_idx) {
-                                            t.results_tab = ResultsViewTab::Result;
-                                            cx.notify();
+                            .when(tab.result_sets.len() <= 1, |el| {
+                                el.child(
+                                    div()
+                                        .id("res-tab-result")
+                                        .h(px(36.0))
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .border_b_2()
+                                        .border_color(if tab.results_tab == ResultsViewTab::Result {
+                                            p.accent
+                                        } else {
+                                            hsla(0.0, 0.0, 0.0, 0.0)
+                                        })
+                                        .text_size(px(12.5))
+                                        .font_weight(if tab.results_tab == ResultsViewTab::Result {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::MEDIUM
+                                        })
+                                        .text_color(if tab.results_tab == ResultsViewTab::Result {
+                                            p.fg_primary
+                                        } else {
+                                            p.fg_muted
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if let Some(t) = this.tabs.get_mut(this.active_tab_idx)
+                                            {
+                                                t.results_tab = ResultsViewTab::Result;
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .child("Result"),
+                                )
+                            })
+                            .when(tab.result_sets.len() > 1, |el| {
+                                el.children(tab.result_sets.iter().enumerate().map(|(rs_idx, rs)| {
+                                    let is_active = tab.results_tab == ResultsViewTab::Result
+                                        && tab.active_result_set_idx == rs_idx;
+                                    let dot_color = match rs.buffer.status {
+                                        ExecutionStatus::Failed => Some(p.error),
+                                        ExecutionStatus::Completed if !rs.buffer.columns.is_empty() => {
+                                            Some(p.success)
                                         }
-                                    }))
-                                    .child("Result"),
-                            )
+                                        ExecutionStatus::Running => Some(p.accent),
+                                        _ => None,
+                                    };
+                                    let tip: SharedString = format!(
+                                        "Statement #{}: {} ({} ms)",
+                                        rs.statement_index + 1,
+                                        rs.sql.lines().next().unwrap_or("").trim(),
+                                        rs.buffer.duration_ms
+                                    )
+                                    .into();
+                                    div()
+                                        .id(ElementId::Name(format!("res-set-{rs_idx}").into()))
+                                        .h(px(36.0))
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(5.0))
+                                        .border_b_2()
+                                        .border_color(if is_active {
+                                            p.accent
+                                        } else {
+                                            hsla(0.0, 0.0, 0.0, 0.0)
+                                        })
+                                        .text_size(px(12.0))
+                                        .font_weight(if is_active {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::MEDIUM
+                                        })
+                                        .text_color(if is_active {
+                                            p.fg_primary
+                                        } else {
+                                            p.fg_muted
+                                        })
+                                        .tooltip(move |window, cx| {
+                                            Tooltip::new(tip.clone()).build(window, cx)
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.select_result_set(rs_idx, cx);
+                                        }))
+                                        .when_some(dot_color, |el, c| {
+                                            el.child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(c))
+                                        })
+                                        .child(format!("Result {}", rs_idx + 1))
+                                }))
+                            })
                             .child(
                                 div()
                                     .id("res-tab-messages")
@@ -4568,6 +4831,118 @@ impl DbmngWorkspace {
             let buf = &tab.table.read(cx).delegate().buffer;
             (buf.error.clone(), buf.rows_affected, buf.duration_ms)
         };
+
+        // Per-statement script execution log when multiple statements were executed
+        if tab.result_sets.len() > 1 {
+            for rs in &tab.result_sets {
+                let (badge, color, summary) = match rs.buffer.status {
+                    ExecutionStatus::Completed => {
+                        let detail = if !rs.buffer.columns.is_empty() {
+                            format!(
+                                "{} rows · {} ms",
+                                rs.buffer.total_rows_seen, rs.buffer.duration_ms
+                            )
+                        } else if let Some(aff) = rs.buffer.rows_affected {
+                            format!("{aff} rows affected · {} ms", rs.buffer.duration_ms)
+                        } else {
+                            format!("Completed · {} ms", rs.buffer.duration_ms)
+                        };
+                        ("OK", p.success, detail)
+                    }
+                    ExecutionStatus::Failed => (
+                        "ERR",
+                        p.error,
+                        rs.buffer
+                            .error
+                            .as_ref()
+                            .map(|e| e.to_string())
+                            .unwrap_or_else(|| "Execution failed".into()),
+                    ),
+                    ExecutionStatus::Running => ("RUN", p.accent, "Running...".into()),
+                    ExecutionStatus::Cancelled => ("STOP", p.warning, "Cancelled".into()),
+                    ExecutionStatus::Idle => (
+                        "SKIP",
+                        p.fg_muted,
+                        "Skipped (stopped on prior error)".into(),
+                    ),
+                };
+                let preview = rs
+                    .sql
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                items.push(
+                    div()
+                        .px_3()
+                        .py_2()
+                        .rounded(px(4.0))
+                        .bg(p.panel)
+                        .border_1()
+                        .border_color(if rs.buffer.status == ExecutionStatus::Failed {
+                            p.error.opacity(0.45)
+                        } else {
+                            p.border_subtle
+                        })
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .px(px(5.0))
+                                                .py(px(1.0))
+                                                .rounded(px(3.0))
+                                                .bg(color.opacity(0.16))
+                                                .text_size(px(10.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(color)
+                                                .child(badge),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(p.fg_primary)
+                                                .child(format!(
+                                                    "Statement #{}",
+                                                    rs.statement_index + 1
+                                                )),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(if rs.buffer.status == ExecutionStatus::Failed {
+                                            p.error
+                                        } else {
+                                            p.fg_muted
+                                        })
+                                        .child(summary),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(p.fg_muted)
+                                .truncate()
+                                .child(preview),
+                        )
+                        .into_any_element(),
+                );
+            }
+        }
 
         if let Some(err) = &err_opt {
             items.push(
@@ -5281,6 +5656,9 @@ impl Render for DbmngWorkspace {
             .on_action(cx.listener(|this, _: &RunAll, _, cx| {
                 this.run_all_statements(cx);
             }))
+            .on_action(cx.listener(|this, _: &SelectStatement, _, cx| {
+                this.select_current_statement(cx);
+            }))
             .on_action(cx.listener(|this, _: &CancelQuery, _, cx| {
                 if this.save_dialog_tab.is_some() {
                     this.save_dialog_tab = None;
@@ -5478,6 +5856,8 @@ pub fn bind_workspace_keys(cx: &mut App) {
         KeyBinding::new("cmd-enter", RunStatement, None),
         KeyBinding::new("ctrl-shift-enter", RunAll, None),
         KeyBinding::new("cmd-shift-enter", RunAll, None),
+        KeyBinding::new("ctrl-shift-l", SelectStatement, None),
+        KeyBinding::new("cmd-shift-l", SelectStatement, None),
         KeyBinding::new("escape", CancelQuery, None),
         KeyBinding::new("ctrl-t", NewTab, None),
         KeyBinding::new("cmd-t", NewTab, None),
