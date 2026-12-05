@@ -19,8 +19,10 @@ use dbmng_storage::{
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{
-    default_context_menu, Editor, EditorState, Input, InputEvent, InputState, Redo, Undo,
+    default_context_menu, Editor, EditorState, Input, InputEvent, InputState, LineDecoration,
+    LineDecorationProvider, Redo, Undo,
 };
+use gpui_kit::component::theme::ActiveTheme;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::table::{DataTable, TableState};
@@ -118,6 +120,65 @@ struct ScriptResultSet {
     statement_index: usize,
     sql: String,
     buffer: ResultBuffer,
+}
+
+/// Highlights every line of the active SQL statement (across multiple lines/pages)
+/// by default as the cursor moves, plus a Play marker in the gutter on its first line.
+struct ActiveStatementDecorator {
+    editor: WeakEntity<EditorState>,
+    completion_state: CompletionState,
+}
+
+impl LineDecorationProvider for ActiveStatementDecorator {
+    fn line_decorations(&self, rows: std::ops::Range<usize>, cx: &App) -> Vec<LineDecoration> {
+        let Ok((sql, cursor)) = self
+            .editor
+            .read_with(cx, |e, _| (e.value().to_string(), e.cursor()))
+        else {
+            return Vec::new();
+        };
+        if sql.trim().is_empty() {
+            return Vec::new();
+        }
+        let engine = self.completion_state.engine();
+        let Some(stmt) = statement_at_cursor(&sql, cursor, engine) else {
+            return Vec::new();
+        };
+
+        let bytes = sql.as_bytes();
+        let start_byte = stmt.range.start.min(bytes.len());
+        let end_byte = stmt.range.end.min(bytes.len());
+        let trimmed_end = if end_byte > start_byte && bytes[end_byte - 1] == b'\n' {
+            end_byte - 1
+        } else {
+            end_byte
+        };
+
+        let start_row = bytes[..start_byte].iter().filter(|&&b| b == b'\n').count();
+        let end_row = bytes[..trimmed_end].iter().filter(|&&b| b == b'\n').count();
+
+        let bg = cx.theme().selection.opacity(0.32);
+        let play_color = cx.theme().success;
+        let vis_start = rows.start.max(start_row);
+        let vis_end = rows.end.min(end_row + 1);
+        if vis_start >= vis_end {
+            return Vec::new();
+        }
+
+        (vis_start..vis_end)
+            .map(|row| {
+                let mut deco = LineDecoration::new(row).with_background(bg);
+                if row == start_row {
+                    deco = deco.with_gutter_icon(IconName::Play.path(), play_color);
+                }
+                deco
+            })
+            .collect()
+    }
+
+    fn has_gutter_icons(&self) -> bool {
+        true
+    }
 }
 
 struct QueryTab {
@@ -463,6 +524,17 @@ impl DbmngWorkspace {
                 .default_value(initial_sql.clone());
             state.lsp_mut().completion_provider = Some(completion_provider);
             state
+        });
+        let weak_editor = editor.downgrade();
+        let comp_state = self.completion_state.clone();
+        editor.update(cx, |state, cx| {
+            state.create_line_decorations_collection(
+                Rc::new(ActiveStatementDecorator {
+                    editor: weak_editor,
+                    completion_state: comp_state,
+                }),
+                cx,
+            );
         });
 
         let filter_input =
@@ -1296,11 +1368,6 @@ impl DbmngWorkspace {
                 stmts.into_iter().map(|s| s.sql).collect()
             }
         } else if let Some(stmt) = statement_at_cursor(&full_sql, cursor, engine) {
-            // Visually select the entire statement (even across multiple lines/pages)
-            let editor = tab.editor.clone();
-            editor.update(cx, |e, cx| {
-                e.set_selected_range(stmt.range, cx);
-            });
             vec![stmt.sql]
         } else {
             let trimmed = full_sql.trim().to_string();

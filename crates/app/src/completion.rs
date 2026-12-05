@@ -28,6 +28,13 @@ impl CompletionState {
             *guard = (engine, catalog);
         }
     }
+
+    pub fn engine(&self) -> DatabaseEngine {
+        self.inner
+            .read()
+            .map(|g| g.0)
+            .unwrap_or(DatabaseEngine::Postgres)
+    }
 }
 
 pub struct SqlCompletionProvider {
