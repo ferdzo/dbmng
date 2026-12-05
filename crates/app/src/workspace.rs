@@ -4466,61 +4466,80 @@ impl DbmngWorkspace {
             .flex()
             .flex_col()
             .bg(p.editor)
-            // 1. Document Tab Bar (32px per Graphite spec)
+            // 1. Document Tab Bar (34px, DataGrip-inspired engine-branded console pills)
             .child(
                 div()
-                    .h(px(32.0))
-                    .px_1()
-                    .pt(px(2.0))
+                    .h(px(34.0))
+                    .px_2()
                     .bg(p.panel)
                     .border_b_1()
                     .border_color(p.border_subtle)
                     .flex()
                     .items_center()
-                    .gap(px(2.0))
+                    .gap(px(4.0))
                     .children(self.tabs.iter().enumerate().map(|(idx, tab)| {
                         let is_active = idx == self.active_tab_idx;
                         let is_dirty = tab.dirty;
                         let tab_group: SharedString = format!("doc-tab-{}", tab.id).into();
                         let view_tab = cx.entity().downgrade();
-                        let tab_context_label: Option<String> = tab.connection_id.and_then(|cid| {
-                            let sess_info = tab
-                                .dedicated_session
-                                .as_ref()
-                                .filter(|d| d.conn_id == cid)
-                                .and_then(|d| d.session_info.as_ref())
-                                .or_else(|| {
-                                    self.live_connections
-                                        .get(&cid)
-                                        .and_then(|l| l.session_info.as_ref())
-                                });
-                            let cfg = self.connections.iter().find(|c| c.id == cid);
-                            let db = sess_info
-                                .and_then(|i| i.current_database.as_deref())
-                                .or_else(|| cfg.and_then(|c| c.database.as_deref()))
-                                .filter(|s| !s.is_empty());
-                            let ns = sess_info
-                                .and_then(|i| i.current_namespace.as_deref())
-                                .filter(|s| !s.is_empty());
-                            match (db, ns) {
-                                (Some(d), Some(n)) if d != n => Some(format!("{d}.{n}")),
-                                (Some(d), _) => Some(d.to_string()),
-                                (None, Some(n)) => Some(n.to_string()),
-                                (None, None) => cfg.map(|c| c.name.clone()),
-                            }
-                        });
+                        let (tab_engine, tab_context_label): (Option<DatabaseEngine>, Option<String>) =
+                            match tab.connection_id {
+                                Some(cid) => {
+                                    let sess_info = tab
+                                        .dedicated_session
+                                        .as_ref()
+                                        .filter(|d| d.conn_id == cid)
+                                        .and_then(|d| d.session_info.as_ref())
+                                        .or_else(|| {
+                                            self.live_connections
+                                                .get(&cid)
+                                                .and_then(|l| l.session_info.as_ref())
+                                        });
+                                    let cfg = self.connections.iter().find(|c| c.id == cid);
+                                    let eng = cfg.map(|c| c.engine);
+                                    let conn_name = cfg.map(|c| c.name.as_str()).unwrap_or("");
+                                    let db = sess_info
+                                        .and_then(|i| i.current_database.as_deref())
+                                        .or_else(|| cfg.and_then(|c| c.database.as_deref()))
+                                        .filter(|s| !s.is_empty());
+                                    let ns = sess_info
+                                        .and_then(|i| i.current_namespace.as_deref())
+                                        .filter(|s| !s.is_empty());
+                                    let ctx_str = match (db, ns) {
+                                        (Some(d), Some(n)) if d != n && !conn_name.is_empty() => {
+                                            Some(format!("[{d}.{n}@{conn_name}]"))
+                                        }
+                                        (Some(d), _) if !conn_name.is_empty() => {
+                                            Some(format!("[{d}@{conn_name}]"))
+                                        }
+                                        (Some(d), _) => Some(format!("[{d}]")),
+                                        (None, Some(n)) if !conn_name.is_empty() => {
+                                            Some(format!("[{n}@{conn_name}]"))
+                                        }
+                                        (None, None) if !conn_name.is_empty() => {
+                                            Some(format!("[{conn_name}]"))
+                                        }
+                                        _ => None,
+                                    };
+                                    (eng, ctx_str)
+                                }
+                                None => (None, None),
+                            };
                         div()
                             .id(ElementId::Name(format!("tab-{}", tab.id).into()))
                             .group(tab_group.clone())
-                            .h_full()
-                            .px(px(10.0))
-                            .rounded_t(px(6.0))
+                            .h(px(26.0))
+                            .px(px(9.0))
+                            .rounded(px(5.0))
+                            .border_1()
                             .when(is_active, |el| {
-                                el.bg(p.editor).border_t_2().border_color(p.accent)
+                                el.bg(p.selected)
+                                    .border_color(p.accent.opacity(0.6))
                             })
                             .when(!is_active, |el| {
                                 el.bg(hsla(0.0, 0.0, 0.0, 0.0))
-                                    .hover(|s| s.bg(p.hover.opacity(0.7)))
+                                    .border_color(hsla(0.0, 0.0, 0.0, 0.0))
+                                    .hover(|s| s.bg(p.hover.opacity(0.75)))
                             })
                             .cursor_pointer()
                             .flex()
@@ -4540,14 +4559,21 @@ impl DbmngWorkspace {
                                     this.close_tab(idx, window, cx);
                                 }),
                             )
-                            .child(
-                                Icon::new(IconName::FileCode)
+                            .child(match tab_engine {
+                                Some(eng) => self.render_engine_mark(eng).into_any_element(),
+                                None => Icon::new(IconName::FileCode)
                                     .size(px(13.0))
-                                    .text_color(if is_active { p.accent } else { p.fg_muted }),
-                            )
+                                    .text_color(if is_active { p.accent } else { p.fg_muted })
+                                    .into_any_element(),
+                            })
                             .child(
                                 div()
                                     .text_size(px(12.5))
+                                    .font_weight(if is_active {
+                                        FontWeight::MEDIUM
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
                                     .text_color(if is_active {
                                         p.fg_primary
                                     } else {
@@ -4558,8 +4584,12 @@ impl DbmngWorkspace {
                             .when_some(tab_context_label, |el, ctx_lbl| {
                                 el.child(
                                     div()
-                                        .text_size(px(11.0))
-                                        .text_color(p.fg_muted)
+                                        .text_size(px(12.0))
+                                        .text_color(if is_active {
+                                            p.fg_primary.opacity(0.85)
+                                        } else {
+                                            p.fg_muted
+                                        })
                                         .child(ctx_lbl),
                                 )
                             })
