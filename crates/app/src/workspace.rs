@@ -5313,8 +5313,33 @@ impl Render for DbmngWorkspace {
                 this.add_tab(format!("Query {n}"), String::new(), window, cx);
             }))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
-                let idx = this.active_tab_idx;
-                this.close_tab(idx, window, cx);
+                // Close any open modal/overlay first; then close active query tab;
+                // if only a single empty clean tab remains, close the app window.
+                if this.save_dialog_tab.is_some() {
+                    this.save_dialog_tab = None;
+                    cx.notify();
+                } else if this.pending_close_tab.is_some() {
+                    this.pending_close_tab = None;
+                    cx.notify();
+                } else if this.connection_modal.is_some() {
+                    this.connection_modal = None;
+                    this._modal_sub = None;
+                    cx.notify();
+                } else if this.palette_open {
+                    this.palette_open = false;
+                    cx.notify();
+                } else if this.tabs.len() <= 1
+                    && this
+                        .tabs
+                        .first()
+                        .map(|t| !t.dirty && t.editor.read(cx).value().trim().is_empty())
+                        .unwrap_or(true)
+                {
+                    window.remove_window();
+                } else {
+                    let idx = this.active_tab_idx;
+                    this.close_tab(idx, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ReopenClosedTab, window, cx| {
                 this.reopen_closed_tab(window, cx);
@@ -5452,14 +5477,22 @@ pub fn bind_workspace_keys(cx: &mut App) {
         KeyBinding::new("ctrl-enter", RunStatement, None),
         KeyBinding::new("cmd-enter", RunStatement, None),
         KeyBinding::new("ctrl-shift-enter", RunAll, None),
+        KeyBinding::new("cmd-shift-enter", RunAll, None),
         KeyBinding::new("escape", CancelQuery, None),
         KeyBinding::new("ctrl-t", NewTab, None),
+        KeyBinding::new("cmd-t", NewTab, None),
         KeyBinding::new("ctrl-w", CloseTab, None),
+        KeyBinding::new("cmd-w", CloseTab, None),
         KeyBinding::new("ctrl-shift-t", ReopenClosedTab, None),
+        KeyBinding::new("cmd-shift-t", ReopenClosedTab, None),
         KeyBinding::new("ctrl-s", SaveQueryAction, None),
+        KeyBinding::new("cmd-s", SaveQueryAction, None),
         KeyBinding::new("ctrl-n", NewConnection, None),
+        KeyBinding::new("cmd-n", NewConnection, None),
         KeyBinding::new("ctrl-b", ToggleSidebar, None),
+        KeyBinding::new("cmd-b", ToggleSidebar, None),
         KeyBinding::new("ctrl-j", ToggleResults, None),
+        KeyBinding::new("cmd-j", ToggleResults, None),
         KeyBinding::new("ctrl-k", OpenCommandPalette, None),
         KeyBinding::new("cmd-k", OpenCommandPalette, None),
     ]);
