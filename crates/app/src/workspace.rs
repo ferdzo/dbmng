@@ -126,6 +126,12 @@ struct ScriptResultSet {
     buffer: ResultBuffer,
 }
 
+/// Maximum SQL file size opened into the in-memory editor (20 MB) to prevent OOM/freezes.
+const MAX_EDITOR_FILE_BYTES: u64 = 20 * 1024 * 1024;
+/// Threshold above which per-frame statement scanning, full-file `sqlparser` diagnostics,
+/// `tree-sitter` highlighting, and SQLite workspace-state SQL snapshots are skipped (256 KB).
+const LARGE_SQL_THRESHOLD: usize = 256 * 1024;
+
 /// Highlights every line of the active SQL statement (across multiple lines/pages)
 /// by default as the cursor moves, plus a Play marker in the gutter on its first line.
 struct ActiveStatementDecorator {
@@ -141,7 +147,7 @@ impl LineDecorationProvider for ActiveStatementDecorator {
         else {
             return Vec::new();
         };
-        if sql.trim().is_empty() {
+        if sql.len() > LARGE_SQL_THRESHOLD || sql.trim().is_empty() {
             return Vec::new();
         }
         let engine = self.completion_state.engine();
@@ -675,12 +681,22 @@ impl DbmngWorkspace {
         let tabs: Vec<PersistedTab> = self
             .tabs
             .iter()
-            .map(|t| PersistedTab {
-                title: t.title.clone(),
-                sql: t.editor.read(cx).value().to_string(),
-                connection_id: t.connection_id,
-                file_path: t.file_path.as_ref().map(|p| p.to_string_lossy().into_owned()),
-                dirty: t.dirty,
+            .map(|t| {
+                let raw_sql = t.editor.read(cx).value().to_string();
+                // Don't bloat SQLite workspace_state with multi-megabyte SQL dumps already on disk.
+                let persisted_sql =
+                    if t.file_path.is_some() && (!t.dirty || raw_sql.len() > LARGE_SQL_THRESHOLD) {
+                        String::new()
+                    } else {
+                        raw_sql
+                    };
+                PersistedTab {
+                    title: t.title.clone(),
+                    sql: persisted_sql,
+                    connection_id: t.connection_id,
+                    file_path: t.file_path.as_ref().map(|p| p.to_string_lossy().into_owned()),
+                    dirty: t.dirty,
+                }
             })
             .collect();
         let state = WorkspaceState {
@@ -703,6 +719,7 @@ impl DbmngWorkspace {
             multiple: false,
             prompt: Some("Open SQL File".into()),
         });
+        let rt = Arc::clone(&self.runtime);
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = rx.await else {
                 return;
@@ -710,13 +727,34 @@ impl DbmngWorkspace {
             let Some(path) = paths.into_iter().next() else {
                 return;
             };
-            match std::fs::read_to_string(&path) {
-                Ok(content) => {
-                    let mtime = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok());
+
+            let path_bg = path.clone();
+            let (read_tx, read_rx) = tokio::sync::oneshot::channel();
+            rt.rt.spawn_blocking(move || {
+                let res = (|| -> Result<(String, Option<SystemTime>, u64), String> {
+                    let meta = std::fs::metadata(&path_bg).map_err(|e| e.to_string())?;
+                    let size = meta.len();
+                    if size > MAX_EDITOR_FILE_BYTES {
+                        return Err(format!(
+                            "File is too large for the SQL editor ({:.1} MB > {:.0} MB limit).",
+                            size as f64 / (1024.0 * 1024.0),
+                            MAX_EDITOR_FILE_BYTES as f64 / (1024.0 * 1024.0)
+                        ));
+                    }
+                    let bytes = std::fs::read(&path_bg).map_err(|e| e.to_string())?;
+                    let content = String::from_utf8_lossy(&bytes).into_owned();
+                    Ok((content, meta.modified().ok(), size))
+                })();
+                let _ = read_tx.send(res);
+            });
+
+            match read_rx.await {
+                Ok(Ok((content, mtime, size))) => {
                     let title = path
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_else(|| "query.sql".into());
+                    let is_large = size as usize > LARGE_SQL_THRESHOLD;
                     let _ = this.update_in(cx, |ws, window, cx| {
                         // Reuse existing tab if this file is already open
                         if let Some(existing_idx) = ws
@@ -737,16 +775,25 @@ impl DbmngWorkspace {
                             last.external_change_detected = false;
                         }
                         ws.persist_workspace_state(cx);
-                        ws.status_message = Some(format!("Opened {}", path.display()));
+                        ws.status_message = Some(if is_large {
+                            format!(
+                                "Opened {} ({:.1} MB — large-file mode: live diagnostics paused)",
+                                path.display(),
+                                size as f64 / (1024.0 * 1024.0)
+                            )
+                        } else {
+                            format!("Opened {}", path.display())
+                        });
                         cx.notify();
                     });
                 }
-                Err(e) => {
+                Ok(Err(msg)) => {
                     let _ = this.update(cx, |ws, cx| {
-                        ws.status_message = Some(format!("Failed to open file: {e}"));
+                        ws.status_message = Some(msg);
                         cx.notify();
                     });
                 }
+                Err(_) => {}
             }
         })
         .detach();
@@ -880,10 +927,12 @@ impl DbmngWorkspace {
         let tab_id = Uuid::new_v4();
         let completion_provider = Rc::new(SqlCompletionProvider::new(self.completion_state.clone()));
 
+        let is_large = initial_sql.len() > LARGE_SQL_THRESHOLD;
         let editor = cx.new(|cx| {
-            let mut state = EditorState::new(window, cx)
-                .language("sql")
-                .default_value(initial_sql.clone());
+            let mut state = EditorState::new(window, cx).default_value(initial_sql.clone());
+            if !is_large {
+                state = state.language("sql");
+            }
             state.lsp_mut().completion_provider = Some(completion_provider);
             state
         });
@@ -905,8 +954,11 @@ impl DbmngWorkspace {
         let sub_editor = cx.subscribe(&editor, move |this, editor, event, cx| {
             if matches!(event, InputEvent::Change) {
                 let sql = editor.read(cx).value().to_string();
-                let engine = this.active_engine();
-                let diags = diagnose(&sql, engine);
+                let diags = if sql.len() > LARGE_SQL_THRESHOLD {
+                    Vec::new()
+                } else {
+                    diagnose(&sql, this.active_engine())
+                };
                 if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) {
                     tab.diagnostics = diags;
                     tab.dirty = true;
@@ -941,7 +993,11 @@ impl DbmngWorkspace {
         });
 
         let inherited_conn_id = self.active_tab_connection_id().or(self.active_connection_id);
-        let diags = diagnose(&initial_sql, self.active_engine());
+        let diags = if initial_sql.len() > LARGE_SQL_THRESHOLD {
+            Vec::new()
+        } else {
+            diagnose(&initial_sql, self.active_engine())
+        };
         self.tabs.push(QueryTab {
             id: tab_id,
             saved_query_id: None,
