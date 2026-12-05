@@ -2918,7 +2918,19 @@ impl DbmngWorkspace {
                         .child(label),
                 )
                 .when(is_open, |el| {
-                    el.child(deferred(self.render_top_menu_dropdown(menu, cx)).with_priority(1))
+                    el.child(
+                        deferred(
+                            anchored()
+                                .snap_to_window_with_margin(px(8.0))
+                                .child(
+                                    div()
+                                        .occlude()
+                                        .pt(px(28.0))
+                                        .child(self.render_top_menu_dropdown(menu, cx)),
+                                ),
+                        )
+                        .with_priority(1),
+                    )
                 })
         };
 
@@ -3241,9 +3253,6 @@ impl DbmngWorkspace {
 
         div()
             .id("top-menu-popup")
-            .absolute()
-            .top(px(28.0))
-            .left_0()
             .min_w(px(230.0))
             .bg(p.overlay)
             .border_1()
@@ -4959,8 +4968,18 @@ impl DbmngWorkspace {
                                     )
                                     .when(self.tab_conn_menu_open, |el| {
                                         el.child(
-                                            deferred(self.render_tab_connection_menu(cx))
-                                                .with_priority(1),
+                                            deferred(
+                                                anchored()
+                                                    .anchor(Anchor::TopRight)
+                                                    .snap_to_window_with_margin(px(8.0))
+                                                    .child(
+                                                        div()
+                                                            .occlude()
+                                                            .pt(px(28.0))
+                                                            .child(self.render_tab_connection_menu(cx)),
+                                                    ),
+                                            )
+                                            .with_priority(1),
                                         )
                                     }),
                             )
@@ -5094,8 +5113,18 @@ impl DbmngWorkspace {
                                             )
                                             .when(self.namespace_menu_open, |el| {
                                                 el.child(
-                                                    deferred(self.render_namespace_menu(cx))
-                                                        .with_priority(1),
+                                                    deferred(
+                                                        anchored()
+                                                            .anchor(Anchor::TopRight)
+                                                            .snap_to_window_with_margin(px(8.0))
+                                                            .child(
+                                                                div()
+                                                                    .occlude()
+                                                                    .pt(px(28.0))
+                                                                    .child(self.render_namespace_menu(cx)),
+                                                            ),
+                                                    )
+                                                    .with_priority(1),
                                                 )
                                             }),
                                     )
@@ -5841,9 +5870,6 @@ impl DbmngWorkspace {
 
         div()
             .id("tab-conn-menu-popup")
-            .absolute()
-            .top(px(28.0))
-            .right_0()
             .min_w(px(260.0))
             .max_h(px(300.0))
             .bg(p.overlay)
@@ -6067,9 +6093,6 @@ impl DbmngWorkspace {
 
         div()
             .id("ns-menu-popup")
-            .absolute()
-            .top(px(28.0))
-            .right_0()
             .min_w(px(220.0))
             .max_h(px(320.0))
             .bg(p.overlay)
