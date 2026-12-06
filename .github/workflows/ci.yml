@@ -3,8 +3,22 @@ name: CI
 on:
   push:
     branches: [develop, master]
+    paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "docker/**"
+      - "docker-compose.yml"
+      - ".github/workflows/ci.yml"
   pull_request:
     branches: [develop, master]
+    paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "docker/**"
+      - "docker-compose.yml"
+      - ".github/workflows/ci.yml"
 
 env:
   CARGO_TERM_COLOR: always

@@ -3418,7 +3418,7 @@ impl DbmngWorkspace {
                                         .bg(p.elevated)
                                         .text_size(px(10.0))
                                         .text_color(p.fg_secondary)
-                                        .child("Ctrl K"),
+                                        .child(mod_key("K")),
                                 ),
                         ),
                 ),
