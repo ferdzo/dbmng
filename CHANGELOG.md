@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.1.6](https://github.com/ferdzo/dbmng/compare/v0.1.5...v0.1.6) (2026-12-06)
+
+
+### Bug Fixes
+
+* **ui:** enable horizontal scrolling on query tab bar ([a8b0db1](https://github.com/ferdzo/dbmng/commit/a8b0db12de0446b95d4258acdaa7d52dc744c723))
+* **ui:** enable horizontal scrolling on query tab bar and pin new-tab button ([0d89df5](https://github.com/ferdzo/dbmng/commit/0d89df561d87be1df1c85936bb419d094077e5e0))
+
+
+### Documentation
+
+* **readme:** product-focused README and updated workspace screenshot ([ad0545e](https://github.com/ferdzo/dbmng/commit/ad0545e0ea02fac4c09898451341bcab6745a5c6))
+* **readme:** product-focused README overhaul ([96b3458](https://github.com/ferdzo/dbmng/commit/96b34583ed0fc68c9f52fec4437d26fd6afed0c9))
+
 ## [0.1.5](https://github.com/ferdzo/dbmng/compare/v0.1.4...v0.1.5) (2026-12-06)
 
 
