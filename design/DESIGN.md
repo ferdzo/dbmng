@@ -85,3 +85,13 @@ Replace engine-specific buttons with a single New Connection entry point (sideba
 - Active query connection selection is a separate searchable popover of saved profiles, with engine logo, name, state, and environment if configured. It must not silently switch an existing session with an active transaction. Namespace selector is separate. No selection is derived implicitly from explorer focus.
 
 The 0.2.0 HTML includes interactive illustrative menus, tab closing and provider selection, not real file I/O, connection testing or database operations. Any unavailable functionality in the native application must be implemented before exposing its command, or omitted until supported.
+
+## UI Restraint Rules
+
+Every visual element, badge, border, and line of copy must serve a clear functional purpose (orient the user, communicate state, or guide an action):
+
+- **No perpetual normal-state badges:** Show status pills only for non-default or exceptional states (`Disconnected`, `Connecting…`, `Isolated`, `Error`, `Running`). Omit `Connected` or `Shared` pills when in the normal steady state.
+- **No context leakage in copy:** User-facing strings describe the user's task, never internal architecture, storage mechanics, or engineering rationale (no *"so the UI stays fast"*, *"stored in OS keyring"*, etc.).
+- **No redundant explainer sentences:** Do not place a sentence beneath buttons that repeats what the buttons already say.
+- **No emojis or decorative gradients:** Use Graphite neutrals, a single deliberate accent, and consistent Lucide / official Devicon / Simple Icons monochrome SVGs.
+- **Plain, literal voice:** Use direct nouns and verbs; never marketing filler.

@@ -556,15 +556,7 @@ impl DbmngWorkspace {
         };
 
         if ws_state.tabs.is_empty() {
-            workspace.add_tab(
-                "Query 1".into(),
-                format!(
-                    "-- Starter query — connect to a database in the sidebar, then press {} to run\nSELECT 1 AS hello;\n",
-                    mod_key(ENTER_LABEL)
-                ),
-                window,
-                cx,
-            );
+            workspace.add_tab("Query 1".into(), "SELECT 1 AS hello;\n".into(), window, cx);
         } else {
             for t in ws_state.tabs {
                 let conn_id = t.connection_id;
@@ -5810,13 +5802,15 @@ impl DbmngWorkspace {
                                                             .text_color(p.fg_primary)
                                                             .child(cfg.name.clone()),
                                                     )
-                                                    .child(
-                                                        div()
-                                                            .flex_shrink_0()
-                                                            .text_size(px(10.5))
-                                                            .text_color(dot_color)
-                                                            .child(format!("· {state_label}")),
-                                                    )
+                                                    .when(state_label != "Connected", |row| {
+                                                        row.child(
+                                                            div()
+                                                                .flex_shrink_0()
+                                                                .text_size(px(10.5))
+                                                                .text_color(dot_color)
+                                                                .child(format!("· {state_label}")),
+                                                        )
+                                                    })
                                             })
                                             .when(active_cfg.is_none(), |el| {
                                                 el.child(
@@ -5870,9 +5864,8 @@ impl DbmngWorkspace {
                                     )
                                 },
                             )
-                            // Session isolation badge (Isolated vs Shared across N tabs)
-                            .when_some(self.active_tab_session(), |el, (cid, _, s_info, is_ded)| {
-                                let shared_n = self.shared_session_tab_count(cid);
+                            // Session isolation badge: only shown for non-default isolated sessions
+                            .when_some(self.active_tab_session(), |el, (_, _, s_info, is_ded)| {
                                 if is_ded {
                                     let pid_txt = s_info
                                         .and_then(|i| i.backend_pid)
@@ -5896,25 +5889,6 @@ impl DbmngWorkspace {
                                                 Tooltip::new(tip.clone()).build(window, cx)
                                             })
                                             .child("Isolated"),
-                                    )
-                                } else if shared_n > 1 {
-                                    let tip: SharedString = format!(
-                                        "Shared session across {shared_n} tabs — transactions, temp tables, and schema changes affect all {shared_n} tabs. Open the connection menu to isolate this tab."
-                                    )
-                                    .into();
-                                    el.child(
-                                        div()
-                                            .id("ed-session-shared")
-                                            .px(px(6.0))
-                                            .py(px(2.0))
-                                            .rounded(px(3.0))
-                                            .bg(p.elevated)
-                                            .text_size(px(10.5))
-                                            .text_color(p.fg_muted)
-                                            .tooltip(move |window, cx| {
-                                                Tooltip::new(tip.clone()).build(window, cx)
-                                            })
-                                            .child(format!("Shared ({shared_n})")),
                                     )
                                 } else {
                                     el
@@ -6027,7 +6001,7 @@ impl DbmngWorkspace {
                                     .text_size(px(11.5))
                                     .text_color(p.fg_primary)
                                     .child(format!(
-                                        "Safe preview ({reason}, {:.1} MB total) — showing first {} KB so the UI stays fast.",
+                                        "Preview ({reason}, {:.1} MB) — first {} KB",
                                         size_bytes as f64 / (1024.0 * 1024.0),
                                         LARGE_PREVIEW_BYTES / 1024
                                     )),

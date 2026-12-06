@@ -166,7 +166,7 @@ impl ConnectionModal {
             port_input: make_input(port, "5432", false, window, cx),
             database_input: make_input(database, "Optional", false, window, cx),
             username_input: make_input(user, "Username", false, window, cx),
-            password_input: make_input(pwd, "Stored in OS keyring", true, window, cx),
+            password_input: make_input(pwd, "Password", true, window, cx),
             ca_cert_input: make_input(ca, "Optional CA certificate PEM path", false, window, cx),
             test_status: None,
             detected_databases: Vec::new(),
@@ -898,14 +898,6 @@ impl Render for ConnectionModal {
                                                     ),
                                             )
                                             .child(
-                                                div()
-                                                    .text_size(px(11.5))
-                                                    .text_color(p.fg_muted)
-                                                    .child(
-                                                        "Select an existing .db / .sqlite file, create a new one, or use :memory: for a temporary in-memory database.",
-                                                    ),
-                                            )
-                                            .child(
                                                 div().pt_1().child(
                                                     Button::new("file-ro-toggle")
                                                         .small()
@@ -1078,14 +1070,6 @@ impl Render for ConnectionModal {
                                                     &self.ca_cert_input,
                                                 ))
                                             },
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(11.0))
-                                                .text_color(p.fg_muted)
-                                                .child(
-                                                    "Passwords are stored separately in the OS keyring and never logged.",
-                                                ),
                                         )
                                     })
                                     // Test connection status banner
