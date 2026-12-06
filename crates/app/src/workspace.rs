@@ -108,6 +108,7 @@ enum PaletteAction {
     Connect(Uuid),
     BrowseTable {
         conn_id: Uuid,
+        database: String,
         namespace: String,
         table: String,
     },
@@ -1719,12 +1720,25 @@ impl DbmngWorkspace {
     /// this runs `USE <db>` via `set_active_namespace`; on `DatabaseAndSchema` engines
     /// (PostgreSQL) it opens an isolated session connected to `target_db` for this tab.
     fn switch_tab_database(&mut self, conn_id: Uuid, target_db: String, cx: &mut Context<Self>) {
+        self.switch_tab_database_and_run(conn_id, target_db, None, cx);
+    }
+
+    fn switch_tab_database_and_run(
+        &mut self,
+        conn_id: Uuid,
+        target_db: String,
+        sql_after: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         self.namespace_menu_open = false;
         let Some(live) = self.live_connections.get(&conn_id) else {
             return;
         };
         if live.catalog.namespace_model == NamespaceModel::DatabaseAsSchema {
             self.set_active_namespace(conn_id, target_db, cx);
+            if let Some(sql) = sql_after {
+                self.execute_sql(sql, cx);
+            }
             return;
         }
         // Guard against active transaction before switching PostgreSQL database
@@ -1770,7 +1784,13 @@ impl DbmngWorkspace {
                     {
                         live.catalog.set_namespaces(target_db.clone(), namespaces);
                     }
-                    if let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    let mut target_idx = None;
+                    if let Some((idx, tab)) = ws
+                        .tabs
+                        .iter_mut()
+                        .enumerate()
+                        .find(|(_, t)| t.id == tab_id)
+                    {
                         if let Some(old) = tab.dedicated_session.take() {
                             let old_sess = old.session;
                             ws.runtime.rt.spawn(async move {
@@ -1782,8 +1802,13 @@ impl DbmngWorkspace {
                             session,
                             session_info,
                         });
+                        target_idx = Some(idx);
                     }
                     ws.status_message = Some(format!("Switched tab database to '{target_db}'"));
+                    if let (Some(sql), Some(idx)) = (sql_after, target_idx) {
+                        ws.active_tab_idx = idx;
+                        ws.execute_sql(sql, cx);
+                    }
                     cx.notify();
                 });
             }
@@ -2253,6 +2278,7 @@ impl DbmngWorkspace {
             return;
         };
         let conn_id = insp.conn_id;
+        let database = insp.database.clone();
         let engine = self
             .connections
             .iter()
@@ -2269,12 +2295,34 @@ impl DbmngWorkspace {
         if let Some(tab) = self.tabs.last_mut() {
             tab.connection_id = Some(conn_id);
         }
+        if self.needs_tab_db_switch(conn_id, &database) {
+            self.switch_tab_database(conn_id, database, cx);
+        }
         cx.notify();
+    }
+
+    fn needs_tab_db_switch(&self, conn_id: Uuid, database: &str) -> bool {
+        if database.trim().is_empty() {
+            return false;
+        }
+        let Some(live) = self.live_connections.get(&conn_id) else {
+            return false;
+        };
+        if live.catalog.namespace_model != NamespaceModel::DatabaseAndSchema {
+            return false;
+        }
+        let current = live
+            .session_info
+            .as_ref()
+            .and_then(|i| i.current_database.as_deref())
+            .or(live.config.database.as_deref());
+        current != Some(database)
     }
 
     fn browse_table(
         &mut self,
         conn_id: Uuid,
+        database: String,
         namespace: String,
         table: String,
         window: &mut Window,
@@ -2300,12 +2348,17 @@ impl DbmngWorkspace {
             tab.connection_id = Some(conn_id);
         }
         self.sync_completion_state();
-        self.execute_sql(sql, cx);
+        if self.needs_tab_db_switch(conn_id, &database) {
+            self.switch_tab_database_and_run(conn_id, database, Some(sql), cx);
+        } else {
+            self.execute_sql(sql, cx);
+        }
     }
 
     fn open_select_template(
         &mut self,
         conn_id: Uuid,
+        database: String,
         namespace: String,
         table: String,
         window: &mut Window,
@@ -2324,11 +2377,15 @@ impl DbmngWorkspace {
             tab.connection_id = Some(conn_id);
         }
         self.sync_completion_state();
+        if self.needs_tab_db_switch(conn_id, &database) {
+            self.switch_tab_database(conn_id, database, cx);
+        }
     }
 
     fn count_table_rows(
         &mut self,
         conn_id: Uuid,
+        database: String,
         namespace: String,
         table: String,
         window: &mut Window,
@@ -2347,7 +2404,11 @@ impl DbmngWorkspace {
             tab.connection_id = Some(conn_id);
         }
         self.sync_completion_state();
-        self.execute_sql(sql, cx);
+        if self.needs_tab_db_switch(conn_id, &database) {
+            self.switch_tab_database_and_run(conn_id, database, Some(sql), cx);
+        } else {
+            self.execute_sql(sql, cx);
+        }
     }
 
     fn select_current_statement(&mut self, cx: &mut Context<Self>) {
@@ -3097,6 +3158,7 @@ impl DbmngWorkspace {
                     conn_status: None,
                     action: PaletteAction::BrowseTable {
                         conn_id,
+                        database: tbl.database.clone(),
                         namespace: tbl.namespace.clone(),
                         table: tbl.name.clone(),
                     },
@@ -3204,9 +3266,10 @@ impl DbmngWorkspace {
             PaletteAction::Connect(id) => self.connect_or_activate(id, cx),
             PaletteAction::BrowseTable {
                 conn_id,
+                database,
                 namespace,
                 table,
-            } => self.browse_table(conn_id, namespace, table, window, cx),
+            } => self.browse_table(conn_id, database, namespace, table, window, cx),
             PaletteAction::InspectTable {
                 conn_id,
                 database,
@@ -4560,6 +4623,7 @@ impl DbmngWorkspace {
         let db_hover_inspect = db_name.to_string();
         let ns_hover_inspect = ns_name.to_string();
         let t_hover_inspect = t_name.clone();
+        let db_hover_browse = db_name.to_string();
         let ns_hover_browse = ns_name.to_string();
         let t_hover_browse = t_name.clone();
 
@@ -4586,7 +4650,14 @@ impl DbmngWorkspace {
                 .gap(px(6.0))
                 .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                     if ev.click_count() >= 2 {
-                        this.browse_table(conn_id, ns_c.clone(), t_c.clone(), window, cx);
+                        this.browse_table(
+                            conn_id,
+                            db_c.clone(),
+                            ns_c.clone(),
+                            t_c.clone(),
+                            window,
+                            cx,
+                        );
                     } else {
                         this.toggle_expand_table(
                             conn_id,
@@ -4662,6 +4733,7 @@ impl DbmngWorkspace {
                             cx.stop_propagation();
                             this.browse_table(
                                 conn_id,
+                                db_hover_browse.clone(),
                                 ns_hover_browse.clone(),
                                 t_hover_browse.clone(),
                                 window,
@@ -4678,9 +4750,9 @@ impl DbmngWorkspace {
                     let v5 = view_tbl.clone();
                     let v6 = view_tbl.clone();
                     let v7 = view_tbl.clone();
-                    let (ns1, t1) = (ns_menu.clone(), t_menu.clone());
-                    let (ns2, t2) = (ns_menu.clone(), t_menu.clone());
-                    let (ns3, t3) = (ns_menu.clone(), t_menu.clone());
+                    let (db1, ns1, t1) = (db_menu.clone(), ns_menu.clone(), t_menu.clone());
+                    let (db2, ns2, t2) = (db_menu.clone(), ns_menu.clone(), t_menu.clone());
+                    let (db3, ns3, t3) = (db_menu.clone(), ns_menu.clone(), t_menu.clone());
                     let (db4, ns4, t4) = (db_menu.clone(), ns_menu.clone(), t_menu.clone());
                     let (db6, ns6, t6) = (db_menu.clone(), ns_menu.clone(), t_menu.clone());
                     let (db7, ns7, t7) = (db_menu.clone(), ns_menu.clone(), t_menu.clone());
@@ -4689,7 +4761,14 @@ impl DbmngWorkspace {
                     menu.item(PopupMenuItem::new("Browse Data").on_click(
                         move |_, window, cx| {
                             let _ = v1.update(cx, |ws, cx| {
-                                ws.browse_table(conn_id, ns1.clone(), t1.clone(), window, cx);
+                                ws.browse_table(
+                                    conn_id,
+                                    db1.clone(),
+                                    ns1.clone(),
+                                    t1.clone(),
+                                    window,
+                                    cx,
+                                );
                             });
                         },
                     ))
@@ -4731,6 +4810,7 @@ impl DbmngWorkspace {
                             let _ = v2.update(cx, |ws, cx| {
                                 ws.open_select_template(
                                     conn_id,
+                                    db2.clone(),
                                     ns2.clone(),
                                     t2.clone(),
                                     window,
@@ -4742,7 +4822,14 @@ impl DbmngWorkspace {
                     .item(PopupMenuItem::new("Count Rows").on_click(
                         move |_, window, cx| {
                             let _ = v3.update(cx, |ws, cx| {
-                                ws.count_table_rows(conn_id, ns3.clone(), t3.clone(), window, cx);
+                                ws.count_table_rows(
+                                    conn_id,
+                                    db3.clone(),
+                                    ns3.clone(),
+                                    t3.clone(),
+                                    window,
+                                    cx,
+                                );
                             });
                         },
                     ))
