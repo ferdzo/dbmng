@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.1.5](https://github.com/ferdzo/dbmng/compare/v0.1.4...v0.1.5) (2026-12-06)
+
+
+### Features
+
+* **inspector:** add Table Structure Inspector and native DDL (PostgreSQL, MySQL, MariaDB, SQLite) ([7f56065](https://github.com/ferdzo/dbmng/commit/7f56065a02c308c2ffdfebeea50bedf4d66e2030))
+* **inspector:** add Table Structure Inspector and native DDL across PostgreSQL, MySQL, MariaDB, and SQLite ([cf21ce8](https://github.com/ferdzo/dbmng/commit/cf21ce801da9231cb5664a6fdf6e31e117440b88))
+
+
+### Bug Fixes
+
+* **postgres:** auto-switch tab database when browsing, counting, or querying tables in another database ([03692d0](https://github.com/ferdzo/dbmng/commit/03692d0846f31d3e16be157717dbe99aba381994))
+
+
+### Refactoring
+
+* **ddl:** move generic dialect-aware TableDetails::render_ddl into dbmng-database ([be2d083](https://github.com/ferdzo/dbmng/commit/be2d083acb5589d596f98ce9aa5f4c903ba671c0))
+
 ## [0.1.4](https://github.com/ferdzo/dbmng/compare/v0.1.3...v0.1.4) (2026-12-06)
 
 
