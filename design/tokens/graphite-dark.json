@@ -4,59 +4,59 @@
   "appearance": "dark",
   "color": {
     "surface": {
-      "canvas": "#111317",
-      "editor": "#15171B",
-      "panel": "#1B1E24",
-      "toolbar": "#20242B",
-      "elevated": "#282D36",
-      "overlay": "#303641"
+      "canvas": "#121212",
+      "editor": "#171717",
+      "panel": "#1C1C1C",
+      "toolbar": "#212121",
+      "elevated": "#292929",
+      "overlay": "#2E2E2E"
     },
     "foreground": {
-      "primary": "#E1E5EC",
-      "secondary": "#A6AFBD",
-      "muted": "#7C8797",
-      "disabled": "#505966",
-      "inverse": "#15171B"
+      "primary": "#E5E5E5",
+      "secondary": "#A3A3A3",
+      "muted": "#787878",
+      "disabled": "#525252",
+      "inverse": "#141414"
     },
     "border": {
-      "subtle": "#242932",
-      "default": "#2D333D",
-      "strong": "#3A424F",
-      "focus": "#8EAFE6"
+      "subtle": "#262626",
+      "default": "#303030",
+      "strong": "#424242",
+      "focus": "#A3A3A3"
     },
     "interaction": {
-      "accent": "#8EAFE6",
-      "hover": "#20242B",
-      "pressed": "#303641",
-      "selected": "#2C3C54",
-      "selected_inactive": "#252C36"
+      "accent": "#D4D4D4",
+      "hover": "#242424",
+      "pressed": "#303030",
+      "selected": "#2E2E2E",
+      "selected_inactive": "#242424"
     },
     "status": {
       "success": "#8BBF9F",
       "warning": "#D7B477",
       "error": "#DB8585",
-      "info": "#8AB9D4",
-      "disconnected": "#7C8797"
+      "info": "#A3A3A3",
+      "disconnected": "#787878"
     },
     "syntax": {
       "keyword": "#B5A0D9",
       "string": "#8BBF9F",
       "number": "#D7B477",
       "function": "#8AB9D4",
-      "identifier": "#E1E5EC",
-      "type": "#8EAFE6",
-      "operator": "#A6AFBD",
-      "comment": "#7C8797",
+      "identifier": "#E5E5E5",
+      "type": "#A3A3A3",
+      "operator": "#A3A3A3",
+      "comment": "#787878",
       "constant": "#D7B477"
     },
     "grid": {
-      "background": "#15171B",
-      "alternate_row": "#191C21",
-      "header": "#20242B",
-      "line": "#292E37",
-      "selected": "#2C3C54",
-      "null": "#7C8797",
-      "number": "#B5CBE6"
+      "background": "#171717",
+      "alternate_row": "#1B1B1B",
+      "header": "#212121",
+      "line": "#2A2A2A",
+      "selected": "#2E2E2E",
+      "null": "#787878",
+      "number": "#C8C8C8"
     }
   },
   "typography": {

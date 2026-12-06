@@ -22,20 +22,20 @@
       "subtle": "#DCDCDC",
       "default": "#CECECE",
       "strong": "#B3B3B3",
-      "focus": "#4A6FA5"
+      "focus": "#525252"
     },
     "interaction": {
-      "accent": "#4A6FA5",
+      "accent": "#2E2E2E",
       "hover": "#DFDFDF",
       "pressed": "#D2D2D2",
-      "selected": "#DCDFE4",
+      "selected": "#DCDCDC",
       "selected_inactive": "#E0E0E0"
     },
     "status": {
       "success": "#36734C",
       "warning": "#875B17",
       "error": "#A63B41",
-      "info": "#286B8A",
+      "info": "#525252",
       "disconnected": "#6E6E6E"
     },
     "syntax": {
@@ -44,7 +44,7 @@
       "number": "#875B17",
       "function": "#286B8A",
       "identifier": "#1F1F1F",
-      "type": "#4A6FA5",
+      "type": "#4A4A4A",
       "operator": "#4A4A4A",
       "comment": "#6E6E6E",
       "constant": "#875B17"
@@ -54,9 +54,9 @@
       "alternate_row": "#EBEBEB",
       "header": "#E4E4E4",
       "line": "#DADADA",
-      "selected": "#DCDFE4",
+      "selected": "#DCDCDC",
       "null": "#6E6E6E",
-      "number": "#345D91"
+      "number": "#3A3A3A"
     }
   },
   "typography": {

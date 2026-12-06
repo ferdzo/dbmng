@@ -641,20 +641,6 @@ impl DbmngWorkspace {
         ))
     }
 
-    /// Number of tabs currently sharing the default (non-dedicated) session of `conn_id`.
-    fn shared_session_tab_count(&self, conn_id: Uuid) -> usize {
-        self.tabs
-            .iter()
-            .filter(|t| {
-                t.connection_id == Some(conn_id)
-                    && !t
-                        .dedicated_session
-                        .as_ref()
-                        .is_some_and(|d| d.conn_id == conn_id)
-            })
-            .count()
-    }
-
     fn open_dedicated_session_for_active_tab(&mut self, cx: &mut Context<Self>) {
         self.tab_conn_menu_open = false;
         let Some(tab) = self.tabs.get(self.active_tab_idx) else {
