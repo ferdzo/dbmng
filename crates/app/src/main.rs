@@ -36,6 +36,12 @@ fn main() {
             gpui_kit::init(cx);
             bind_workspace_keys(cx);
             register_app_menus(cx);
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
 
             let bounds = Bounds::centered(None, size(px(1360.0), px(860.0)), cx);
             let options = WindowOptions {
