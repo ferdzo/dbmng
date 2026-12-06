@@ -62,6 +62,8 @@ gpui_kit::actions!(
         ToggleSidebar,
         ToggleResults,
         OpenCommandPalette,
+        CopyGridCell,
+        CopyGridRow,
         QuitApp,
     ]
 );
@@ -3058,19 +3060,34 @@ impl DbmngWorkspace {
         let Some(tab) = self.tabs.get(self.active_tab_idx) else {
             return;
         };
-        let table = tab.table.read(cx);
-        let cell_text = table.selected_cell().and_then(|(row_ix, col_ix)| {
-            if col_ix == 0 {
-                return None;
-            }
+        let (cell_text, fallback_row) = {
+            let table = tab.table.read(cx);
             let buf = &table.delegate().buffer;
-            let visible_idx = buf.current_page_range().start + row_ix;
-            buf.visible_row(visible_idx)
-                .and_then(|row| row.get(col_ix - 1))
-                .map(|v| v.to_display_string())
-        });
+            let cell = table.selected_cell().and_then(|(row_ix, col_ix)| {
+                if col_ix == 0 {
+                    return None;
+                }
+                let visible_idx = buf.current_page_range().start + row_ix;
+                buf.visible_row(visible_idx)
+                    .and_then(|row| row.get(col_ix - 1))
+                    .map(|v| v.to_display_string())
+            });
+            let row = table
+                .selected_row()
+                .or_else(|| table.selected_cell().map(|(r, _)| r))
+                .and_then(|row_ix| {
+                    let visible_idx = buf.current_page_range().start + row_ix;
+                    buf.format_row_tsv(visible_idx)
+                });
+            (cell, row)
+        };
         if let Some(text) = cell_text {
             self.copy_text(text, "cell", cx);
+        } else if let Some(text) = fallback_row {
+            self.copy_text(text, "row (TSV)", cx);
+        } else {
+            self.status_message = Some("Select a cell or row in the result grid first.".into());
+            cx.notify();
         }
     }
 
@@ -3078,17 +3095,45 @@ impl DbmngWorkspace {
         let Some(tab) = self.tabs.get(self.active_tab_idx) else {
             return;
         };
-        let table = tab.table.read(cx);
-        let tsv = table
-            .selected_row()
-            .or_else(|| table.selected_cell().map(|(r, _)| r))
-            .and_then(|row_ix| {
-                let buf = &table.delegate().buffer;
-                let visible_idx = buf.current_page_range().start + row_ix;
-                buf.format_row_tsv(visible_idx)
-            });
+        let tsv = {
+            let table = tab.table.read(cx);
+            table
+                .selected_row()
+                .or_else(|| table.selected_cell().map(|(r, _)| r))
+                .and_then(|row_ix| {
+                    let buf = &table.delegate().buffer;
+                    let visible_idx = buf.current_page_range().start + row_ix;
+                    buf.format_row_tsv(visible_idx)
+                })
+        };
         if let Some(text) = tsv {
             self.copy_text(text, "row (TSV)", cx);
+        } else {
+            self.status_message = Some("Select a cell or row in the result grid first.".into());
+            cx.notify();
+        }
+    }
+
+    fn copy_selected_row_json(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(self.active_tab_idx) else {
+            return;
+        };
+        let json = {
+            let table = tab.table.read(cx);
+            table
+                .selected_row()
+                .or_else(|| table.selected_cell().map(|(r, _)| r))
+                .and_then(|row_ix| {
+                    let buf = &table.delegate().buffer;
+                    let visible_idx = buf.current_page_range().start + row_ix;
+                    buf.format_row_json(visible_idx)
+                })
+        };
+        if let Some(text) = json {
+            self.copy_text(text, "row (JSON)", cx);
+        } else {
+            self.status_message = Some("Select a cell or row in the result grid first.".into());
+            cx.notify();
         }
     }
 
@@ -7249,7 +7294,10 @@ impl DbmngWorkspace {
                                             .ghost()
                                             .xsmall()
                                             .icon(IconName::Copy)
-                                            .tooltip("Copy Selected Cell")
+                                            .tooltip(format!(
+                                                "Copy Selected Cell ({})",
+                                                mod_key("C")
+                                            ))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.copy_selected_cell(cx);
                                             })),
@@ -7259,9 +7307,22 @@ impl DbmngWorkspace {
                                             .ghost()
                                             .xsmall()
                                             .label("Row")
-                                            .tooltip("Copy Selected Row (TSV)")
+                                            .tooltip(format!(
+                                                "Copy Selected Row as TSV ({})",
+                                                mod_shift_key("C")
+                                            ))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.copy_selected_row(cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("res-copy-row-json")
+                                            .ghost()
+                                            .xsmall()
+                                            .label("JSON")
+                                            .tooltip("Copy Selected Row as JSON")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.copy_selected_row_json(cx);
                                             })),
                                     )
                                     .child(
@@ -8496,6 +8557,12 @@ impl Render for DbmngWorkspace {
             .on_action(cx.listener(|this, _: &OpenCommandPalette, window, cx| {
                 this.open_command_palette(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &CopyGridCell, _, cx| {
+                this.copy_selected_cell(cx);
+            }))
+            .on_action(cx.listener(|this, _: &CopyGridRow, _, cx| {
+                this.copy_selected_row(cx);
+            }))
             .on_action(cx.listener(|_, _: &QuitApp, _, cx| {
                 cx.quit();
             }))
@@ -8643,7 +8710,13 @@ pub fn bind_workspace_keys(cx: &mut App) {
             KeyBinding::new("cmd-q", QuitApp, context),
         ]);
     }
-    cx.bind_keys([KeyBinding::new("escape", CancelQuery, None)]);
+    cx.bind_keys([
+        KeyBinding::new("escape", CancelQuery, None),
+        KeyBinding::new("ctrl-c", CopyGridCell, Some("DataTable")),
+        KeyBinding::new("cmd-c", CopyGridCell, Some("DataTable")),
+        KeyBinding::new("ctrl-shift-c", CopyGridRow, Some("DataTable")),
+        KeyBinding::new("cmd-shift-c", CopyGridRow, Some("DataTable")),
+    ]);
 }
 
 /// Register the native OS application menu bar (populates the macOS system menu bar).
