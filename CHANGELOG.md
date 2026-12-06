@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.4](https://github.com/ferdzo/dbmng/compare/v0.1.3...v0.1.4) (2026-12-06)
+
+
+### Bug Fixes
+
+* **ui:** show ⌘K on macOS titlebar search bar & skip CI Rust builds on non-code PRs ([7cc905d](https://github.com/ferdzo/dbmng/commit/7cc905d3589278d05cd4d5faaa58a7c7a1eaa937))
+* **ui:** show ⌘K on macOS titlebar search bar and skip CI Rust builds on non-code PRs ([b846810](https://github.com/ferdzo/dbmng/commit/b846810a52a35ff4e203e0e1f0a2099a82e2a7e2))
+
 ## [0.1.3](https://github.com/ferdzo/dbmng/compare/v0.1.2...v0.1.3) (2026-12-06)
 
 
