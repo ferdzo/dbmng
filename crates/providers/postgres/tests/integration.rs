@@ -94,6 +94,11 @@ async fn postgres_catalog_introspection() {
         .iter()
         .any(|idx| idx.name == "idx_orders_user_status"));
     assert!(details.constraints.iter().any(|c| c.kind == "CHECK"));
+    let ddl = details
+        .render_ddl(DatabaseEngine::Postgres, Some("public"), "orders")
+        .expect("PostgreSQL DDL should be synthesized");
+    assert!(ddl.contains("CREATE TABLE \"public\".\"orders\""));
+    assert!(ddl.contains("idx_orders_user_status"));
 }
 
 #[tokio::test]

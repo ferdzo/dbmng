@@ -9,7 +9,7 @@ use std::time::SystemTime;
 use chrono::Utc;
 use dbmng_database::{
     CatalogCache, ConnectionConfig, ConnectionCredentials, DatabaseEngine, DatabaseSession,
-    NamespaceModel, QueryCanceller, QueryEvent, QueryOptions, SessionInfo, TableKind,
+    NamespaceModel, QueryCanceller, QueryEvent, QueryOptions, SessionInfo, TableDetails, TableKind,
     TransactionState,
 };
 use dbmng_result_engine::{build_table_browse_query, ExecutionStatus, ResultBuffer};
@@ -108,6 +108,13 @@ enum PaletteAction {
     Connect(Uuid),
     BrowseTable {
         conn_id: Uuid,
+        database: String,
+        namespace: String,
+        table: String,
+    },
+    InspectTable {
+        conn_id: Uuid,
+        database: String,
         namespace: String,
         table: String,
     },
@@ -306,6 +313,26 @@ impl LineDecorationProvider for ActiveStatementDecorator {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InspectorSection {
+    Columns,
+    Keys,
+    Indexes,
+    Ddl,
+}
+
+struct InspectedTable {
+    conn_id: Uuid,
+    database: String,
+    namespace: String,
+    table: String,
+    section: InspectorSection,
+    loading: bool,
+    details: Option<TableDetails>,
+    error: Option<String>,
+    ddl_editor: Entity<EditorState>,
+}
+
 /// Independent database session dedicated to a single SQL tab (isolated transactions,
 /// temp tables, and search_path/USE state).
 struct TabSession {
@@ -386,6 +413,7 @@ pub struct DbmngWorkspace {
     tabs: Vec<QueryTab>,
     active_tab_idx: usize,
     completion_state: CompletionState,
+    inspected_table: Option<InspectedTable>,
 
     // Modal & transient status
     connection_modal: Option<Entity<ConnectionModal>>,
@@ -491,6 +519,7 @@ impl DbmngWorkspace {
             tabs: Vec::new(),
             active_tab_idx: 0,
             completion_state,
+            inspected_table: None,
             connection_modal: None,
             save_dialog_tab: None,
             save_name_input,
@@ -1691,12 +1720,25 @@ impl DbmngWorkspace {
     /// this runs `USE <db>` via `set_active_namespace`; on `DatabaseAndSchema` engines
     /// (PostgreSQL) it opens an isolated session connected to `target_db` for this tab.
     fn switch_tab_database(&mut self, conn_id: Uuid, target_db: String, cx: &mut Context<Self>) {
+        self.switch_tab_database_and_run(conn_id, target_db, None, cx);
+    }
+
+    fn switch_tab_database_and_run(
+        &mut self,
+        conn_id: Uuid,
+        target_db: String,
+        sql_after: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         self.namespace_menu_open = false;
         let Some(live) = self.live_connections.get(&conn_id) else {
             return;
         };
         if live.catalog.namespace_model == NamespaceModel::DatabaseAsSchema {
             self.set_active_namespace(conn_id, target_db, cx);
+            if let Some(sql) = sql_after {
+                self.execute_sql(sql, cx);
+            }
             return;
         }
         // Guard against active transaction before switching PostgreSQL database
@@ -1742,7 +1784,13 @@ impl DbmngWorkspace {
                     {
                         live.catalog.set_namespaces(target_db.clone(), namespaces);
                     }
-                    if let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    let mut target_idx = None;
+                    if let Some((idx, tab)) = ws
+                        .tabs
+                        .iter_mut()
+                        .enumerate()
+                        .find(|(_, t)| t.id == tab_id)
+                    {
                         if let Some(old) = tab.dedicated_session.take() {
                             let old_sess = old.session;
                             ws.runtime.rt.spawn(async move {
@@ -1754,8 +1802,13 @@ impl DbmngWorkspace {
                             session,
                             session_info,
                         });
+                        target_idx = Some(idx);
                     }
                     ws.status_message = Some(format!("Switched tab database to '{target_db}'"));
+                    if let (Some(sql), Some(idx)) = (sql_after, target_idx) {
+                        ws.active_tab_idx = idx;
+                        ws.execute_sql(sql, cx);
+                    }
                     cx.notify();
                 });
             }
@@ -2096,9 +2149,180 @@ impl DbmngWorkspace {
         .detach();
     }
 
+    fn inspect_table(
+        &mut self,
+        conn_id: Uuid,
+        database: String,
+        namespace: String,
+        table: String,
+        initial_section: InspectorSection,
+        force_refresh: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(live) = self.live_connections.get(&conn_id) else {
+            self.status_message = Some("Connect to the database first to inspect table structure.".into());
+            cx.notify();
+            return;
+        };
+
+        let engine = live.config.engine;
+        let cached = if force_refresh {
+            None
+        } else {
+            live.catalog
+                .get_table_details(&database, &namespace, &table)
+                .cloned()
+        };
+        let session = Arc::clone(&live.session);
+        let needs_fetch = cached.is_none();
+
+        let initial_ddl = cached
+            .as_ref()
+            .and_then(|d| d.render_ddl(engine, Some(&namespace), &table))
+            .unwrap_or_else(|| {
+                if needs_fetch {
+                    "-- Loading DDL from database...".to_string()
+                } else {
+                    "-- DDL unavailable for this object.".to_string()
+                }
+            });
+
+        let ddl_editor = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .language("sql")
+                .default_value(initial_ddl)
+        });
+
+        self.inspected_table = Some(InspectedTable {
+            conn_id,
+            database: database.clone(),
+            namespace: namespace.clone(),
+            table: table.clone(),
+            section: initial_section,
+            loading: needs_fetch,
+            details: cached,
+            error: None,
+            ddl_editor: ddl_editor.clone(),
+        });
+        self.results_open = true;
+        cx.notify();
+
+        if !needs_fetch {
+            return;
+        }
+
+        let rt = Arc::clone(&self.runtime);
+        let db_bg = database.clone();
+        let ns_bg = namespace.clone();
+        let tbl_bg = table.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        rt.rt.spawn(async move {
+            let res = session.get_table_details(&db_bg, &ns_bg, &tbl_bg).await;
+            let _ = tx.send(res);
+        });
+
+        cx.spawn_in(window, async move |this, cx| {
+            let res = rx.await;
+            let _ = this.update_in(cx, |ws, window, cx| {
+                match res {
+                    Ok(Ok(details)) => {
+                        if let Some(live) = ws.live_connections.get_mut(&conn_id) {
+                            live.catalog
+                                .set_table_details(&database, &namespace, &table, details.clone());
+                        }
+                        if let Some(insp) = ws.inspected_table.as_mut()
+                            && insp.conn_id == conn_id
+                            && insp.database == database
+                            && insp.namespace == namespace
+                            && insp.table == table
+                        {
+                            let ddl_text = details
+                                .render_ddl(engine, Some(&namespace), &table)
+                                .unwrap_or_else(|| "-- DDL unavailable for this object.".to_string());
+                            insp.ddl_editor
+                                .update(cx, |e, cx| e.set_value(ddl_text, window, cx));
+                            insp.details = Some(details);
+                            insp.loading = false;
+                            insp.error = None;
+                        }
+                    }
+                    Ok(Err(e)) => {
+                        if let Some(insp) = ws.inspected_table.as_mut()
+                            && insp.conn_id == conn_id
+                            && insp.database == database
+                            && insp.namespace == namespace
+                            && insp.table == table
+                        {
+                            insp.loading = false;
+                            insp.error = Some(e.to_string());
+                            insp.ddl_editor.update(cx, |ed, cx| {
+                                ed.set_value(format!("-- Failed to load DDL: {e}"), window, cx);
+                            });
+                        }
+                    }
+                    Err(_) => {
+                        if let Some(insp) = ws.inspected_table.as_mut() {
+                            insp.loading = false;
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_inspected_ddl_in_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(insp) = self.inspected_table.as_ref() else {
+            return;
+        };
+        let conn_id = insp.conn_id;
+        let database = insp.database.clone();
+        let engine = self
+            .connections
+            .iter()
+            .find(|c| c.id == conn_id)
+            .map(|c| c.engine)
+            .unwrap_or(DatabaseEngine::Postgres);
+        let title = format!("{}.ddl.sql", insp.table);
+        let ddl = insp
+            .details
+            .as_ref()
+            .and_then(|d| d.render_ddl(engine, Some(&insp.namespace), &insp.table))
+            .unwrap_or_else(|| insp.ddl_editor.read(cx).value().to_string());
+        self.add_tab(title, ddl, window, cx);
+        if let Some(tab) = self.tabs.last_mut() {
+            tab.connection_id = Some(conn_id);
+        }
+        if self.needs_tab_db_switch(conn_id, &database) {
+            self.switch_tab_database(conn_id, database, cx);
+        }
+        cx.notify();
+    }
+
+    fn needs_tab_db_switch(&self, conn_id: Uuid, database: &str) -> bool {
+        if database.trim().is_empty() {
+            return false;
+        }
+        let Some(live) = self.live_connections.get(&conn_id) else {
+            return false;
+        };
+        if live.catalog.namespace_model != NamespaceModel::DatabaseAndSchema {
+            return false;
+        }
+        let current = live
+            .session_info
+            .as_ref()
+            .and_then(|i| i.current_database.as_deref())
+            .or(live.config.database.as_deref());
+        current != Some(database)
+    }
+
     fn browse_table(
         &mut self,
         conn_id: Uuid,
+        database: String,
         namespace: String,
         table: String,
         window: &mut Window,
@@ -2124,12 +2348,17 @@ impl DbmngWorkspace {
             tab.connection_id = Some(conn_id);
         }
         self.sync_completion_state();
-        self.execute_sql(sql, cx);
+        if self.needs_tab_db_switch(conn_id, &database) {
+            self.switch_tab_database_and_run(conn_id, database, Some(sql), cx);
+        } else {
+            self.execute_sql(sql, cx);
+        }
     }
 
     fn open_select_template(
         &mut self,
         conn_id: Uuid,
+        database: String,
         namespace: String,
         table: String,
         window: &mut Window,
@@ -2148,11 +2377,15 @@ impl DbmngWorkspace {
             tab.connection_id = Some(conn_id);
         }
         self.sync_completion_state();
+        if self.needs_tab_db_switch(conn_id, &database) {
+            self.switch_tab_database(conn_id, database, cx);
+        }
     }
 
     fn count_table_rows(
         &mut self,
         conn_id: Uuid,
+        database: String,
         namespace: String,
         table: String,
         window: &mut Window,
@@ -2171,7 +2404,11 @@ impl DbmngWorkspace {
             tab.connection_id = Some(conn_id);
         }
         self.sync_completion_state();
-        self.execute_sql(sql, cx);
+        if self.needs_tab_db_switch(conn_id, &database) {
+            self.switch_tab_database_and_run(conn_id, database, Some(sql), cx);
+        } else {
+            self.execute_sql(sql, cx);
+        }
     }
 
     fn select_current_statement(&mut self, cx: &mut Context<Self>) {
@@ -2193,6 +2430,8 @@ impl DbmngWorkspace {
     }
 
     fn select_result_set(&mut self, idx: usize, cx: &mut Context<Self>) {
+        // Switching to SQL execution closes any open Table Inspector so results are visible.
+        self.inspected_table = None;
         let Some(tab) = self.tabs.get_mut(self.active_tab_idx) else {
             return;
         };
@@ -2299,6 +2538,8 @@ impl DbmngWorkspace {
             return;
         };
 
+        // Switching to SQL execution closes any open Table Inspector so results are visible.
+        self.inspected_table = None;
         let Some(tab) = self.tabs.get_mut(self.active_tab_idx) else {
             return;
         };
@@ -2917,6 +3158,20 @@ impl DbmngWorkspace {
                     conn_status: None,
                     action: PaletteAction::BrowseTable {
                         conn_id,
+                        database: tbl.database.clone(),
+                        namespace: tbl.namespace.clone(),
+                        table: tbl.name.clone(),
+                    },
+                });
+                entries.push(PaletteEntry {
+                    label: format!("Inspect {}.{}", tbl.namespace, tbl.name),
+                    detail: format!("{} · Structure & DDL", live.config.name),
+                    badge: "DDL",
+                    engine: None,
+                    conn_status: None,
+                    action: PaletteAction::InspectTable {
+                        conn_id,
+                        database: tbl.database.clone(),
                         namespace: tbl.namespace.clone(),
                         table: tbl.name.clone(),
                     },
@@ -3011,9 +3266,25 @@ impl DbmngWorkspace {
             PaletteAction::Connect(id) => self.connect_or_activate(id, cx),
             PaletteAction::BrowseTable {
                 conn_id,
+                database,
                 namespace,
                 table,
-            } => self.browse_table(conn_id, namespace, table, window, cx),
+            } => self.browse_table(conn_id, database, namespace, table, window, cx),
+            PaletteAction::InspectTable {
+                conn_id,
+                database,
+                namespace,
+                table,
+            } => self.inspect_table(
+                conn_id,
+                database,
+                namespace,
+                table,
+                InspectorSection::Columns,
+                false,
+                window,
+                cx,
+            ),
             PaletteAction::OpenSavedQuery { name, sql } => self.add_tab(name, sql, window, cx),
             PaletteAction::NewTab => {
                 let n = self.tabs.len() + 1;
@@ -4349,6 +4620,10 @@ impl DbmngWorkspace {
         };
 
         let group_name: SharedString = format!("tbl-row-{conn_id}-{db_name}-{ns_name}-{t_name}").into();
+        let db_hover_inspect = db_name.to_string();
+        let ns_hover_inspect = ns_name.to_string();
+        let t_hover_inspect = t_name.clone();
+        let db_hover_browse = db_name.to_string();
         let ns_hover_browse = ns_name.to_string();
         let t_hover_browse = t_name.clone();
 
@@ -4375,7 +4650,14 @@ impl DbmngWorkspace {
                 .gap(px(6.0))
                 .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                     if ev.click_count() >= 2 {
-                        this.browse_table(conn_id, ns_c.clone(), t_c.clone(), window, cx);
+                        this.browse_table(
+                            conn_id,
+                            db_c.clone(),
+                            ns_c.clone(),
+                            t_c.clone(),
+                            window,
+                            cx,
+                        );
                     } else {
                         this.toggle_expand_table(
                             conn_id,
@@ -4405,7 +4687,36 @@ impl DbmngWorkspace {
                         .truncate()
                         .child(t_name.clone()),
                 )
-                // Hover-revealed quick browse icon (zero layout shift per Graphite spec)
+                // Hover-revealed quick inspect (Structure & DDL) & browse icons (zero layout shift)
+                .child(
+                    div()
+                        .id(ElementId::Name(
+                            format!("tbl-ddl-{conn_id}-{db_name}-{ns_name}-{t_name}").into(),
+                        ))
+                        .opacity(0.0)
+                        .group_hover(group_name.clone(), |s| s.opacity(1.0))
+                        .p(px(2.0))
+                        .rounded(px(3.0))
+                        .text_color(p.fg_muted)
+                        .hover(|s| s.text_color(p.accent).bg(p.elevated))
+                        .tooltip(|window, cx| {
+                            Tooltip::new("Inspect Structure & DDL").build(window, cx)
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.inspect_table(
+                                conn_id,
+                                db_hover_inspect.clone(),
+                                ns_hover_inspect.clone(),
+                                t_hover_inspect.clone(),
+                                InspectorSection::Ddl,
+                                false,
+                                window,
+                                cx,
+                            );
+                        }))
+                        .child(Icon::new(IconName::FileCode).size(px(11.0))),
+                )
                 .child(
                     div()
                         .id(ElementId::Name(
@@ -4417,10 +4728,12 @@ impl DbmngWorkspace {
                         .rounded(px(3.0))
                         .text_color(p.fg_muted)
                         .hover(|s| s.text_color(p.success).bg(p.elevated))
+                        .tooltip(|window, cx| Tooltip::new("Browse Data").build(window, cx))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.browse_table(
                                 conn_id,
+                                db_hover_browse.clone(),
                                 ns_hover_browse.clone(),
                                 t_hover_browse.clone(),
                                 window,
@@ -4435,24 +4748,69 @@ impl DbmngWorkspace {
                     let v3 = view_tbl.clone();
                     let v4 = view_tbl.clone();
                     let v5 = view_tbl.clone();
-                    let (ns1, t1) = (ns_menu.clone(), t_menu.clone());
-                    let (ns2, t2) = (ns_menu.clone(), t_menu.clone());
-                    let (ns3, t3) = (ns_menu.clone(), t_menu.clone());
+                    let v6 = view_tbl.clone();
+                    let v7 = view_tbl.clone();
+                    let (db1, ns1, t1) = (db_menu.clone(), ns_menu.clone(), t_menu.clone());
+                    let (db2, ns2, t2) = (db_menu.clone(), ns_menu.clone(), t_menu.clone());
+                    let (db3, ns3, t3) = (db_menu.clone(), ns_menu.clone(), t_menu.clone());
                     let (db4, ns4, t4) = (db_menu.clone(), ns_menu.clone(), t_menu.clone());
+                    let (db6, ns6, t6) = (db_menu.clone(), ns_menu.clone(), t_menu.clone());
+                    let (db7, ns7, t7) = (db_menu.clone(), ns_menu.clone(), t_menu.clone());
                     let qualified = quote_qualified(engine, Some(&ns_menu), &t_menu);
 
                     menu.item(PopupMenuItem::new("Browse Data").on_click(
                         move |_, window, cx| {
                             let _ = v1.update(cx, |ws, cx| {
-                                ws.browse_table(conn_id, ns1.clone(), t1.clone(), window, cx);
+                                ws.browse_table(
+                                    conn_id,
+                                    db1.clone(),
+                                    ns1.clone(),
+                                    t1.clone(),
+                                    window,
+                                    cx,
+                                );
                             });
                         },
                     ))
+                    .item(PopupMenuItem::new("Inspect Structure").on_click(
+                        move |_, window, cx| {
+                            let _ = v6.update(cx, |ws, cx| {
+                                ws.inspect_table(
+                                    conn_id,
+                                    db6.clone(),
+                                    ns6.clone(),
+                                    t6.clone(),
+                                    InspectorSection::Columns,
+                                    false,
+                                    window,
+                                    cx,
+                                );
+                            });
+                        },
+                    ))
+                    .item(PopupMenuItem::new("View DDL").on_click(
+                        move |_, window, cx| {
+                            let _ = v7.update(cx, |ws, cx| {
+                                ws.inspect_table(
+                                    conn_id,
+                                    db7.clone(),
+                                    ns7.clone(),
+                                    t7.clone(),
+                                    InspectorSection::Ddl,
+                                    false,
+                                    window,
+                                    cx,
+                                );
+                            });
+                        },
+                    ))
+                    .separator()
                     .item(PopupMenuItem::new("New SELECT Query").on_click(
                         move |_, window, cx| {
                             let _ = v2.update(cx, |ws, cx| {
                                 ws.open_select_template(
                                     conn_id,
+                                    db2.clone(),
                                     ns2.clone(),
                                     t2.clone(),
                                     window,
@@ -4464,7 +4822,14 @@ impl DbmngWorkspace {
                     .item(PopupMenuItem::new("Count Rows").on_click(
                         move |_, window, cx| {
                             let _ = v3.update(cx, |ws, cx| {
-                                ws.count_table_rows(conn_id, ns3.clone(), t3.clone(), window, cx);
+                                ws.count_table_rows(
+                                    conn_id,
+                                    db3.clone(),
+                                    ns3.clone(),
+                                    t3.clone(),
+                                    window,
+                                    cx,
+                                );
                             });
                         },
                     ))
@@ -5687,7 +6052,660 @@ impl DbmngWorkspace {
             )
     }
 
+    fn render_table_inspector(
+        &self,
+        insp: &InspectedTable,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = self.palette;
+        let engine = self
+            .connections
+            .iter()
+            .find(|c| c.id == insp.conn_id)
+            .map(|c| c.engine);
+        let conn_name = self
+            .connections
+            .iter()
+            .find(|c| c.id == insp.conn_id)
+            .map(|c| c.name.clone())
+            .unwrap_or_default();
+
+        let (col_count, key_count, idx_count) = insp
+            .details
+            .as_ref()
+            .map(|d| (d.columns.len(), d.foreign_keys.len() + d.constraints.len(), d.indexes.len()))
+            .unwrap_or((0, 0, 0));
+
+        let section_tab = |id: &'static str, label: String, target: InspectorSection| {
+            let active = insp.section == target;
+            div()
+                .id(id)
+                .h_full()
+                .px(px(10.0))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .border_b_2()
+                .border_color(if active {
+                    p.accent
+                } else {
+                    hsla(0.0, 0.0, 0.0, 0.0)
+                })
+                .text_size(px(12.0))
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(if active { p.fg_primary } else { p.fg_secondary })
+                .hover(|s| s.text_color(p.fg_primary))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(cur) = this.inspected_table.as_mut() {
+                        cur.section = target;
+                        cx.notify();
+                    }
+                }))
+                .child(label)
+        };
+
+        let ddl_for_copy = insp
+            .details
+            .as_ref()
+            .and_then(|d| {
+                d.render_ddl(
+                    engine.unwrap_or(DatabaseEngine::Postgres),
+                    Some(&insp.namespace),
+                    &insp.table,
+                )
+            })
+            .unwrap_or_default();
+        let has_ddl = !ddl_for_copy.trim().is_empty();
+        let refresh_conn = insp.conn_id;
+        let refresh_db = insp.database.clone();
+        let refresh_ns = insp.namespace.clone();
+        let refresh_tbl = insp.table.clone();
+        let refresh_sec = insp.section;
+
+        let body: AnyElement = if insp.loading {
+            div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .text_size(px(12.5))
+                .text_color(p.fg_muted)
+                .child(Icon::new(IconName::Clock).size(px(14.0)).text_color(p.accent))
+                .child(format!("Loading structure & DDL for {}.{}...", insp.namespace, insp.table))
+                .into_any_element()
+        } else if let Some(ref err) = insp.error {
+            div()
+                .flex_1()
+                .p_4()
+                .flex()
+                .items_start()
+                .gap_2()
+                .text_size(px(12.5))
+                .text_color(p.error)
+                .child(Icon::new(IconName::CircleAlert).size(px(14.0)).mt(px(2.0)))
+                .child(err.clone())
+                .into_any_element()
+        } else {
+            match insp.section {
+                InspectorSection::Ddl => div()
+                    .flex_1()
+                    .min_h_0()
+                    .bg(p.editor)
+                    .child(
+                        Editor::new(&insp.ddl_editor)
+                            .readonly(true)
+                            .appearance(false)
+                            .bordered(false)
+                            .h_full(),
+                    )
+                    .into_any_element(),
+                InspectorSection::Columns => {
+                    let cols = insp
+                        .details
+                        .as_ref()
+                        .map(|d| d.columns.clone())
+                        .unwrap_or_default();
+                    div()
+                        .id("insp-cols-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .h(px(26.0))
+                                .px_3()
+                                .bg(p.toolbar)
+                                .border_b_1()
+                                .border_color(p.border_subtle)
+                                .flex()
+                                .items_center()
+                                .gap_3()
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.fg_muted)
+                                .child(div().w(px(28.0)).child("#"))
+                                .child(div().w(px(190.0)).child("Column"))
+                                .child(div().w(px(170.0)).child("Type"))
+                                .child(div().w(px(120.0)).child("Attributes"))
+                                .child(div().flex_1().min_w_0().child("Default / Comment")),
+                        )
+                        .children(cols.into_iter().enumerate().map(|(ix, col)| {
+                            let bg = if ix % 2 == 1 {
+                                p.panel.opacity(0.45)
+                            } else {
+                                hsla(0.0, 0.0, 0.0, 0.0)
+                            };
+                            let default_and_comment = match (col.default_value, col.comment) {
+                                (Some(d), Some(c)) => format!("{d}  -- {c}"),
+                                (Some(d), None) => d,
+                                (None, Some(c)) => format!("-- {c}"),
+                                (None, None) => "—".to_string(),
+                            };
+                            div()
+                                .h(px(26.0))
+                                .px_3()
+                                .bg(bg)
+                                .border_b_1()
+                                .border_color(p.border_subtle.opacity(0.5))
+                                .flex()
+                                .items_center()
+                                .gap_3()
+                                .text_size(px(12.0))
+                                .child(
+                                    div()
+                                        .w(px(28.0))
+                                        .text_size(px(11.0))
+                                        .text_color(p.fg_muted)
+                                        .child((ix + 1).to_string()),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(190.0))
+                                        .truncate()
+                                        .font_weight(if col.is_primary_key {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::NORMAL
+                                        })
+                                        .text_color(p.fg_primary)
+                                        .child(col.name),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(170.0))
+                                        .truncate()
+                                        .text_size(px(11.5))
+                                        .text_color(p.info)
+                                        .child(col.data_type),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(120.0))
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .when(col.is_primary_key, |el| {
+                                            el.child(
+                                                div()
+                                                    .px(px(5.0))
+                                                    .py(px(1.0))
+                                                    .rounded(px(3.0))
+                                                    .bg(p.accent.opacity(0.16))
+                                                    .text_size(px(10.0))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(p.accent)
+                                                    .child("PK"),
+                                            )
+                                        })
+                                        .child(
+                                            div()
+                                                .px(px(5.0))
+                                                .py(px(1.0))
+                                                .rounded(px(3.0))
+                                                .bg(if col.nullable {
+                                                    p.elevated
+                                                } else {
+                                                    p.warning.opacity(0.14)
+                                                })
+                                                .text_size(px(10.0))
+                                                .text_color(if col.nullable {
+                                                    p.fg_muted
+                                                } else {
+                                                    p.warning
+                                                })
+                                                .child(if col.nullable {
+                                                    "NULL"
+                                                } else {
+                                                    "NOT NULL"
+                                                }),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(11.5))
+                                        .text_color(p.fg_secondary)
+                                        .child(default_and_comment),
+                                )
+                        }))
+                        .into_any_element()
+                }
+                InspectorSection::Keys => {
+                    let fks = insp
+                        .details
+                        .as_ref()
+                        .map(|d| d.foreign_keys.clone())
+                        .unwrap_or_default();
+                    let cons = insp
+                        .details
+                        .as_ref()
+                        .map(|d| d.constraints.clone())
+                        .unwrap_or_default();
+                    if fks.is_empty() && cons.is_empty() {
+                        div()
+                            .flex_1()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(12.0))
+                            .text_color(p.fg_muted)
+                            .child("No foreign keys or constraints defined on this object.")
+                            .into_any_element()
+                    } else {
+                        div()
+                            .id("insp-keys-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .p_3()
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .when(!fks.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(p.fg_muted)
+                                                .child("FOREIGN KEYS"),
+                                        )
+                                        .children(fks.into_iter().map(|fk| {
+                                            let mut actions = Vec::new();
+                                            if let Some(d) = fk.on_delete {
+                                                actions.push(format!("ON DELETE {d}"));
+                                            }
+                                            if let Some(u) = fk.on_update {
+                                                actions.push(format!("ON UPDATE {u}"));
+                                            }
+                                            let target = format!(
+                                                "({}) → {}.{}({})",
+                                                fk.columns.join(", "),
+                                                fk.referenced_namespace,
+                                                fk.referenced_table,
+                                                fk.referenced_columns.join(", ")
+                                            );
+                                            div()
+                                                .px_3()
+                                                .py(px(6.0))
+                                                .rounded(px(4.0))
+                                                .bg(p.panel)
+                                                .border_1()
+                                                .border_color(p.border_subtle)
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap_3()
+                                                .text_size(px(12.0))
+                                                .child(
+                                                    div()
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(p.fg_primary)
+                                                        .child(fk.name),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .text_color(p.info)
+                                                        .child(target),
+                                                )
+                                                .when(!actions.is_empty(), |r| {
+                                                    r.child(
+                                                        div()
+                                                            .text_size(px(11.0))
+                                                            .text_color(p.fg_muted)
+                                                            .child(actions.join(" · ")),
+                                                    )
+                                                })
+                                        })),
+                                )
+                            })
+                            .when(!cons.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(p.fg_muted)
+                                                .child("CONSTRAINTS"),
+                                        )
+                                        .children(cons.into_iter().map(|c| {
+                                            div()
+                                                .px_3()
+                                                .py(px(6.0))
+                                                .rounded(px(4.0))
+                                                .bg(p.panel)
+                                                .border_1()
+                                                .border_color(p.border_subtle)
+                                                .flex()
+                                                .items_center()
+                                                .gap_3()
+                                                .text_size(px(12.0))
+                                                .child(
+                                                    div()
+                                                        .px(px(6.0))
+                                                        .py(px(1.0))
+                                                        .rounded(px(3.0))
+                                                        .bg(p.accent.opacity(0.14))
+                                                        .text_size(px(10.0))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(p.accent)
+                                                        .child(c.kind),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(p.fg_primary)
+                                                        .child(c.name),
+                                                )
+                                                .when_some(c.definition, |r, def| {
+                                                    r.child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .truncate()
+                                                            .text_size(px(11.5))
+                                                            .text_color(p.fg_secondary)
+                                                            .child(def),
+                                                    )
+                                                })
+                                        })),
+                                )
+                            })
+                            .into_any_element()
+                    }
+                }
+                InspectorSection::Indexes => {
+                    let idxs = insp
+                        .details
+                        .as_ref()
+                        .map(|d| d.indexes.clone())
+                        .unwrap_or_default();
+                    if idxs.is_empty() {
+                        div()
+                            .flex_1()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(12.0))
+                            .text_color(p.fg_muted)
+                            .child("No indexes defined on this object.")
+                            .into_any_element()
+                    } else {
+                        div()
+                            .id("insp-idx-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .h(px(26.0))
+                                    .px_3()
+                                    .bg(p.toolbar)
+                                    .border_b_1()
+                                    .border_color(p.border_subtle)
+                                    .flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.fg_muted)
+                                    .child(div().w(px(220.0)).child("Index Name"))
+                                    .child(div().w(px(110.0)).child("Flags"))
+                                    .child(div().flex_1().min_w_0().child("Columns"))
+                                    .child(div().w(px(90.0)).child("Method")),
+                            )
+                            .children(idxs.into_iter().enumerate().map(|(ix, idx)| {
+                                let bg = if ix % 2 == 1 {
+                                    p.panel.opacity(0.45)
+                                } else {
+                                    hsla(0.0, 0.0, 0.0, 0.0)
+                                };
+                                div()
+                                    .h(px(26.0))
+                                    .px_3()
+                                    .bg(bg)
+                                    .border_b_1()
+                                    .border_color(p.border_subtle.opacity(0.5))
+                                    .flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .text_size(px(12.0))
+                                    .child(
+                                        div()
+                                            .w(px(220.0))
+                                            .truncate()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(p.fg_primary)
+                                            .child(idx.name),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(110.0))
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .when(idx.is_primary, |el| {
+                                                el.child(
+                                                    div()
+                                                        .px(px(5.0))
+                                                        .py(px(1.0))
+                                                        .rounded(px(3.0))
+                                                        .bg(p.accent.opacity(0.16))
+                                                        .text_size(px(10.0))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(p.accent)
+                                                        .child("PRIMARY"),
+                                                )
+                                            })
+                                            .when(idx.is_unique && !idx.is_primary, |el| {
+                                                el.child(
+                                                    div()
+                                                        .px(px(5.0))
+                                                        .py(px(1.0))
+                                                        .rounded(px(3.0))
+                                                        .bg(p.success.opacity(0.16))
+                                                        .text_size(px(10.0))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(p.success)
+                                                        .child("UNIQUE"),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_color(p.fg_secondary)
+                                            .child(idx.columns.join(", ")),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(90.0))
+                                            .text_size(px(11.0))
+                                            .text_color(p.fg_muted)
+                                            .child(idx.index_type.unwrap_or_else(|| "—".into())),
+                                    )
+                            }))
+                            .into_any_element()
+                    }
+                }
+            }
+        };
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(p.grid_bg)
+            // Unified 36px Inspector Header
+            .child(
+                div()
+                    .h(px(36.0))
+                    .px_3()
+                    .bg(p.toolbar)
+                    .border_b_1()
+                    .border_color(p.border_subtle)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .min_w_0()
+                            .when_some(engine, |el, eng| el.child(self.render_engine_mark(eng)))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.fg_primary)
+                                    .child(format!("{}.{}", insp.namespace, insp.table)),
+                            )
+                            .when(!conn_name.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(p.fg_muted)
+                                        .child(format!("@{conn_name}")),
+                                )
+                            })
+                            .child(div().w(px(1.0)).h(px(16.0)).bg(p.border_subtle).mx_1())
+                            .child(section_tab(
+                                "insp-tab-cols",
+                                format!("Columns ({col_count})"),
+                                InspectorSection::Columns,
+                            ))
+                            .child(section_tab(
+                                "insp-tab-keys",
+                                format!("Keys & Constraints ({key_count})"),
+                                InspectorSection::Keys,
+                            ))
+                            .child(section_tab(
+                                "insp-tab-idx",
+                                format!("Indexes ({idx_count})"),
+                                InspectorSection::Indexes,
+                            ))
+                            .child(section_tab(
+                                "insp-tab-ddl",
+                                "DDL".to_string(),
+                                InspectorSection::Ddl,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .flex_shrink_0()
+                            .when(has_ddl, |el| {
+                                let copy_val = ddl_for_copy.clone();
+                                el.child(
+                                    Button::new("insp-copy-ddl")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::Copy)
+                                        .label("Copy DDL")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.copy_text(copy_val.clone(), "DDL", cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("insp-open-ddl")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::FileCode)
+                                        .label("Open in Tab")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_inspected_ddl_in_tab(window, cx);
+                                        })),
+                                )
+                            })
+                            .child(
+                                Button::new("insp-refresh")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::RefreshCw)
+                                    .tooltip("Refresh Structure & DDL")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.inspect_table(
+                                            refresh_conn,
+                                            refresh_db.clone(),
+                                            refresh_ns.clone(),
+                                            refresh_tbl.clone(),
+                                            refresh_sec,
+                                            true,
+                                            window,
+                                            cx,
+                                        );
+                                    })),
+                            )
+                            .child(
+                                Button::new("insp-close")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::X)
+                                    .tooltip("Close Inspector (Return to Results)")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.inspected_table = None;
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .child(body)
+            .into_any_element()
+    }
+
     fn render_results_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(ref insp) = self.inspected_table {
+            return self.render_table_inspector(insp, cx);
+        }
         let p = self.palette;
         let Some(tab) = self.tabs.get(self.active_tab_idx) else {
             return div().size_full().bg(p.grid_bg).into_any_element();

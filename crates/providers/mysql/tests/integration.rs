@@ -96,6 +96,8 @@ async fn mysql_catalog_introspection() {
         .indexes
         .iter()
         .any(|idx| idx.name == "idx_orders_user_status"));
+    let ddl = details.ddl.as_deref().expect("MySQL DDL should be present");
+    assert!(ddl.contains("CREATE TABLE `orders`"));
 }
 
 #[tokio::test]

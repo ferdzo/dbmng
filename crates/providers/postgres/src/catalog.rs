@@ -182,7 +182,7 @@ pub async fn get_table_details(
         .await
         .map_err(map_pg_error)?;
 
-    let columns = col_rows
+    let columns: Vec<ColumnInfo> = col_rows
         .into_iter()
         .map(|r| ColumnInfo {
             name: r.get(0),
@@ -316,7 +316,7 @@ pub async fn get_table_details(
         .await
         .map_err(map_pg_error)?;
 
-    let constraints = con_rows
+    let constraints: Vec<ConstraintInfo> = con_rows
         .into_iter()
         .map(|r| ConstraintInfo {
             name: r.get(0),
@@ -325,10 +325,43 @@ pub async fn get_table_details(
         })
         .collect();
 
+    let ddl = fetch_postgres_view_ddl(client, namespace, table).await;
+
     Ok(TableDetails {
         columns,
         foreign_keys,
         indexes,
         constraints,
+        ddl,
     })
+}
+
+/// Only views and materialized views need a server query (`pg_get_viewdef`); regular table DDL
+/// is synthesized generically by `TableDetails::render_ddl`.
+async fn fetch_postgres_view_ddl(client: &Client, namespace: &str, table: &str) -> Option<String> {
+    let row = client
+        .query_opt(
+            "SELECT c.relkind::text, pg_catalog.pg_get_viewdef(c.oid, true)
+             FROM pg_catalog.pg_class c
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = $1
+               AND c.relname = $2
+               AND c.relkind IN ('v', 'm')",
+            &[&namespace, &table],
+        )
+        .await
+        .ok()
+        .flatten()?;
+
+    let relkind: String = row.get(0);
+    let viewdef: String = row.get::<_, Option<String>>(1)?;
+    let kw = if relkind == "m" {
+        "CREATE MATERIALIZED VIEW"
+    } else {
+        "CREATE OR REPLACE VIEW"
+    };
+    let q_ns = format!("\"{}\"", namespace.replace('"', "\"\""));
+    let q_tbl = format!("\"{}\"", table.replace('"', "\"\""));
+    let trimmed = viewdef.trim().trim_end_matches(';');
+    Some(format!("{kw} {q_ns}.{q_tbl} AS\n{trimmed};"))
 }
