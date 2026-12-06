@@ -2,7 +2,7 @@
 
 **A fast, native desktop SQL IDE built in Rust.**
 
-No Electron. No JVM. No browser runtime. Connect to PostgreSQL, MySQL, MariaDB, and SQLite, explore schemas, inspect table structure & DDL, and run queries or multi-GB SQL dumps in one lightweight, keyboard-driven workspace.
+No Electron. No JVM. No browser runtime. Connect to PostgreSQL, MySQL, MariaDB, SQLite, CockroachDB, TiDB, ClickHouse, and SQL Server, explore schemas, inspect table structure & DDL, and run queries or multi-GB SQL dumps in one lightweight, keyboard-driven workspace.
 
 ![dbmng workspace](docs/images/workspace.png)
 
@@ -39,7 +39,7 @@ Prebuilt binaries for **Linux (`x86_64`)**, **macOS (Apple Silicon & Intel)**, a
 - **Multi-statement scripts & multi-result sets** — Run selected SQL, the statement at the cursor, or an entire script with per-statement result tabs, structured execution logs, and stop-on-error.
 - **Real SQL files & huge dump streaming** — Open and save `.sql` files with external-change detection and unsaved recovery. Files over 256 KB open instantly in Safe Preview Mode and stream-execute directly from disk with live progress and `Esc` cancellation.
 - **Explicit per-tab sessions** — Share a connection across tabs or isolate any tab into its own independent session and database/schema context with explicit transaction controls (`Begin`, `Commit`, `Rollback`).
-- **Fast result grid & CSV export** — Sort, filter, paginate, copy cells or rows, and export filtered results to CSV.
+- **Fast result grid, Value Viewer & rich copy** — Sort, filter, paginate, double-click any cell for a resizable Value Viewer with auto JSON pretty-printing, copy cells or full rows (`⌘C` / `⌘⇧C`, JSON, SQL `INSERT`, TSV, CSV), and export filtered results to CSV.
 - **Light & dark Graphite themes** — Plus a keyboard-first Command Palette (`⌘K` / `Ctrl+K`), Saved Queries, Query History, and OS-keyring password storage.
 
 ---
@@ -50,8 +50,12 @@ Prebuilt binaries for **Linux (`x86_64`)**, **macOS (Apple Silicon & Intel)**, a
 | --- | --- |
 | **PostgreSQL** | Native async driver, TLS, multi-database catalog & per-tab DB/schema switching, native view & table DDL |
 | **MySQL** | Native async driver, TLS, `SHOW CREATE TABLE` DDL, transactions & query cancellation |
-| **MariaDB** | Dedicated provider with MariaDB capabilities, TLS, and native DDL |
+| **MariaDB** | Dedicated provider with MariaDB capabilities (`RETURNING`), TLS, and native DDL |
 | **SQLite** | Bundled SQLite (zero server required), native OS file picker, `:memory:` support, `sqlite_master` DDL |
+| **CockroachDB** | Distributed SQL via PostgreSQL wire protocol (default port `26257`), TLS, transactions & DDL |
+| **TiDB** | Distributed HTAP SQL via MySQL wire protocol (default port `4000`), TLS, transactions & DDL |
+| **ClickHouse** | Pure-Rust HTTP/HTTPS (`FORMAT JSONCompact`), `system.*` catalog, `SHOW CREATE TABLE` DDL, `KILL QUERY` cancel |
+| **SQL Server (MSSQL)** | Pure-Rust async TDS (`tiberius` + `rustls`), `sys.*` / `INFORMATION_SCHEMA` catalog, T-SQL pagination & transactions |
 
 ---
 
@@ -72,6 +76,7 @@ Prebuilt binaries for **Linux (`x86_64`)**, **macOS (Apple Silicon & Intel)**, a
 | `⌘S` / `⌘⇧S` | `Ctrl+S` / `Ctrl+Shift+S` | Save / Save As `.sql` file |
 | `⌘B` | `Ctrl+B` | Toggle Database Explorer |
 | `⌘J` | `Ctrl+J` | Toggle Results / Inspector panel |
+| `⌘C` / `⌘⇧C` | `Ctrl+C` / `Ctrl+Shift+C` | Copy selected cell / full row (TSV) in result grid |
 
 ---
 
