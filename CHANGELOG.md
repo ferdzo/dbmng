@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.1.7](https://github.com/ferdzo/dbmng/compare/v0.1.6...v0.1.7) (2026-12-06)
+
+
+### Features
+
+* **macos:** native macOS menu bar & quit app when last window closes ([b95d84f](https://github.com/ferdzo/dbmng/commit/b95d84f364543a4fd0d7e3589e18871704d67f1e))
+* **macos:** register native macOS system menu bar and hide duplicate in-window menu bar ([ba7e5e6](https://github.com/ferdzo/dbmng/commit/ba7e5e69cf53a55d822fbaa8aa14ce08c896bdbf))
+
+
+### Bug Fixes
+
+* **macos:** quit application when the last window is closed ([462ecba](https://github.com/ferdzo/dbmng/commit/462ecba181919336273e53e291bd5caf258b3fd4))
+
 ## [0.1.6](https://github.com/ferdzo/dbmng/compare/v0.1.5...v0.1.6) (2026-12-06)
 
 
