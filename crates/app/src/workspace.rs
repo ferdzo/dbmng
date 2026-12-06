@@ -5229,7 +5229,7 @@ impl DbmngWorkspace {
             .flex()
             .flex_col()
             .bg(p.editor)
-            // 1. Document Tab Bar (34px, DataGrip-inspired engine-branded console pills)
+            // 1. Document Tab Bar (34px, DataGrip-inspired engine-branded console pills, horizontally scrollable)
             .child(
                 div()
                     .h(px(34.0))
@@ -5240,7 +5240,17 @@ impl DbmngWorkspace {
                     .flex()
                     .items_center()
                     .gap(px(4.0))
-                    .children(self.tabs.iter().enumerate().map(|(idx, tab)| {
+                    .child(
+                        div()
+                            .id("doc-tabs-scroll")
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .overflow_x_scroll()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .children(self.tabs.iter().enumerate().map(|(idx, tab)| {
                         let is_active = idx == self.active_tab_idx;
                         let is_dirty = tab.dirty;
                         let tab_group: SharedString = format!("doc-tab-{}", tab.id).into();
@@ -5291,6 +5301,8 @@ impl DbmngWorkspace {
                         div()
                             .id(ElementId::Name(format!("tab-{}", tab.id).into()))
                             .group(tab_group.clone())
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
                             .h(px(26.0))
                             .px(px(9.0))
                             .rounded(px(5.0))
@@ -5442,19 +5454,30 @@ impl DbmngWorkspace {
                                     },
                                 ))
                             })
-                    }))
+                    })),
+                    )
                     .child(
-                        div().px_1().child(
-                            Button::new("btn-new-tab")
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::Plus)
-                                .tooltip(format!("New Query Tab ({})", mod_key("T")))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    let n = this.tabs.len() + 1;
-                                    this.add_tab(format!("Query {n}"), String::new(), window, cx);
-                                })),
-                        ),
+                        div()
+                            .flex_shrink_0()
+                            .pl_1()
+                            .border_l_1()
+                            .border_color(p.border_subtle.opacity(0.6))
+                            .child(
+                                Button::new("btn-new-tab")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::Plus)
+                                    .tooltip(format!("New Query Tab ({})", mod_key("T")))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        let n = this.tabs.len() + 1;
+                                        this.add_tab(
+                                            format!("Query {n}"),
+                                            String::new(),
+                                            window,
+                                            cx,
+                                        );
+                                    })),
+                            ),
                     ),
             )
     // 2. Contextual Editor Toolbar (32px, simplified hierarchy)
