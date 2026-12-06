@@ -9,6 +9,10 @@ pub enum DatabaseEngine {
     MySql,
     MariaDb,
     Sqlite,
+    CockroachDb,
+    TiDb,
+    ClickHouse,
+    Mssql,
 }
 
 impl DatabaseEngine {
@@ -18,6 +22,10 @@ impl DatabaseEngine {
             DatabaseEngine::MySql => "MySQL",
             DatabaseEngine::MariaDb => "MariaDB",
             DatabaseEngine::Sqlite => "SQLite",
+            DatabaseEngine::CockroachDb => "CockroachDB",
+            DatabaseEngine::TiDb => "TiDB",
+            DatabaseEngine::ClickHouse => "ClickHouse",
+            DatabaseEngine::Mssql => "SQL Server",
         }
     }
 
@@ -26,6 +34,10 @@ impl DatabaseEngine {
             DatabaseEngine::Postgres => 5432,
             DatabaseEngine::MySql | DatabaseEngine::MariaDb => 3306,
             DatabaseEngine::Sqlite => 0,
+            DatabaseEngine::CockroachDb => 26257,
+            DatabaseEngine::TiDb => 4000,
+            DatabaseEngine::ClickHouse => 8123,
+            DatabaseEngine::Mssql => 1433,
         }
     }
 
@@ -35,11 +47,17 @@ impl DatabaseEngine {
 
     pub fn quote_identifier(&self, ident: &str) -> String {
         match self {
-            DatabaseEngine::Postgres | DatabaseEngine::Sqlite => {
+            DatabaseEngine::Postgres | DatabaseEngine::Sqlite | DatabaseEngine::CockroachDb => {
                 format!("\"{}\"", ident.replace('"', "\"\""))
             }
-            DatabaseEngine::MySql | DatabaseEngine::MariaDb => {
+            DatabaseEngine::MySql
+            | DatabaseEngine::MariaDb
+            | DatabaseEngine::TiDb
+            | DatabaseEngine::ClickHouse => {
                 format!("`{}`", ident.replace('`', "``"))
+            }
+            DatabaseEngine::Mssql => {
+                format!("[{}]", ident.replace(']', "]]"))
             }
         }
     }

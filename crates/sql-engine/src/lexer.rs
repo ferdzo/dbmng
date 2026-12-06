@@ -104,7 +104,11 @@ pub fn tokenize(sql: &str, engine: DatabaseEngine) -> Vec<Token> {
         }
 
         // MySQL / MariaDB `#` line comment
-        if matches!(engine, DatabaseEngine::MySql | DatabaseEngine::MariaDb) && b == b'#' {
+        if matches!(
+            engine,
+            DatabaseEngine::MySql | DatabaseEngine::MariaDb | DatabaseEngine::TiDb
+        ) && b == b'#'
+        {
             i += 1;
             while i < len && bytes[i] != b'\n' {
                 i += 1;
@@ -121,7 +125,7 @@ pub fn tokenize(sql: &str, engine: DatabaseEngine) -> Vec<Token> {
             i += 2;
             let mut depth = 1usize;
             while i < len && depth > 0 {
-                if engine == DatabaseEngine::Postgres
+                if matches!(engine, DatabaseEngine::Postgres | DatabaseEngine::CockroachDb)
                     && bytes[i] == b'/'
                     && i + 1 < len
                     && bytes[i + 1] == b'*'
@@ -146,7 +150,13 @@ pub fn tokenize(sql: &str, engine: DatabaseEngine) -> Vec<Token> {
         if b == b'\'' {
             i += 1;
             while i < len {
-                if matches!(engine, DatabaseEngine::MySql | DatabaseEngine::MariaDb)
+                if matches!(
+                    engine,
+                    DatabaseEngine::MySql
+                        | DatabaseEngine::MariaDb
+                        | DatabaseEngine::TiDb
+                        | DatabaseEngine::ClickHouse
+                )
                     && bytes[i] == b'\\'
                     && i + 1 < len
                 {
@@ -171,7 +181,7 @@ pub fn tokenize(sql: &str, engine: DatabaseEngine) -> Vec<Token> {
         }
 
         // PostgreSQL dollar-quoted string: `$$...$$` or `$tag$...$tag$`
-        if engine == DatabaseEngine::Postgres && b == b'$' {
+        if matches!(engine, DatabaseEngine::Postgres | DatabaseEngine::CockroachDb) && b == b'$' {
             if let Some(tag_end) = parse_dollar_tag(bytes, i) {
                 let tag = &bytes[i..=tag_end];
                 i = tag_end + 1;
