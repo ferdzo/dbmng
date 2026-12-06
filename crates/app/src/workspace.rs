@@ -3621,7 +3621,7 @@ impl DbmngWorkspace {
                         .focusable()
                         .px(px(7.0))
                         .py(px(3.0))
-                        .rounded(px(4.0))
+                        .rounded(px(2.0))
                         .cursor_pointer()
                         .text_size(px(12.0))
                         .bg(if is_open {
@@ -3631,7 +3631,7 @@ impl DbmngWorkspace {
                         })
                         .text_color(if is_open { p.fg_primary } else { p.fg_secondary })
                         .hover(|s| s.bg(p.hover).text_color(p.fg_primary))
-                        .focus(|s| s.border_1().border_color(p.accent))
+                        .focus(|s| s.border_1().border_color(p.border_focus))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.open_menu = if this.open_menu == Some(menu) {
                                 None
@@ -3650,7 +3650,7 @@ impl DbmngWorkspace {
                                 .child(
                                     div()
                                         .occlude()
-                                        .pt(px(28.0))
+                                        .pt(px(2.0))
                                         .child(self.render_top_menu_dropdown(menu, cx)),
                                 ),
                         )
@@ -5829,7 +5829,7 @@ impl DbmngWorkspace {
                                                     .child(
                                                         div()
                                                             .occlude()
-                                                            .pt(px(28.0))
+                                                            .pt(px(2.0))
                                                             .child(self.render_tab_connection_menu(cx)),
                                                     ),
                                             )
@@ -5957,7 +5957,7 @@ impl DbmngWorkspace {
                                                             .child(
                                                                 div()
                                                                     .occlude()
-                                                                    .pt(px(28.0))
+                                                                    .pt(px(2.0))
                                                                     .child(self.render_namespace_menu(cx)),
                                                             ),
                                                     )
@@ -6653,14 +6653,16 @@ impl DbmngWorkspace {
             .flex()
             .flex_col()
             .bg(p.grid_bg)
-            // Unified 36px Inspector Header
+            .border_t_1()
+            .border_color(p.border_strong)
+            // Unified 32px Inspector Header
             .child(
                 div()
-                    .h(px(36.0))
+                    .h(px(32.0))
                     .px_3()
                     .bg(p.toolbar)
                     .border_b_1()
-                    .border_color(p.border_subtle)
+                    .border_color(p.border_default)
                     .flex()
                     .items_center()
                     .justify_between()
