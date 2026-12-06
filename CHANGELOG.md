@@ -1,0 +1,17 @@
+# Changelog
+
+## [0.1.2](https://github.com/ferdzo/dbmng/compare/v0.1.1...v0.1.2) (2026-12-06)
+
+
+### Features
+
+* **shortcuts:** native macOS Cmd shortcuts (⌘K, ⌘⇧P, ⌘⏎, ⌘Q) & platform-aware UI labels ([b5e7b3a](https://github.com/ferdzo/dbmng/commit/b5e7b3ae452195a733c4352b0f60222a4409a019))
+* **shortcuts:** native macOS Cmd shortcuts in Input context, Cmd+Shift+P, Cmd+Q, and ⌘ UI labels ([cb4265d](https://github.com/ferdzo/dbmng/commit/cb4265d8c56737207fffb1c9bf535bc46288992e))
+* **sqlite:** add native OS Browse, New File, and :memory: picker in connection modal ([90b1ca0](https://github.com/ferdzo/dbmng/commit/90b1ca03ade13d01b1f4f1b3527b85c07a2da8b8))
+* **sqlite:** add native OS file selector (Browse, New File, :memory:) in connection modal ([eaf3f10](https://github.com/ferdzo/dbmng/commit/eaf3f1011118a21cca9d3c70c1f45d152bc43472))
+
+
+### Bug Fixes
+
+* **ci:** fix release-please for Rust workspace version inheritance ([d4f4ae8](https://github.com/ferdzo/dbmng/commit/d4f4ae8dbc86a8609d49df4cd4e5d7e9d8412514))
+* **ci:** use release-please simple + toml extra-files for Cargo workspace inheritance ([bfa5072](https://github.com/ferdzo/dbmng/commit/bfa5072b4a03e9ae10711bd1b44cf4572591abbe))
