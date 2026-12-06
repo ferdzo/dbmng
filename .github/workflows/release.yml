@@ -86,7 +86,9 @@ jobs:
           key: release-${{ matrix.target }}
 
       - name: Build release binary
-        run: cargo build --release --locked --target ${{ matrix.target }} --bin dbmng
+        run: |
+          cargo update --workspace --offline || true
+          cargo build --release --locked --target ${{ matrix.target }} --bin dbmng
 
       - name: Package Unix archive
         if: runner.os != 'Windows'
