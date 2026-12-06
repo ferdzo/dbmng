@@ -112,8 +112,135 @@ pub struct TableDetails {
     pub foreign_keys: Vec<ForeignKeyInfo>,
     pub indexes: Vec<IndexInfo>,
     pub constraints: Vec<ConstraintInfo>,
+    /// Optional server-native DDL (e.g. MySQL `SHOW CREATE TABLE`, SQLite `sqlite_master.sql`,
+    /// PostgreSQL `pg_get_viewdef`). When `None`, call [`TableDetails::render_ddl`] to synthesize
+    /// dialect-aware `CREATE TABLE` + index DDL from the structured metadata.
     #[serde(default)]
     pub ddl: Option<String>,
+}
+
+impl TableDetails {
+    /// Return native server DDL when available, or synthesize clean, dialect-quoted
+    /// `CREATE TABLE` + constraint + index DDL from the structured metadata so any
+    /// database provider gets DDL support automatically.
+    pub fn render_ddl(
+        &self,
+        engine: crate::DatabaseEngine,
+        namespace: Option<&str>,
+        table: &str,
+    ) -> Option<String> {
+        if let Some(ref native) = self.ddl {
+            let trimmed = native.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+        if self.columns.is_empty() {
+            return None;
+        }
+
+        let q = |ident: &str| engine.quote_identifier(ident);
+        let q_rel = match namespace.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(ns) => format!("{}.{}", q(ns), q(table)),
+            None => q(table),
+        };
+
+        let mut body_lines: Vec<String> = Vec::with_capacity(self.columns.len() + self.constraints.len());
+        for col in &self.columns {
+            let mut line = format!("    {} {}", q(&col.name), col.data_type);
+            if !col.nullable {
+                line.push_str(" NOT NULL");
+            }
+            if let Some(ref def) = col.default_value
+                && !def.trim().is_empty()
+            {
+                line.push_str(" DEFAULT ");
+                line.push_str(def.trim());
+            }
+            body_lines.push(line);
+        }
+
+        let has_defined_constraints = self
+            .constraints
+            .iter()
+            .any(|c| c.definition.as_deref().is_some_and(|d| !d.trim().is_empty()));
+
+        if has_defined_constraints {
+            for con in &self.constraints {
+                if let Some(ref def) = con.definition
+                    && !def.trim().is_empty()
+                {
+                    body_lines.push(format!("    CONSTRAINT {} {}", q(&con.name), def.trim()));
+                }
+            }
+        } else {
+            let pk_cols: Vec<String> = self
+                .columns
+                .iter()
+                .filter(|c| c.is_primary_key)
+                .map(|c| q(&c.name))
+                .collect();
+            if !pk_cols.is_empty() {
+                body_lines.push(format!("    PRIMARY KEY ({})", pk_cols.join(", ")));
+            }
+            for fk in &self.foreign_keys {
+                if fk.columns.is_empty() || fk.referenced_columns.is_empty() {
+                    continue;
+                }
+                let cols = fk.columns.iter().map(|c| q(c)).collect::<Vec<_>>().join(", ");
+                let ref_cols = fk
+                    .referenced_columns
+                    .iter()
+                    .map(|c| q(c))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let ref_tbl = if fk.referenced_namespace.trim().is_empty() {
+                    q(&fk.referenced_table)
+                } else {
+                    format!("{}.{}", q(&fk.referenced_namespace), q(&fk.referenced_table))
+                };
+                let mut fk_line = format!(
+                    "    CONSTRAINT {} FOREIGN KEY ({cols}) REFERENCES {ref_tbl} ({ref_cols})",
+                    q(&fk.name)
+                );
+                if let Some(ref on_del) = fk.on_delete
+                    && !on_del.trim().is_empty()
+                {
+                    fk_line.push_str(&format!(" ON DELETE {}", on_del.trim()));
+                }
+                if let Some(ref on_upd) = fk.on_update
+                    && !on_upd.trim().is_empty()
+                {
+                    fk_line.push_str(&format!(" ON UPDATE {}", on_upd.trim()));
+                }
+                body_lines.push(fk_line);
+            }
+        }
+
+        let mut ddl = format!("CREATE TABLE {q_rel} (\n{}\n);", body_lines.join(",\n"));
+
+        // Append standalone indexes not already represented by a PK/UNIQUE constraint.
+        let constraint_names: std::collections::HashSet<&str> = self
+            .constraints
+            .iter()
+            .filter(|c| c.kind == "PRIMARY KEY" || c.kind == "UNIQUE")
+            .map(|c| c.name.as_str())
+            .collect();
+
+        for idx in &self.indexes {
+            if idx.is_primary || idx.columns.is_empty() || constraint_names.contains(idx.name.as_str()) {
+                continue;
+            }
+            let unique_kw = if idx.is_unique { "UNIQUE " } else { "" };
+            let cols = idx.columns.iter().map(|c| q(c)).collect::<Vec<_>>().join(", ");
+            ddl.push_str(&format!(
+                "\n\nCREATE {unique_kw}INDEX {} ON {q_rel} ({cols});",
+                q(&idx.name)
+            ));
+        }
+
+        Some(ddl)
+    }
 }
 
 /// Key uniquely identifying a namespace in the cache.

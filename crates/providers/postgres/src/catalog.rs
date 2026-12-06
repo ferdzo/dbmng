@@ -325,7 +325,7 @@ pub async fn get_table_details(
         })
         .collect();
 
-    let ddl = build_postgres_ddl(client, namespace, table, &columns, &constraints).await;
+    let ddl = fetch_postgres_view_ddl(client, namespace, table).await;
 
     Ok(TableDetails {
         columns,
@@ -336,102 +336,32 @@ pub async fn get_table_details(
     })
 }
 
-fn pg_quote(ident: &str) -> String {
-    format!("\"{}\"", ident.replace('"', "\"\""))
-}
-
-async fn build_postgres_ddl(
-    client: &Client,
-    namespace: &str,
-    table: &str,
-    columns: &[ColumnInfo],
-    constraints: &[ConstraintInfo],
-) -> Option<String> {
-    let rel_row = client
+/// Only views and materialized views need a server query (`pg_get_viewdef`); regular table DDL
+/// is synthesized generically by `TableDetails::render_ddl`.
+async fn fetch_postgres_view_ddl(client: &Client, namespace: &str, table: &str) -> Option<String> {
+    let row = client
         .query_opt(
-            "SELECT c.relkind::text,
-                    CASE WHEN c.relkind IN ('v', 'm') THEN pg_catalog.pg_get_viewdef(c.oid, true) ELSE NULL END
+            "SELECT c.relkind::text, pg_catalog.pg_get_viewdef(c.oid, true)
              FROM pg_catalog.pg_class c
              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-             WHERE n.nspname = $1 AND c.relname = $2",
+             WHERE n.nspname = $1
+               AND c.relname = $2
+               AND c.relkind IN ('v', 'm')",
             &[&namespace, &table],
         )
         .await
         .ok()
-        .flatten();
+        .flatten()?;
 
-    let q_rel = format!("{}.{}", pg_quote(namespace), pg_quote(table));
-
-    if let Some(row) = rel_row {
-        let relkind: String = row.get(0);
-        if (relkind == "v" || relkind == "m")
-            && let Some(viewdef) = row.get::<_, Option<String>>(1)
-        {
-            let kw = if relkind == "m" {
-                "CREATE MATERIALIZED VIEW"
-            } else {
-                "CREATE OR REPLACE VIEW"
-            };
-            let trimmed = viewdef.trim().trim_end_matches(';');
-            return Some(format!("{kw} {q_rel} AS\n{trimmed};"));
-        }
-    }
-
-    if columns.is_empty() {
-        return None;
-    }
-
-    let mut body_lines: Vec<String> = Vec::with_capacity(columns.len() + constraints.len());
-    for col in columns {
-        let mut line = format!("    {} {}", pg_quote(&col.name), col.data_type);
-        if !col.nullable {
-            line.push_str(" NOT NULL");
-        }
-        if let Some(ref def) = col.default_value
-            && !def.trim().is_empty()
-        {
-            line.push_str(" DEFAULT ");
-            line.push_str(def.trim());
-        }
-        body_lines.push(line);
-    }
-
-    for con in constraints {
-        if let Some(ref def) = con.definition
-            && !def.trim().is_empty()
-        {
-            body_lines.push(format!("    CONSTRAINT {} {}", pg_quote(&con.name), def.trim()));
-        }
-    }
-
-    let mut ddl = format!("CREATE TABLE {q_rel} (\n{}\n);", body_lines.join(",\n"));
-
-    // Append standalone indexes (excluding those backing table constraints like PK/UNIQUE).
-    if let Ok(idx_defs) = client
-        .query(
-            "SELECT pg_catalog.pg_get_indexdef(i.indexrelid)
-             FROM pg_catalog.pg_index i
-             JOIN pg_catalog.pg_class c ON c.oid = i.indrelid
-             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-             LEFT JOIN pg_catalog.pg_constraint con ON con.conindid = i.indexrelid
-             WHERE n.nspname = $1
-               AND c.relname = $2
-               AND con.oid IS NULL
-             ORDER BY i.indexrelid",
-            &[&namespace, &table],
-        )
-        .await
-    {
-        for row in idx_defs {
-            let def: String = row.get(0);
-            let trimmed = def.trim().trim_end_matches(';');
-            if !trimmed.is_empty() {
-                ddl.push_str("\n\n");
-                ddl.push_str(trimmed);
-                ddl.push(';');
-            }
-        }
-    }
-
-    Some(ddl)
+    let relkind: String = row.get(0);
+    let viewdef: String = row.get::<_, Option<String>>(1)?;
+    let kw = if relkind == "m" {
+        "CREATE MATERIALIZED VIEW"
+    } else {
+        "CREATE OR REPLACE VIEW"
+    };
+    let q_ns = format!("\"{}\"", namespace.replace('"', "\"\""));
+    let q_tbl = format!("\"{}\"", table.replace('"', "\"\""));
+    let trimmed = viewdef.trim().trim_end_matches(';');
+    Some(format!("{kw} {q_ns}.{q_tbl} AS\n{trimmed};"))
 }

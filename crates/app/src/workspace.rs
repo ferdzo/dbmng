@@ -2141,6 +2141,7 @@ impl DbmngWorkspace {
             return;
         };
 
+        let engine = live.config.engine;
         let cached = if force_refresh {
             None
         } else {
@@ -2149,11 +2150,11 @@ impl DbmngWorkspace {
                 .cloned()
         };
         let session = Arc::clone(&live.session);
-        let needs_fetch = cached.as_ref().is_none_or(|d| d.ddl.is_none());
+        let needs_fetch = cached.is_none();
 
         let initial_ddl = cached
             .as_ref()
-            .and_then(|d| d.ddl.clone())
+            .and_then(|d| d.render_ddl(engine, Some(&namespace), &table))
             .unwrap_or_else(|| {
                 if needs_fetch {
                     "-- Loading DDL from database...".to_string()
@@ -2212,8 +2213,7 @@ impl DbmngWorkspace {
                             && insp.table == table
                         {
                             let ddl_text = details
-                                .ddl
-                                .clone()
+                                .render_ddl(engine, Some(&namespace), &table)
                                 .unwrap_or_else(|| "-- DDL unavailable for this object.".to_string());
                             insp.ddl_editor
                                 .update(cx, |e, cx| e.set_value(ddl_text, window, cx));
@@ -2253,11 +2253,17 @@ impl DbmngWorkspace {
             return;
         };
         let conn_id = insp.conn_id;
+        let engine = self
+            .connections
+            .iter()
+            .find(|c| c.id == conn_id)
+            .map(|c| c.engine)
+            .unwrap_or(DatabaseEngine::Postgres);
         let title = format!("{}.ddl.sql", insp.table);
         let ddl = insp
             .details
             .as_ref()
-            .and_then(|d| d.ddl.clone())
+            .and_then(|d| d.render_ddl(engine, Some(&insp.namespace), &insp.table))
             .unwrap_or_else(|| insp.ddl_editor.read(cx).value().to_string());
         self.add_tab(title, ddl, window, cx);
         if let Some(tab) = self.tabs.last_mut() {
@@ -6018,7 +6024,13 @@ impl DbmngWorkspace {
         let ddl_for_copy = insp
             .details
             .as_ref()
-            .and_then(|d| d.ddl.clone())
+            .and_then(|d| {
+                d.render_ddl(
+                    engine.unwrap_or(DatabaseEngine::Postgres),
+                    Some(&insp.namespace),
+                    &insp.table,
+                )
+            })
             .unwrap_or_default();
         let has_ddl = !ddl_for_copy.trim().is_empty();
         let refresh_conn = insp.conn_id;
