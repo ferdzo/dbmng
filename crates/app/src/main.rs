@@ -15,7 +15,7 @@ use tracing_subscriber::EnvFilter;
 
 use crate::assets::DbmngAssets;
 use crate::runtime::AppRuntime;
-use crate::workspace::{bind_workspace_keys, DbmngWorkspace};
+use crate::workspace::{bind_workspace_keys, register_app_menus, DbmngWorkspace};
 
 fn main() {
     tracing_subscriber::fmt()
@@ -35,6 +35,13 @@ fn main() {
         .run(move |cx| {
             gpui_kit::init(cx);
             bind_workspace_keys(cx);
+            register_app_menus(cx);
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
 
             let bounds = Bounds::centered(None, size(px(1360.0), px(860.0)), cx);
             let options = WindowOptions {
