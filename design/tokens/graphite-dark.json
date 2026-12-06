@@ -1,61 +1,61 @@
 {
-  "name": "Graphite",
-  "version": "0.1.0",
+  "name": "Graphite Flat",
+  "version": "0.4.0",
   "appearance": "dark",
   "color": {
     "surface": {
-      "canvas": "#121212",
-      "editor": "#171717",
+      "canvas": "#181818",
+      "editor": "#181818",
       "panel": "#1C1C1C",
-      "toolbar": "#212121",
-      "elevated": "#292929",
-      "overlay": "#2E2E2E"
+      "toolbar": "#1C1C1C",
+      "elevated": "#232323",
+      "overlay": "#232323"
     },
     "foreground": {
-      "primary": "#E5E5E5",
-      "secondary": "#A3A3A3",
-      "muted": "#787878",
-      "disabled": "#525252",
-      "inverse": "#141414"
+      "primary": "#DADADA",
+      "secondary": "#A5A5A5",
+      "muted": "#939393",
+      "disabled": "#5A5A5A",
+      "inverse": "#181818"
     },
     "border": {
-      "subtle": "#262626",
+      "subtle": "#292929",
       "default": "#303030",
-      "strong": "#424242",
-      "focus": "#A3A3A3"
+      "strong": "#454545",
+      "focus": "#A5A5A5"
     },
     "interaction": {
       "accent": "#D4D4D4",
-      "hover": "#242424",
+      "hover": "#252525",
       "pressed": "#303030",
       "selected": "#2E2E2E",
-      "selected_inactive": "#242424"
+      "selected_inactive": "#252525"
     },
     "status": {
-      "success": "#8BBF9F",
+      "success": "#91C59F",
       "warning": "#D7B477",
       "error": "#DB8585",
-      "info": "#A3A3A3",
-      "disconnected": "#787878"
+      "info": "#A5A5A5",
+      "disconnected": "#939393"
     },
     "syntax": {
       "keyword": "#B5A0D9",
-      "string": "#8BBF9F",
+      "string": "#91C59F",
       "number": "#D7B477",
       "function": "#8AB9D4",
-      "identifier": "#E5E5E5",
-      "type": "#A3A3A3",
-      "operator": "#A3A3A3",
-      "comment": "#787878",
+      "identifier": "#DADADA",
+      "type": "#A5A5A5",
+      "operator": "#A5A5A5",
+      "comment": "#939393",
       "constant": "#D7B477"
     },
     "grid": {
-      "background": "#171717",
-      "alternate_row": "#1B1B1B",
-      "header": "#212121",
-      "line": "#2A2A2A",
+      "background": "#181818",
+      "alternate_row": "#181818",
+      "header": "#1C1C1C",
+      "line": "#292929",
       "selected": "#2E2E2E",
-      "null": "#787878",
+      "null": "#939393",
       "number": "#C8C8C8"
     }
   },
@@ -94,20 +94,20 @@
   },
   "radius": {
     "none": 0,
-    "small": 3,
-    "default": 4,
-    "popup": 6
+    "small": 2,
+    "default": 2,
+    "popup": 3
   },
   "dimensions": {
-    "activity_bar_width": 44,
+    "activity_bar_width": 36,
     "sidebar_width": 260,
     "sidebar_min_width": 180,
-    "title_bar_height": 36,
-    "tab_height": 34,
-    "toolbar_height": 36,
+    "title_bar_height": 32,
+    "tab_height": 32,
+    "toolbar_height": 32,
     "status_bar_height": 24,
-    "tree_row_height": 26,
-    "grid_row_height": 26,
+    "tree_row_height": 22,
+    "grid_row_height": 24,
     "grid_header_height": 36,
     "input_height": 30,
     "button_height": 28,

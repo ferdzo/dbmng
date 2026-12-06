@@ -3536,8 +3536,7 @@ impl DbmngWorkspace {
                     .bg(p.overlay)
                     .border_1()
                     .border_color(p.border_strong)
-                    .rounded(px(6.0))
-                    .shadow_lg()
+                    .rounded(px(3.0))
                     .overflow_hidden()
                     .flex()
                     .flex_col()
@@ -3707,12 +3706,12 @@ impl DbmngWorkspace {
                                 .max_w(px(340.0))
                                 .h(px(24.0))
                                 .px(px(10.0))
-                                .rounded(px(5.0))
-                                .bg(p.editor.opacity(0.85))
+                                .rounded(px(2.0))
+                                .bg(hsla(0.0, 0.0, 0.0, 0.0))
                                 .border_1()
-                                .border_color(p.border_subtle)
+                                .border_color(p.border_default)
                                 .hover(|s| s.border_color(p.border_strong).bg(p.hover))
-                                .focus(|s| s.border_color(p.accent))
+                                .focus(|s| s.border_color(p.border_focus))
                                 .cursor_pointer()
                                 .overflow_hidden()
                                 .flex()
@@ -3740,18 +3739,14 @@ impl DbmngWorkspace {
                                             div()
                                                 .min_w_0()
                                                 .truncate()
-                                                .child("Search tables, connections, commands..."),
+                                                .child("Search anything..."),
                                         ),
                                 )
                                 .child(
                                     div()
                                         .flex_shrink_0()
-                                        .px(px(5.0))
-                                        .py(px(1.0))
-                                        .rounded(px(3.0))
-                                        .bg(p.elevated)
-                                        .text_size(px(10.0))
-                                        .text_color(p.fg_secondary)
+                                        .text_size(px(11.0))
+                                        .text_color(p.fg_muted)
                                         .child(mod_key("K")),
                                 ),
                         ),
@@ -3770,9 +3765,9 @@ impl DbmngWorkspace {
                 .id(id)
                 .px_2()
                 .py(px(6.0))
-                .rounded(px(3.0))
+                .rounded(px(2.0))
                 .cursor_pointer()
-                .hover(|s| s.bg(p.selected))
+                .hover(|s| s.bg(p.hover))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -3985,9 +3980,8 @@ impl DbmngWorkspace {
             .bg(p.overlay)
             .border_1()
             .border_color(p.border_strong)
-            .rounded(px(6.0))
+            .rounded(px(3.0))
             .p_1()
-            .shadow_md()
             .flex()
             .flex_col()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
@@ -4041,7 +4035,8 @@ impl DbmngWorkspace {
             .h_full()
             .flex_shrink_0()
             .bg(p.panel)
-            .rounded(px(6.0))
+            .border_r_1()
+            .border_color(p.border_default)
             .overflow_hidden()
             .py_2()
             .flex()
@@ -4142,33 +4137,32 @@ impl DbmngWorkspace {
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
         let heading = match self.activity {
-            ActivityView::Explorer => "DATABASES",
-            ActivityView::Saved => "SAVED QUERIES",
-            ActivityView::History => "HISTORY",
+            ActivityView::Explorer => "Database Explorer",
+            ActivityView::Saved => "Saved Queries",
+            ActivityView::History => "History",
         };
 
         div()
             .size_full()
             .bg(p.panel)
-            .rounded(px(6.0))
+            .border_r_1()
+            .border_color(p.border_default)
             .overflow_hidden()
             .flex()
             .flex_col()
-            // Sidebar header (36px, stronger section hierarchy)
+            // Sidebar header (32px, Graphite Flat sentence case)
             .child(
                 div()
-                    .h(px(36.0))
-                    .px_3()
-                    .border_b_1()
-                    .border_color(p.border_subtle)
+                    .h(px(32.0))
+                    .px(px(10.0))
                     .flex()
                     .items_center()
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(px(12.0))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.fg_secondary)
+                            .text_color(p.fg_primary)
                             .child(heading),
                     )
                     .child(
@@ -4200,12 +4194,29 @@ impl DbmngWorkspace {
                             }),
                     ),
             )
-            // Filter field
+            // Flat bottom-bordered filter field
             .child(
                 div()
-                    .px_2()
-                    .py_2()
-                    .child(Input::new(&self.sidebar_filter_input).xsmall()),
+                    .px(px(8.0))
+                    .pb(px(4.0))
+                    .mb(px(4.0))
+                    .border_b_1()
+                    .border_color(p.border_default)
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(
+                        Icon::new(IconName::Search)
+                            .size(px(12.0))
+                            .text_color(p.fg_muted)
+                            .flex_shrink_0(),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.sidebar_filter_input).appearance(false).xsmall()),
+                    ),
             )
             // Scrollable sidebar body
             .child(
@@ -4213,7 +4224,6 @@ impl DbmngWorkspace {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scrollbar()
-                    .px_1()
                     .pb_2()
                     .child(match self.activity {
                         ActivityView::Explorer => self.render_unified_tree(cx).into_any_element(),
@@ -4260,7 +4270,7 @@ impl DbmngWorkspace {
                                 .focusable()
                                 .h(px(28.0))
                                 .px(px(10.0))
-                                .rounded(px(4.0))
+                                .rounded(px(2.0))
                                 .bg(p.accent)
                                 .hover(|s| s.bg(p.accent.opacity(0.9)))
                                 .active(|s| s.bg(p.accent.opacity(0.8)))
@@ -4294,13 +4304,12 @@ impl DbmngWorkspace {
             let cfg_menu_edit = cfg.clone();
             let view_conn = cx.entity().downgrade();
 
-            // Connection row (depth 0, 26px comfortable modern row + visible SVG logo)
+            // Connection row (depth 0, 24px flat square row + visible SVG logo)
             nodes.push(
                 div()
                     .id(ElementId::Name(format!("tree-conn-{conn_id}").into()))
-                    .h(px(26.0))
+                    .h(px(24.0))
                     .px_2()
-                    .rounded(px(5.0))
                     .cursor_pointer()
                     .bg(if is_selected {
                         p.selected
@@ -4438,10 +4447,9 @@ impl DbmngWorkspace {
                 nodes.push(
                     div()
                         .id(ElementId::Name(format!("db-{conn_id}-{db_name}").into()))
-                        .h(px(26.0))
+                        .h(px(24.0))
                         .pl(px(22.0))
                         .pr_2()
-                        .rounded(px(4.0))
                         .cursor_pointer()
                         .bg(if db_selected {
                             p.selected
@@ -4560,10 +4568,9 @@ impl DbmngWorkspace {
                                         .id(ElementId::Name(
                                             format!("ns-{conn_id}-{db_name}-{ns_name}").into(),
                                         ))
-                                        .h(px(26.0))
+                                        .h(px(24.0))
                                         .pl(px(38.0))
                                         .pr_2()
-                                        .rounded(px(4.0))
                                         .cursor_pointer()
                                         .bg(if ns_selected {
                                             p.selected
@@ -4696,10 +4703,9 @@ impl DbmngWorkspace {
                     format!("tbl-{conn_id}-{db_name}-{ns_name}-{t_name}").into(),
                 ))
                 .group(group_name.clone())
-                .h(px(26.0))
+                .h(px(24.0))
                 .pl(px(indent))
                 .pr_2()
-                .rounded(px(4.0))
                 .cursor_pointer()
                 .bg(if is_selected {
                     p.selected
@@ -5292,17 +5298,15 @@ impl DbmngWorkspace {
             .flex()
             .flex_col()
             .bg(p.editor)
-            // 1. Document Tab Bar (34px, DataGrip-inspired engine-branded console pills, horizontally scrollable)
+            // 1. Document Tab Bar (32px, flush square tabs with 2px bottom accent on active tab)
             .child(
                 div()
-                    .h(px(34.0))
-                    .px_2()
+                    .h(px(32.0))
                     .bg(p.panel)
                     .border_b_1()
-                    .border_color(p.border_subtle)
+                    .border_color(p.border_default)
                     .flex()
                     .items_center()
-                    .gap(px(4.0))
                     .child(
                         div()
                             .id("doc-tabs-scroll")
@@ -5312,7 +5316,6 @@ impl DbmngWorkspace {
                             .overflow_x_scroll()
                             .flex()
                             .items_center()
-                            .gap(px(4.0))
                             .children(self.tabs.iter().enumerate().map(|(idx, tab)| {
                         let is_active = idx == self.active_tab_idx;
                         let is_dirty = tab.dirty;
@@ -5366,18 +5369,26 @@ impl DbmngWorkspace {
                             .group(tab_group.clone())
                             .flex_shrink_0()
                             .whitespace_nowrap()
-                            .h(px(26.0))
-                            .px(px(9.0))
-                            .rounded(px(5.0))
-                            .border_1()
+                            .h_full()
+                            .px(px(12.0))
+                            .border_r_1()
+                            .border_color(p.border_default)
+                            .relative()
                             .when(is_active, |el| {
-                                el.bg(p.selected)
-                                    .border_color(p.accent.opacity(0.6))
+                                el.bg(p.editor)
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .left_0()
+                                            .right_0()
+                                            .bottom_0()
+                                            .h(px(2.0))
+                                            .bg(p.accent),
+                                    )
                             })
                             .when(!is_active, |el| {
                                 el.bg(hsla(0.0, 0.0, 0.0, 0.0))
-                                    .border_color(hsla(0.0, 0.0, 0.0, 0.0))
-                                    .hover(|s| s.bg(p.hover.opacity(0.75)))
+                                    .hover(|s| s.bg(p.hover))
                             })
                             .cursor_pointer()
                             .flex()
@@ -5437,7 +5448,7 @@ impl DbmngWorkspace {
                                     .id(ElementId::Name(format!("tab-close-{}", tab.id).into()))
                                     .w(px(18.0))
                                     .h(px(18.0))
-                                    .rounded(px(3.0))
+                                    .rounded(px(2.0))
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -5522,9 +5533,7 @@ impl DbmngWorkspace {
                     .child(
                         div()
                             .flex_shrink_0()
-                            .pl_1()
-                            .border_l_1()
-                            .border_color(p.border_subtle.opacity(0.6))
+                            .px(px(4.0))
                             .child(
                                 Button::new("btn-new-tab")
                                     .ghost()
@@ -5543,14 +5552,14 @@ impl DbmngWorkspace {
                             ),
                     ),
             )
-    // 2. Contextual Editor Toolbar (32px, simplified hierarchy)
+    // 2. Contextual Editor Toolbar (32px, continuous flat panel surface, transparent controls)
             .child(
                 div()
                     .h(px(32.0))
                     .px_3()
-                    .bg(p.editor)
+                    .bg(p.toolbar)
                     .border_b_1()
-                    .border_color(p.border_subtle)
+                    .border_color(p.border_default)
                     .flex()
                     .items_center()
                     .justify_between()
@@ -5559,30 +5568,26 @@ impl DbmngWorkspace {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(px(4.0))
                             .flex_shrink_0()
-                            // Primary Run action (visibly disabled with tooltip when tab cannot execute)
+                            // Primary Run action (transparent flat control with functional green)
                             .child(
                                 div()
                                     .id("ed-run")
                                     .focusable()
                                     .h(px(24.0))
-                                    .px(px(10.0))
-                                    .rounded(px(4.0))
-                                    .bg(if can_execute {
-                                        p.success.opacity(0.16)
-                                    } else {
-                                        p.elevated.opacity(0.5)
-                                    })
+                                    .px(px(8.0))
+                                    .rounded(px(2.0))
+                                    .bg(hsla(0.0, 0.0, 0.0, 0.0))
                                     .when(can_execute, |el| {
                                         el.cursor_pointer()
-                                            .hover(|s| s.bg(p.success.opacity(0.26)))
-                                            .active(|s| s.bg(p.success.opacity(0.34)))
+                                            .hover(|s| s.bg(p.hover))
+                                            .active(|s| s.bg(p.pressed))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.run_statement_at_cursor(cx);
                                             }))
                                     })
-                                    .focus(|s| s.border_1().border_color(p.accent))
+                                    .focus(|s| s.border_1().border_color(p.border_focus))
                                     .tooltip(move |window, cx| {
                                         Tooltip::new(run_tooltip.clone()).build(window, cx)
                                     })
@@ -5590,7 +5595,7 @@ impl DbmngWorkspace {
                                     .items_center()
                                     .gap(px(5.0))
                                     .text_size(px(12.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(if can_execute {
                                         p.success
                                     } else {
@@ -5609,7 +5614,7 @@ impl DbmngWorkspace {
                                     .focusable()
                                     .h(px(24.0))
                                     .px(px(8.0))
-                                    .rounded(px(4.0))
+                                    .rounded(px(2.0))
                                     .when(can_execute, |el| {
                                         el.cursor_pointer()
                                             .hover(|s| s.bg(p.hover).text_color(p.fg_primary))
@@ -5618,7 +5623,7 @@ impl DbmngWorkspace {
                                                 this.run_all_statements(cx);
                                             }))
                                     })
-                                    .focus(|s| s.border_1().border_color(p.accent))
+                                    .focus(|s| s.border_1().border_color(p.border_focus))
                                     .tooltip(move |window, cx| {
                                         Tooltip::new(run_all_tooltip.clone()).build(window, cx)
                                     })
@@ -5639,10 +5644,10 @@ impl DbmngWorkspace {
                                         .focusable()
                                         .h(px(24.0))
                                         .px(px(8.0))
-                                        .rounded(px(4.0))
-                                        .bg(p.error.opacity(0.16))
-                                        .hover(|s| s.bg(p.error.opacity(0.24)))
-                                        .focus(|s| s.border_1().border_color(p.accent))
+                                        .rounded(px(2.0))
+                                        .bg(hsla(0.0, 0.0, 0.0, 0.0))
+                                        .hover(|s| s.bg(p.hover))
+                                        .focus(|s| s.border_1().border_color(p.border_focus))
                                         .cursor_pointer()
                                         .flex()
                                         .items_center()
@@ -5750,9 +5755,9 @@ impl DbmngWorkspace {
                                             .h(px(24.0))
                                             .px(px(6.0))
                                             .min_w_0()
-                                            .rounded(px(4.0))
+                                            .rounded(px(2.0))
                                             .hover(|s| s.bg(p.hover))
-                                            .focus(|s| s.border_1().border_color(p.accent))
+                                            .focus(|s| s.border_1().border_color(p.border_focus))
                                             .cursor_pointer()
                                             .flex()
                                             .items_center()
@@ -7062,17 +7067,18 @@ impl DbmngWorkspace {
         div()
             .size_full()
             .bg(p.grid_bg)
+            .border_t_1()
+            .border_color(p.border_strong)
             .flex()
             .flex_col()
-            // Single unified 36px Results header (tabs + stats on left; contextual actions on right only when rows exist)
+            // Single unified 32px Results header (tabs + stats on left; contextual actions on right only when rows exist)
             .child(
                 div()
-                    .h(px(36.0))
+                    .h(px(32.0))
                     .px_3()
                     .bg(p.panel)
-                    .border_t_1()
                     .border_b_1()
-                    .border_color(p.border_subtle)
+                    .border_color(p.border_default)
                     .flex()
                     .items_center()
                     .justify_between()
@@ -7087,7 +7093,7 @@ impl DbmngWorkspace {
                                 el.child(
                                     div()
                                         .id("res-tab-result")
-                                        .h(px(36.0))
+                                        .h(px(32.0))
                                         .cursor_pointer()
                                         .flex()
                                         .items_center()
@@ -7139,7 +7145,7 @@ impl DbmngWorkspace {
                                     .into();
                                     div()
                                         .id(ElementId::Name(format!("res-set-{rs_idx}").into()))
-                                        .h(px(36.0))
+                                        .h(px(32.0))
                                         .cursor_pointer()
                                         .flex()
                                         .items_center()
@@ -7176,7 +7182,7 @@ impl DbmngWorkspace {
                             .child(
                                 div()
                                     .id("res-tab-messages")
-                                    .h(px(36.0))
+                                    .h(px(32.0))
                                     .cursor_pointer()
                                     .flex()
                                     .items_center()
@@ -7247,7 +7253,23 @@ impl DbmngWorkspace {
                                         div()
                                             .w(px(180.0))
                                             .mr_1()
-                                            .child(Input::new(&tab.filter_input).xsmall()),
+                                            .px(px(4.0))
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(4.0))
+                                            .child(
+                                                Icon::new(IconName::Search)
+                                                    .size(px(12.0))
+                                                    .text_color(p.fg_muted)
+                                                    .flex_shrink_0(),
+                                            )
+                                            .child(
+                                                div().flex_1().min_w_0().child(
+                                                    Input::new(&tab.filter_input)
+                                                        .appearance(false)
+                                                        .xsmall(),
+                                                ),
+                                            ),
                                     )
                                     .child(
                                         Button::new("res-copy-cell")
@@ -7457,7 +7479,7 @@ impl DbmngWorkspace {
                             resizable_panel().child(
                                 DataTable::new(&tab.table)
                                     .xsmall()
-                                    .stripe(true)
+                                    .stripe(false)
                                     .bordered(false)
                                     .header_row_height(px(36.0)),
                             ),
@@ -7472,7 +7494,7 @@ impl DbmngWorkspace {
                 } else {
                     DataTable::new(&tab.table)
                         .xsmall()
-                        .stripe(true)
+                        .stripe(false)
                         .bordered(false)
                         .header_row_height(px(36.0))
                         .into_any_element()
@@ -7713,9 +7735,8 @@ impl DbmngWorkspace {
             .bg(p.overlay)
             .border_1()
             .border_color(p.border_strong)
-            .rounded(px(6.0))
+            .rounded(px(3.0))
             .p_1()
-            .shadow_lg()
             .flex()
             .flex_col()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
@@ -7936,9 +7957,8 @@ impl DbmngWorkspace {
             .bg(p.overlay)
             .border_1()
             .border_color(p.border_strong)
-            .rounded(px(6.0))
+            .rounded(px(3.0))
             .p_1()
-            .shadow_lg()
             .flex()
             .flex_col()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
@@ -8060,12 +8080,11 @@ impl DbmngWorkspace {
                     .id("save-query-dialog")
                     .w(px(400.0))
                     .max_w(relative(0.92))
-                    .bg(p.panel)
+                    .bg(p.overlay)
                     .border_1()
                     .border_color(p.border_strong)
-                    .rounded(px(6.0))
+                    .rounded(px(3.0))
                     .p_4()
-                    .shadow_lg()
                     .flex()
                     .flex_col()
                     .gap_3()
@@ -8189,12 +8208,11 @@ impl DbmngWorkspace {
                     .id("close-confirm-dialog")
                     .w(px(400.0))
                     .max_w(relative(0.92))
-                    .bg(p.panel)
+                    .bg(p.overlay)
                     .border_1()
                     .border_color(p.border_strong)
-                    .rounded(px(6.0))
+                    .rounded(px(3.0))
                     .p_4()
-                    .shadow_lg()
                     .flex()
                     .flex_col()
                     .gap_3()
@@ -8533,13 +8551,11 @@ impl Render for DbmngWorkspace {
             .flex()
             .flex_col()
             .child(self.render_titlebar(cx))
-            // Graphite panel separation: 4px canvas gaps + 6px panel corners with usable splitters
+            // Graphite Flat v0.4.0: continuous edge-to-edge square panels with 1px separators
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
-                    .p(px(4.0))
-                    .gap(px(4.0))
                     .flex()
                     .child(self.render_activity_bar(cx))
                     .child(div().flex_1().min_w_0().h_full().child({
@@ -8553,15 +8569,9 @@ impl Render for DbmngWorkspace {
                                             .child(
                                                 div()
                                                     .size_full()
-                                                    .pb(px(2.0))
-                                                    .child(
-                                                        div()
-                                                            .size_full()
-                                                            .rounded(px(6.0))
-                                                            .overflow_hidden()
-                                                            .bg(p.editor)
-                                                            .child(this.render_editor_panel(cx)),
-                                                    ),
+                                                    .overflow_hidden()
+                                                    .bg(p.editor)
+                                                    .child(this.render_editor_panel(cx)),
                                             ),
                                     )
                                     .child(
@@ -8570,22 +8580,15 @@ impl Render for DbmngWorkspace {
                                             .child(
                                                 div()
                                                     .size_full()
-                                                    .pt(px(2.0))
-                                                    .child(
-                                                        div()
-                                                            .size_full()
-                                                            .rounded(px(6.0))
-                                                            .overflow_hidden()
-                                                            .bg(p.grid_bg)
-                                                            .child(this.render_results_panel(cx)),
-                                                    ),
+                                                    .overflow_hidden()
+                                                    .bg(p.grid_bg)
+                                                    .child(this.render_results_panel(cx)),
                                             ),
                                     )
                                     .into_any_element()
                             } else {
                                 div()
                                     .size_full()
-                                    .rounded(px(6.0))
                                     .overflow_hidden()
                                     .bg(p.editor)
                                     .child(this.render_editor_panel(cx))
@@ -8602,7 +8605,6 @@ impl Render for DbmngWorkspace {
                                         .child(
                                             div()
                                                 .size_full()
-                                                .pr(px(2.0))
                                                 .child(self.render_sidebar(cx)),
                                         ),
                                 )
@@ -8610,7 +8612,6 @@ impl Render for DbmngWorkspace {
                                     resizable_panel().child(
                                         div()
                                             .size_full()
-                                            .pl(px(2.0))
                                             .child(render_work(self, cx)),
                                     ),
                                 )

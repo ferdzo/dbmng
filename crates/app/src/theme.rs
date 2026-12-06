@@ -142,7 +142,7 @@ pub struct GraphitePalette {
 
 fn parse_hex(hex: &str) -> Hsla {
     let trimmed = hex.trim().trim_start_matches('#');
-    let value = u32::from_str_radix(trimmed, 16).unwrap_or(0x171717);
+    let value = u32::from_str_radix(trimmed, 16).unwrap_or(0x181818);
     rgb(value).into()
 }
 
