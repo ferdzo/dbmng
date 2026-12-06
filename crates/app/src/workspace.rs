@@ -29,7 +29,7 @@ use gpui_kit::component::input::{
 use gpui_kit::component::theme::ActiveTheme;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::table::{DataTable, TableState};
+use gpui_kit::component::table::{DataTable, TableEvent, TableState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     h_resizable, resizable_panel, v_resizable, window_border, Icon, Sizable, TitleBar,
@@ -40,7 +40,7 @@ use uuid::Uuid;
 
 use crate::completion::{CompletionState, SqlCompletionProvider};
 use crate::connection_modal::{ConnectionModal, ConnectionModalEvent};
-use crate::result_table::ResultTableDelegate;
+use crate::result_table::{try_pretty_json, ResultTableDelegate};
 use crate::runtime::AppRuntime;
 use crate::theme::{apply_graphite_theme, GraphitePalette};
 
@@ -62,6 +62,8 @@ gpui_kit::actions!(
         ToggleSidebar,
         ToggleResults,
         OpenCommandPalette,
+        CopyGridCell,
+        CopyGridRow,
         QuitApp,
     ]
 );
@@ -313,6 +315,16 @@ impl LineDecorationProvider for ActiveStatementDecorator {
     }
 }
 
+#[derive(Debug, Clone)]
+struct InspectedCell {
+    row_num: usize,
+    column_name: String,
+    native_type: String,
+    raw_text: String,
+    pretty_json: Option<String>,
+    is_null: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InspectorSection {
     Columns,
@@ -414,6 +426,10 @@ pub struct DbmngWorkspace {
     active_tab_idx: usize,
     completion_state: CompletionState,
     inspected_table: Option<InspectedTable>,
+    value_viewer_open: bool,
+    value_viewer_pretty: bool,
+    value_viewer_cell: Option<InspectedCell>,
+    value_viewer_editor: Entity<EditorState>,
 
     // Modal & transient status
     connection_modal: Option<Entity<ConnectionModal>>,
@@ -475,6 +491,11 @@ impl DbmngWorkspace {
 
         let save_name_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Query name..."));
+        let value_viewer_editor = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .soft_wrap(true)
+                .default_value("Select or double-click any cell in the result grid to inspect its full value.")
+        });
         let sub_save_name = cx.subscribe(&save_name_input, |this, _, event, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 // Handled via Enter in Save button / modal; keep state synced
@@ -520,6 +541,10 @@ impl DbmngWorkspace {
             active_tab_idx: 0,
             completion_state,
             inspected_table: None,
+            value_viewer_open: false,
+            value_viewer_pretty: true,
+            value_viewer_cell: None,
+            value_viewer_editor,
             connection_modal: None,
             save_dialog_tab: None,
             save_name_input,
@@ -1335,6 +1360,21 @@ impl DbmngWorkspace {
                 .cell_selectable(true)
         });
 
+        let sub_table = cx.subscribe_in(&table, window, |this, table, event, window, cx| match event {
+            TableEvent::SelectCell(row_ix, col_ix) => {
+                if *col_ix > 0 {
+                    this.sync_value_viewer_from_table(&table, *row_ix, *col_ix, window, cx);
+                }
+            }
+            TableEvent::DoubleClickedCell(row_ix, col_ix) => {
+                if *col_ix > 0 {
+                    this.value_viewer_open = true;
+                    this.sync_value_viewer_from_table(&table, *row_ix, *col_ix, window, cx);
+                }
+            }
+            _ => {}
+        });
+
         let inherited_conn_id = self.active_tab_connection_id().or(self.active_connection_id);
         let diags = if initial_sql.len() > LARGE_SQL_THRESHOLD {
             Vec::new()
@@ -1361,7 +1401,7 @@ impl DbmngWorkspace {
             diagnostics: diags,
             canceller: None,
             filter_input,
-            _subscriptions: vec![sub_editor, sub_filter],
+            _subscriptions: vec![sub_editor, sub_filter, sub_table],
         });
         self.active_tab_idx = self.tabs.len() - 1;
         cx.notify();
@@ -3020,19 +3060,34 @@ impl DbmngWorkspace {
         let Some(tab) = self.tabs.get(self.active_tab_idx) else {
             return;
         };
-        let table = tab.table.read(cx);
-        let cell_text = table.selected_cell().and_then(|(row_ix, col_ix)| {
-            if col_ix == 0 {
-                return None;
-            }
+        let (cell_text, fallback_row) = {
+            let table = tab.table.read(cx);
             let buf = &table.delegate().buffer;
-            let visible_idx = buf.current_page_range().start + row_ix;
-            buf.visible_row(visible_idx)
-                .and_then(|row| row.get(col_ix - 1))
-                .map(|v| v.to_display_string())
-        });
+            let cell = table.selected_cell().and_then(|(row_ix, col_ix)| {
+                if col_ix == 0 {
+                    return None;
+                }
+                let visible_idx = buf.current_page_range().start + row_ix;
+                buf.visible_row(visible_idx)
+                    .and_then(|row| row.get(col_ix - 1))
+                    .map(|v| v.to_display_string())
+            });
+            let row = table
+                .selected_row()
+                .or_else(|| table.selected_cell().map(|(r, _)| r))
+                .and_then(|row_ix| {
+                    let visible_idx = buf.current_page_range().start + row_ix;
+                    buf.format_row_tsv(visible_idx)
+                });
+            (cell, row)
+        };
         if let Some(text) = cell_text {
             self.copy_text(text, "cell", cx);
+        } else if let Some(text) = fallback_row {
+            self.copy_text(text, "row (TSV)", cx);
+        } else {
+            self.status_message = Some("Select a cell or row in the result grid first.".into());
+            cx.notify();
         }
     }
 
@@ -3040,17 +3095,45 @@ impl DbmngWorkspace {
         let Some(tab) = self.tabs.get(self.active_tab_idx) else {
             return;
         };
-        let table = tab.table.read(cx);
-        let tsv = table
-            .selected_row()
-            .or_else(|| table.selected_cell().map(|(r, _)| r))
-            .and_then(|row_ix| {
-                let buf = &table.delegate().buffer;
-                let visible_idx = buf.current_page_range().start + row_ix;
-                buf.format_row_tsv(visible_idx)
-            });
+        let tsv = {
+            let table = tab.table.read(cx);
+            table
+                .selected_row()
+                .or_else(|| table.selected_cell().map(|(r, _)| r))
+                .and_then(|row_ix| {
+                    let buf = &table.delegate().buffer;
+                    let visible_idx = buf.current_page_range().start + row_ix;
+                    buf.format_row_tsv(visible_idx)
+                })
+        };
         if let Some(text) = tsv {
             self.copy_text(text, "row (TSV)", cx);
+        } else {
+            self.status_message = Some("Select a cell or row in the result grid first.".into());
+            cx.notify();
+        }
+    }
+
+    fn copy_selected_row_json(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(self.active_tab_idx) else {
+            return;
+        };
+        let json = {
+            let table = tab.table.read(cx);
+            table
+                .selected_row()
+                .or_else(|| table.selected_cell().map(|(r, _)| r))
+                .and_then(|row_ix| {
+                    let buf = &table.delegate().buffer;
+                    let visible_idx = buf.current_page_range().start + row_ix;
+                    buf.format_row_json(visible_idx)
+                })
+        };
+        if let Some(text) = json {
+            self.copy_text(text, "row (JSON)", cx);
+        } else {
+            self.status_message = Some("Select a cell or row in the result grid first.".into());
+            cx.notify();
         }
     }
 
@@ -6727,6 +6810,242 @@ impl DbmngWorkspace {
             .into_any_element()
     }
 
+    fn sync_value_viewer_from_table(
+        &mut self,
+        table: &Entity<TableState<ResultTableDelegate>>,
+        row_ix: usize,
+        col_ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if col_ix == 0 {
+            return;
+        }
+        let data_col = col_ix - 1;
+        let cell_info = {
+            let delegate = table.read(cx).delegate();
+            let visible_idx = delegate.buffer.current_page_range().start + row_ix;
+            let col_meta = delegate.buffer.columns.get(data_col);
+            let val = delegate
+                .buffer
+                .visible_row(visible_idx)
+                .and_then(|r| r.get(data_col));
+            match (col_meta, val) {
+                (Some(col), Some(v)) => Some(InspectedCell {
+                    row_num: visible_idx + 1,
+                    column_name: col.name.clone(),
+                    native_type: col.native_type.to_ascii_uppercase(),
+                    raw_text: v.to_display_string(),
+                    pretty_json: try_pretty_json(v),
+                    is_null: v.is_null(),
+                }),
+                _ => None,
+            }
+        };
+        self.value_viewer_cell = cell_info;
+        self.refresh_value_viewer_editor(window, cx);
+        cx.notify();
+    }
+
+    fn refresh_value_viewer_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let content = match self.value_viewer_cell.as_ref() {
+            None => "Select or double-click any cell in the result grid to inspect its full value."
+                .to_string(),
+            Some(cell) if cell.is_null => "NULL".to_string(),
+            Some(cell) => {
+                let text = if self.value_viewer_pretty
+                    && let Some(ref pj) = cell.pretty_json
+                {
+                    pj.as_str()
+                } else {
+                    cell.raw_text.as_str()
+                };
+                // Keep Value Viewer crash-proof even on multi-MB database blobs.
+                const MAX_VIEWER_CHARS: usize = 128 * 1024;
+                if text.len() > MAX_VIEWER_CHARS {
+                    let clipped: String = text.chars().take(MAX_VIEWER_CHARS).collect();
+                    format!(
+                        "{clipped}\n\n-- [Preview truncated at 128 KB of {} bytes — use Copy to copy the full value]",
+                        text.len()
+                    )
+                } else {
+                    text.to_string()
+                }
+            }
+        };
+        self.value_viewer_editor
+            .update(cx, |e, cx| e.set_value(content, window, cx));
+    }
+
+    fn render_value_viewer_drawer(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette;
+        let cell = self.value_viewer_cell.as_ref();
+        let has_pretty = cell.is_some_and(|c| c.pretty_json.is_some());
+        let copy_displayed = cell.map(|c| {
+            if self.value_viewer_pretty
+                && let Some(ref pj) = c.pretty_json
+            {
+                pj.clone()
+            } else {
+                c.raw_text.clone()
+            }
+        });
+        let copy_raw = cell.map(|c| c.raw_text.clone());
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(p.editor)
+            .border_l_1()
+            .border_color(p.border_subtle)
+            // Drawer Header
+            .child(
+                div()
+                    .h(px(32.0))
+                    .px(px(10.0))
+                    .bg(p.toolbar)
+                    .border_b_1()
+                    .border_color(p.border_subtle)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.fg_primary)
+                                    .truncate()
+                                    .child(
+                                        cell.map(|c| c.column_name.clone())
+                                            .unwrap_or_else(|| "Value Viewer".into()),
+                                    ),
+                            )
+                            .when_some(cell.map(|c| c.native_type.clone()), |el, ty| {
+                                el.child(
+                                    div()
+                                        .px(px(5.0))
+                                        .py(px(1.0))
+                                        .rounded(px(3.0))
+                                        .bg(p.elevated)
+                                        .text_size(px(10.0))
+                                        .text_color(p.fg_muted)
+                                        .flex_shrink_0()
+                                        .child(ty),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .flex_shrink_0()
+                            .when(has_pretty, |el| {
+                                el.child(
+                                    Button::new("vv-toggle-pretty")
+                                        .ghost()
+                                        .xsmall()
+                                        .label(if self.value_viewer_pretty {
+                                            "Pretty"
+                                        } else {
+                                            "Raw"
+                                        })
+                                        .tooltip("Toggle Pretty JSON / Raw text")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.value_viewer_pretty = !this.value_viewer_pretty;
+                                            this.refresh_value_viewer_editor(window, cx);
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                            .when_some(copy_displayed, |el, val| {
+                                el.child(
+                                    Button::new("vv-copy")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::Copy)
+                                        .label("Copy")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.copy_text(val.clone(), "cell value", cx);
+                                        })),
+                                )
+                            })
+                            .when(has_pretty && self.value_viewer_pretty, |el| {
+                                if let Some(raw) = copy_raw {
+                                    el.child(
+                                        Button::new("vv-copy-raw")
+                                            .ghost()
+                                            .xsmall()
+                                            .label("Raw")
+                                            .tooltip("Copy compact raw value")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.copy_text(raw.clone(), "raw value", cx);
+                                            })),
+                                    )
+                                } else {
+                                    el
+                                }
+                            })
+                            .child(
+                                Button::new("vv-close")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::X)
+                                    .tooltip("Close Value Viewer")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.value_viewer_open = false;
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            // Metadata strip
+            .when_some(cell, |el, c| {
+                let len_label = if c.is_null {
+                    "NULL".to_string()
+                } else {
+                    format!("{} chars · {} bytes", c.raw_text.chars().count(), c.raw_text.len())
+                };
+                el.child(
+                    div()
+                        .h(px(22.0))
+                        .px(px(10.0))
+                        .bg(p.panel)
+                        .border_b_1()
+                        .border_color(p.border_subtle.opacity(0.6))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .text_size(px(10.5))
+                        .text_color(p.fg_muted)
+                        .child(format!("Row {}", c.row_num))
+                        .child(len_label),
+                )
+            })
+            // Word-wrapped, selectable, read-only viewer
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        Editor::new(&self.value_viewer_editor)
+                            .readonly(true)
+                            .appearance(false)
+                            .bordered(false)
+                            .h_full(),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn render_results_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(ref insp) = self.inspected_table {
             return self.render_table_inspector(insp, cx);
@@ -6975,7 +7294,10 @@ impl DbmngWorkspace {
                                             .ghost()
                                             .xsmall()
                                             .icon(IconName::Copy)
-                                            .tooltip("Copy Selected Cell")
+                                            .tooltip(format!(
+                                                "Copy Selected Cell ({})",
+                                                mod_key("C")
+                                            ))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.copy_selected_cell(cx);
                                             })),
@@ -6985,9 +7307,22 @@ impl DbmngWorkspace {
                                             .ghost()
                                             .xsmall()
                                             .label("Row")
-                                            .tooltip("Copy Selected Row (TSV)")
+                                            .tooltip(format!(
+                                                "Copy Selected Row as TSV ({})",
+                                                mod_shift_key("C")
+                                            ))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.copy_selected_row(cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("res-copy-row-json")
+                                            .ghost()
+                                            .xsmall()
+                                            .label("JSON")
+                                            .tooltip("Copy Selected Row as JSON")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.copy_selected_row_json(cx);
                                             })),
                                     )
                                     .child(
@@ -6998,6 +7333,26 @@ impl DbmngWorkspace {
                                             .tooltip("Export Result to CSV")
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.export_csv(cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("res-toggle-vv")
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(IconName::PanelRight)
+                                            .label("Value")
+                                            .tooltip("Toggle Cell Value Viewer (or double-click any cell)")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.value_viewer_open = !this.value_viewer_open;
+                                                if this.value_viewer_open
+                                                    && let Some(tab) = this.tabs.get(this.active_tab_idx)
+                                                    && let Some((r, c)) = tab.table.read(cx).selected_cell()
+                                                    && c > 0
+                                                {
+                                                    let tbl = tab.table.clone();
+                                                    this.sync_value_viewer_from_table(&tbl, r, c, window, cx);
+                                                }
+                                                cx.notify();
                                             })),
                                     )
                                     .child(div().w(px(1.0)).h(px(14.0)).bg(p.border_subtle).mx_1())
@@ -7134,6 +7489,24 @@ impl DbmngWorkspace {
                                 .text_size(px(12.0))
                                 .text_color(p.fg_muted)
                                 .child(subtitle),
+                        )
+                        .into_any_element()
+                } else if self.value_viewer_open {
+                    h_resizable("results-value-split")
+                        .child(
+                            resizable_panel().child(
+                                DataTable::new(&tab.table)
+                                    .xsmall()
+                                    .stripe(true)
+                                    .bordered(false)
+                                    .header_row_height(px(36.0)),
+                            ),
+                        )
+                        .child(
+                            resizable_panel()
+                                .size(px(340.0))
+                                .size_range(px(220.0)..px(720.0))
+                                .child(self.render_value_viewer_drawer(cx)),
                         )
                         .into_any_element()
                 } else {
@@ -8184,6 +8557,12 @@ impl Render for DbmngWorkspace {
             .on_action(cx.listener(|this, _: &OpenCommandPalette, window, cx| {
                 this.open_command_palette(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &CopyGridCell, _, cx| {
+                this.copy_selected_cell(cx);
+            }))
+            .on_action(cx.listener(|this, _: &CopyGridRow, _, cx| {
+                this.copy_selected_row(cx);
+            }))
             .on_action(cx.listener(|_, _: &QuitApp, _, cx| {
                 cx.quit();
             }))
@@ -8331,7 +8710,13 @@ pub fn bind_workspace_keys(cx: &mut App) {
             KeyBinding::new("cmd-q", QuitApp, context),
         ]);
     }
-    cx.bind_keys([KeyBinding::new("escape", CancelQuery, None)]);
+    cx.bind_keys([
+        KeyBinding::new("escape", CancelQuery, None),
+        KeyBinding::new("ctrl-c", CopyGridCell, Some("DataTable")),
+        KeyBinding::new("cmd-c", CopyGridCell, Some("DataTable")),
+        KeyBinding::new("ctrl-shift-c", CopyGridRow, Some("DataTable")),
+        KeyBinding::new("cmd-shift-c", CopyGridRow, Some("DataTable")),
+    ]);
 }
 
 /// Register the native OS application menu bar (populates the macOS system menu bar).

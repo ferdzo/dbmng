@@ -389,6 +389,24 @@ pub fn build_table_browse_query(
         _ => engine.quote_identifier(table),
     };
 
+    if engine == DatabaseEngine::Mssql && offset == 0 {
+        let mut sql = format!("SELECT TOP {limit} * FROM {qualified}");
+        if let Some(w) = where_clause.map(str::trim).filter(|s| !s.is_empty()) {
+            sql.push_str(&format!(" WHERE {w}"));
+        }
+        if let Some((col, dir)) = order_by {
+            let dir_str = match dir {
+                SortDirection::Asc => "ASC",
+                SortDirection::Desc => "DESC",
+            };
+            sql.push_str(&format!(
+                " ORDER BY {} {dir_str}",
+                engine.quote_identifier(col)
+            ));
+        }
+        return sql;
+    }
+
     let mut sql = format!("SELECT * FROM {qualified}");
     if let Some(w) = where_clause.map(str::trim).filter(|s| !s.is_empty()) {
         sql.push_str(&format!(" WHERE {w}"));
@@ -402,8 +420,14 @@ pub fn build_table_browse_query(
             " ORDER BY {} {dir_str}",
             engine.quote_identifier(col)
         ));
+    } else if engine == DatabaseEngine::Mssql {
+        sql.push_str(" ORDER BY (SELECT NULL)");
     }
-    sql.push_str(&format!(" LIMIT {limit} OFFSET {offset}"));
+    if engine == DatabaseEngine::Mssql {
+        sql.push_str(&format!(" OFFSET {offset} ROWS FETCH NEXT {limit} ROWS ONLY"));
+    } else {
+        sql.push_str(&format!(" LIMIT {limit} OFFSET {offset}"));
+    }
     sql
 }
 

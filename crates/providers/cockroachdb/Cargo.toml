@@ -1,0 +1,10 @@
+[package]
+name = "dbmng-cockroachdb"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dbmng-database.workspace = true
+dbmng-postgres.workspace = true
+async-trait.workspace = true

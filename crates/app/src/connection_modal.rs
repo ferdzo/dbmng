@@ -620,7 +620,7 @@ impl Render for ConnectionModal {
                             .when(!is_editing, |el| {
                                 el.child(
                                     div()
-                                        .w(px(220.0))
+                                        .w(px(236.0))
                                         .flex_shrink_0()
                                         .p_3()
                                         .bg(p.editor)
@@ -639,71 +639,107 @@ impl Render for ConnectionModal {
                                                 .text_color(p.fg_muted)
                                                 .child("DATABASE ENGINES"),
                                         )
-                                        .when(visible_providers.is_empty(), |el| {
-                                            el.child(
-                                                div()
-                                                    .p_2()
-                                                    .text_size(px(12.0))
-                                                    .text_color(p.fg_muted)
-                                                    .child("No matching database engines."),
-                                            )
-                                        })
-                                        .children(visible_providers.into_iter().map(|prov| {
-                                            let eng = prov.engine;
-                                            let is_sel = self.engine == eng;
+                                        .child(
                                             div()
-                                                .id(ElementId::Name(
-                                                    format!("prov-{}", prov.display_name).into(),
-                                                ))
-                                                .h(px(48.0))
-                                                .px_2()
-                                                .rounded(px(4.0))
-                                                .border_l_2()
-                                                .border_color(if is_sel {
-                                                    p.accent
-                                                } else {
-                                                    hsla(0.0, 0.0, 0.0, 0.0)
-                                                })
-                                                .bg(if is_sel {
-                                                    p.selected
-                                                } else {
-                                                    hsla(0.0, 0.0, 0.0, 0.0)
-                                                })
-                                                .hover(|s| {
-                                                    s.bg(if is_sel { p.selected } else { p.hover })
-                                                })
-                                                .cursor_pointer()
+                                                .id("conn-engines-scroll")
+                                                .max_h(px(360.0))
+                                                .overflow_y_scroll()
                                                 .flex()
-                                                .items_center()
-                                                .gap(px(10.0))
-                                                .on_click(cx.listener(move |this, _, window, cx| {
-                                                    this.select_engine(eng, window, cx);
-                                                }))
-                                                .child(engine_badge(
-                                                    prov.icon_asset,
-                                                    prov.brand_color_hex,
-                                                    24.0,
-                                                ))
-                                                .child(
-                                                    div()
-                                                        .flex()
-                                                        .flex_col()
-                                                        .min_w_0()
-                                                        .child(
-                                                            div()
-                                                                .text_size(px(13.0))
-                                                                .font_weight(FontWeight::MEDIUM)
-                                                                .text_color(p.fg_primary)
-                                                                .child(prov.display_name),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .text_size(px(11.0))
-                                                                .text_color(p.fg_muted)
-                                                                .child(prov.description),
-                                                        ),
-                                                )
-                                        })),
+                                                .flex_col()
+                                                .gap(px(2.0))
+                                                .when(visible_providers.is_empty(), |el| {
+                                                    el.child(
+                                                        div()
+                                                            .p_2()
+                                                            .text_size(px(12.0))
+                                                            .text_color(p.fg_muted)
+                                                            .child("No matching database engines."),
+                                                    )
+                                                })
+                                                .children(visible_providers.into_iter().map(
+                                                    |prov| {
+                                                        let eng = prov.engine;
+                                                        let is_sel = self.engine == eng;
+                                                        div()
+                                                            .id(ElementId::Name(
+                                                                format!(
+                                                                    "prov-{}",
+                                                                    prov.display_name
+                                                                )
+                                                                .into(),
+                                                            ))
+                                                            .flex_shrink_0()
+                                                            .px_2()
+                                                            .py(px(7.0))
+                                                            .rounded(px(4.0))
+                                                            .border_l_2()
+                                                            .border_color(if is_sel {
+                                                                p.accent
+                                                            } else {
+                                                                hsla(0.0, 0.0, 0.0, 0.0)
+                                                            })
+                                                            .bg(if is_sel {
+                                                                p.selected
+                                                            } else {
+                                                                hsla(0.0, 0.0, 0.0, 0.0)
+                                                            })
+                                                            .hover(|s| {
+                                                                s.bg(if is_sel {
+                                                                    p.selected
+                                                                } else {
+                                                                    p.hover
+                                                                })
+                                                            })
+                                                            .cursor_pointer()
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap(px(10.0))
+                                                            .on_click(cx.listener(
+                                                                move |this, _, window, cx| {
+                                                                    this.select_engine(
+                                                                        eng, window, cx,
+                                                                    );
+                                                                },
+                                                            ))
+                                                            .child(engine_badge(
+                                                                prov.icon_asset,
+                                                                prov.brand_color_hex,
+                                                                22.0,
+                                                            ))
+                                                            .child(
+                                                                div()
+                                                                    .flex_1()
+                                                                    .min_w_0()
+                                                                    .flex()
+                                                                    .flex_col()
+                                                                    .gap(px(2.0))
+                                                                    .child(
+                                                                        div()
+                                                                            .text_size(px(13.0))
+                                                                            .font_weight(
+                                                                                FontWeight::MEDIUM,
+                                                                            )
+                                                                            .text_color(
+                                                                                p.fg_primary,
+                                                                            )
+                                                                            .truncate()
+                                                                            .child(
+                                                                                prov.display_name,
+                                                                            ),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .text_size(px(11.0))
+                                                                            .text_color(p.fg_muted)
+                                                                            .truncate()
+                                                                            .child(
+                                                                                prov.description,
+                                                                            ),
+                                                                    ),
+                                                            )
+                                                    },
+                                                )),
+                                        ),
                                 )
                             })
                             // Right: provider configuration form

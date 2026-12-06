@@ -1,10 +1,89 @@
+use dbmng_database::DbValue;
 use dbmng_result_engine::{format_cell, ResultBuffer, SortDirection};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::theme::GraphitePalette;
+
+/// Try to pretty-print a `DbValue` as formatted JSON (for JSON/JSONB columns or JSON-shaped text).
+pub fn try_pretty_json(val: &DbValue) -> Option<String> {
+    match val {
+        DbValue::Json(v) => serde_json::to_string_pretty(v).ok(),
+        DbValue::Text(s) => {
+            let trimmed = s.trim();
+            if (trimmed.starts_with('{') && trimmed.ends_with('}'))
+                || (trimmed.starts_with('[') && trimmed.ends_with(']'))
+            {
+                let parsed: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+                serde_json::to_string_pretty(&parsed).ok()
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Format a single `DbValue` as a SQL literal for `Copy Row as SQL INSERT`.
+fn db_value_to_sql_literal(val: &DbValue) -> String {
+    match val {
+        DbValue::Null => "NULL".to_string(),
+        DbValue::Bool(b) => if *b { "TRUE" } else { "FALSE" }.to_string(),
+        DbValue::Int16(n) => n.to_string(),
+        DbValue::Int32(n) => n.to_string(),
+        DbValue::Int64(n) => n.to_string(),
+        DbValue::UInt64(n) => n.to_string(),
+        DbValue::Float32(f) => f.to_string(),
+        DbValue::Float64(f) => f.to_string(),
+        DbValue::Decimal(d) => d.to_string(),
+        _ => format!("'{}'", val.to_display_string().replace('\'', "''")),
+    }
+}
+
+/// Format a visible row as a portable `INSERT INTO <table> (...) VALUES (...);` statement.
+pub fn format_row_sql_insert(buffer: &ResultBuffer, visible_idx: usize) -> Option<String> {
+    let row = buffer.visible_row(visible_idx)?;
+    if buffer.columns.is_empty() {
+        return None;
+    }
+    let cols = buffer
+        .columns
+        .iter()
+        .map(|c| format!("\"{}\"", c.name.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let vals = row
+        .iter()
+        .map(db_value_to_sql_literal)
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!("INSERT INTO \"table_name\" ({cols}) VALUES ({vals});"))
+}
+
+/// Format a single visible row as RFC-4180 CSV.
+pub fn format_row_csv(buffer: &ResultBuffer, visible_idx: usize) -> Option<String> {
+    let row = buffer.visible_row(visible_idx)?;
+    let cells = row
+        .iter()
+        .map(|v| {
+            if v.is_null() {
+                String::new()
+            } else {
+                let s = v.to_display_string();
+                if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
+                    format!("\"{}\"", s.replace('"', "\"\""))
+                } else {
+                    s
+                }
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    Some(cells)
+}
 
 /// `gpui-kit` `TableDelegate` backed by `ResultBuffer` for native resizable columns,
 /// sticky typed headers, sorting, virtualization, and keyboard navigation.
@@ -238,18 +317,39 @@ impl TableDelegate for ResultTableDelegate {
             p.fg_primary
         };
 
+        let is_overflowing = cell.text.len() > 38 || cell.text.contains('\n');
+        let tooltip_preview = if is_overflowing {
+            let clipped: String = cell.text.chars().take(500).collect();
+            Some(if cell.text.chars().count() > 500 {
+                format!("{clipped}…\n\n(Double-click to open Value Viewer)")
+            } else {
+                format!("{clipped}\n\n(Double-click to open Value Viewer)")
+            })
+        } else {
+            None
+        };
+        let display_inline = if cell.text.contains('\n') {
+            cell.text.replace('\r', "").replace('\n', " ↵ ")
+        } else {
+            cell.text
+        };
+
         div()
+            .id(("cell-td", row_ix * 1024 + col_ix))
             .size_full()
             .flex()
             .items_center()
             .when(cell.align_right, |el| el.justify_end())
+            .when_some(tooltip_preview, |el, tip| {
+                el.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            })
             .child(
                 div()
                     .text_size(px(12.0))
                     .truncate()
                     .text_color(text_color)
                     .when(cell.is_null, |el| el.italic())
-                    .child(cell.text),
+                    .child(display_inline),
             )
             .into_any_element()
     }
@@ -259,21 +359,62 @@ impl TableDelegate for ResultTableDelegate {
         row_ix: usize,
         menu: PopupMenu,
         _window: &mut Window,
-        _cx: &mut Context<TableState<Self>>,
+        cx: &mut Context<TableState<Self>>,
     ) -> PopupMenu {
         let visible_idx = self.visible_row_index(row_ix);
-        let tsv = self.buffer.format_row_tsv(visible_idx);
-        let json = self.buffer.format_row_json(visible_idx);
+        let selected_col = cx.entity().read(cx).selected_cell().map(|(_, c)| c);
 
         let mut m = menu;
-        if let Some(tsv_str) = tsv {
+
+        if let Some(col_ix) = selected_col
+            && col_ix > 0
+        {
+            let data_col = col_ix - 1;
+            if let Some(val) = self
+                .buffer
+                .visible_row(visible_idx)
+                .and_then(|r| r.get(data_col))
+            {
+                let raw = val.to_display_string();
+                let pretty_json = try_pretty_json(val);
+                m = m.item(PopupMenuItem::new("Copy Cell Value").on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(raw.clone()));
+                }));
+                if let Some(pj) = pretty_json {
+                    m = m.item(
+                        PopupMenuItem::new("Copy Cell (Pretty JSON)").on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(pj.clone()));
+                        }),
+                    );
+                }
+            }
+            if let Some(col_meta) = self.buffer.columns.get(data_col) {
+                let col_name = col_meta.name.clone();
+                m = m.item(PopupMenuItem::new("Copy Column Name").on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(col_name.clone()));
+                }));
+            }
+            m = m.separator();
+        }
+
+        if let Some(json_str) = self.buffer.format_row_json(visible_idx) {
+            m = m.item(PopupMenuItem::new("Copy Row (JSON)").on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(json_str.clone()));
+            }));
+        }
+        if let Some(sql_str) = format_row_sql_insert(&self.buffer, visible_idx) {
+            m = m.item(PopupMenuItem::new("Copy Row (SQL INSERT)").on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(sql_str.clone()));
+            }));
+        }
+        if let Some(tsv_str) = self.buffer.format_row_tsv(visible_idx) {
             m = m.item(PopupMenuItem::new("Copy Row (TSV)").on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(tsv_str.clone()));
             }));
         }
-        if let Some(json_str) = json {
-            m = m.item(PopupMenuItem::new("Copy Row (JSON)").on_click(move |_, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(json_str.clone()));
+        if let Some(csv_str) = format_row_csv(&self.buffer, visible_idx) {
+            m = m.item(PopupMenuItem::new("Copy Row (CSV)").on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(csv_str.clone()));
             }));
         }
         m
