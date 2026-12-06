@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.1.8](https://github.com/ferdzo/dbmng/compare/v0.1.7...v0.1.8) (2026-12-06)
+
+
+### Features
+
+* **providers:** add native CockroachDB, TiDB, ClickHouse, and SQL Server (MSSQL) providers ([fecf8c3](https://github.com/ferdzo/dbmng/commit/fecf8c3a5da047b41488099f7528ed7f303c7cd1))
+* **results:** add Cell Value Viewer drawer, JSON pretty-printing, tooltips & rich copy actions ([2af608f](https://github.com/ferdzo/dbmng/commit/2af608f01920bb7ea83b0d1ab8cd894d74d4659a))
+* **results:** add expandable Cell Value Viewer drawer, JSON pretty-printing, tooltips, and rich copy menu ([9f832d2](https://github.com/ferdzo/dbmng/commit/9f832d2c1f361e7988daab047127bd8dbd63e136))
+* **results:** bind Ctrl/Cmd+C (cell) and Ctrl/Cmd+Shift+C (row) in DataTable + one-click JSON row copy ([342b616](https://github.com/ferdzo/dbmng/commit/342b6160e74d37868ee52fc6a5bb8daeca9f9641))
+
+
+### Bug Fixes
+
+* **ui:** fix engine picker row spacing, single-line truncation, and vertical scroll in ConnectionModal ([3cf36c0](https://github.com/ferdzo/dbmng/commit/3cf36c092b8e2d470b3cdf32355959e5d7579a46))
+
 ## [0.1.7](https://github.com/ferdzo/dbmng/compare/v0.1.6...v0.1.7) (2026-12-06)
 
 
