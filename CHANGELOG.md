@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.3](https://github.com/ferdzo/dbmng/compare/v0.1.2...v0.1.3) (2026-12-06)
+
+
+### Bug Fixes
+
+* **ci:** drop --offline/--locked from release cargo build so workspace version bumps resolve cleanly ([c6942eb](https://github.com/ferdzo/dbmng/commit/c6942eb4de8cf27c6e44de409d651164f90977d0))
+* **ci:** fix release cargo build after workspace version bump ([711ead7](https://github.com/ferdzo/dbmng/commit/711ead7efb3be45a385b1378cce70492b3dc4405))
+
 ## [0.1.2](https://github.com/ferdzo/dbmng/compare/v0.1.1...v0.1.2) (2026-12-06)
 
 
