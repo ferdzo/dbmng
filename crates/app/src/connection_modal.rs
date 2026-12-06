@@ -351,6 +351,69 @@ impl ConnectionModal {
         cx.notify();
     }
 
+    fn apply_sqlite_path(&mut self, path: std::path::PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let path_str = path.to_string_lossy().into_owned();
+        self.database_input
+            .update(cx, |s, cx| s.set_value(path_str, window, cx));
+
+        // Auto-fill the connection name from the file stem if still empty or default.
+        let current_name = self.name_input.read(cx).value().trim().to_string();
+        if current_name.is_empty()
+            || current_name.eq_ignore_ascii_case("New SQLite")
+            || current_name.eq_ignore_ascii_case("SQLite")
+        {
+            if let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+                && !stem.is_empty()
+            {
+                self.name_input
+                    .update(cx, |s, cx| s.set_value(stem.to_string(), window, cx));
+            }
+        }
+        self.test_status = None;
+        cx.notify();
+    }
+
+    fn browse_sqlite_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Select SQLite Database".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update_in(cx, |modal, window, cx| {
+                modal.apply_sqlite_path(path, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn create_sqlite_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.database_input.read(cx).value().trim().to_string();
+        let initial_dir = std::path::Path::new(&current)
+            .parent()
+            .filter(|p| p.is_dir())
+            .map(|p| p.to_path_buf())
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let rx = cx.prompt_for_new_path(&initial_dir, Some("database.sqlite"));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(path))) = rx.await else {
+                return;
+            };
+            let _ = this.update_in(cx, |modal, window, cx| {
+                modal.apply_sqlite_path(path, window, cx);
+            });
+        })
+        .detach();
+    }
+
     fn test_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (cfg, creds) = self.build_config(cx);
         self.testing = true;
@@ -743,10 +806,67 @@ impl Render for ConnectionModal {
                                             .child(field("Database file path", &self.database_input))
                                             .child(
                                                 div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(
+                                                        Button::new("btn-sqlite-browse")
+                                                            .ghost()
+                                                            .xsmall()
+                                                            .icon(IconName::FolderOpen)
+                                                            .label("Browse...")
+                                                            .on_click(cx.listener(
+                                                                |this, _, window, cx| {
+                                                                    this.browse_sqlite_file(
+                                                                        window, cx,
+                                                                    );
+                                                                },
+                                                            )),
+                                                    )
+                                                    .child(
+                                                        Button::new("btn-sqlite-new-file")
+                                                            .ghost()
+                                                            .xsmall()
+                                                            .icon(IconName::FilePlus)
+                                                            .label("New File...")
+                                                            .on_click(cx.listener(
+                                                                |this, _, window, cx| {
+                                                                    this.create_sqlite_file(
+                                                                        window, cx,
+                                                                    );
+                                                                },
+                                                            )),
+                                                    )
+                                                    .child(
+                                                        Button::new("btn-sqlite-memory")
+                                                            .ghost()
+                                                            .xsmall()
+                                                            .label(":memory:")
+                                                            .on_click(cx.listener(
+                                                                |this, _, window, cx| {
+                                                                    this.database_input.update(
+                                                                        cx,
+                                                                        |s, cx| {
+                                                                            s.set_value(
+                                                                                ":memory:"
+                                                                                    .to_string(),
+                                                                                window,
+                                                                                cx,
+                                                                            );
+                                                                        },
+                                                                    );
+                                                                    this.test_status = None;
+                                                                    cx.notify();
+                                                                },
+                                                            )),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
                                                     .text_size(px(11.5))
                                                     .text_color(p.fg_muted)
                                                     .child(
-                                                        "Enter a local .db / .sqlite file path, or :memory: for a temporary in-memory database.",
+                                                        "Select an existing .db / .sqlite file, create a new one, or use :memory: for a temporary in-memory database.",
                                                     ),
                                             )
                                             .child(
