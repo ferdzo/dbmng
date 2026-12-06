@@ -267,10 +267,28 @@ pub async fn get_table_details(
         })
         .collect();
 
+    let quoted_schema = format!("`{}`", schema.replace('`', "``"));
+    let quoted_table = format!("`{}`", table.replace('`', "``"));
+    let ddl = conn
+        .query_first::<mysql_async::Row, _>(format!("SHOW CREATE TABLE {quoted_schema}.{quoted_table}"))
+        .await
+        .ok()
+        .flatten()
+        .and_then(|row| row.get::<String, usize>(1))
+        .map(|raw| {
+            let trimmed = raw.trim();
+            if trimmed.ends_with(';') {
+                trimmed.to_string()
+            } else {
+                format!("{trimmed};")
+            }
+        });
+
     Ok(TableDetails {
         columns,
         foreign_keys,
         indexes,
         constraints,
+        ddl,
     })
 }

@@ -320,11 +320,47 @@ impl CatalogProvider for SqliteSession {
                 }
             }
 
+            let mut ddl_parts: Vec<String> = Vec::new();
+            if let Ok(mut stmt) = guard.prepare(&format!(
+                "SELECT sql FROM {quoted_db}.sqlite_master WHERE name = ?1 AND type IN ('table', 'view') AND sql IS NOT NULL"
+            )) {
+                if let Ok(mut rows) = stmt.query([&tbl]) {
+                    while let Ok(Some(row)) = rows.next() {
+                        if let Ok(sql) = row.get::<_, String>(0) {
+                            let trimmed = sql.trim().trim_end_matches(';');
+                            if !trimmed.is_empty() {
+                                ddl_parts.push(format!("{trimmed};"));
+                            }
+                        }
+                    }
+                }
+            }
+            if let Ok(mut stmt) = guard.prepare(&format!(
+                "SELECT sql FROM {quoted_db}.sqlite_master WHERE tbl_name = ?1 AND type = 'index' AND sql IS NOT NULL ORDER BY name"
+            )) {
+                if let Ok(mut rows) = stmt.query([&tbl]) {
+                    while let Ok(Some(row)) = rows.next() {
+                        if let Ok(sql) = row.get::<_, String>(0) {
+                            let trimmed = sql.trim().trim_end_matches(';');
+                            if !trimmed.is_empty() {
+                                ddl_parts.push(format!("{trimmed};"));
+                            }
+                        }
+                    }
+                }
+            }
+            let ddl = if ddl_parts.is_empty() {
+                None
+            } else {
+                Some(ddl_parts.join("\n\n"))
+            };
+
             Ok(TableDetails {
                 columns,
                 indexes,
                 foreign_keys,
                 constraints: Vec::new(),
+                ddl,
             })
         })
         .await
@@ -719,6 +755,8 @@ mod tests {
         assert_eq!(details.columns.len(), 4);
         assert!(details.columns[0].is_primary_key);
         assert_eq!(details.columns[1].name, "name");
+        let fetched_ddl = details.ddl.as_deref().expect("SQLite DDL should be present");
+        assert!(fetched_ddl.contains("CREATE TABLE accounts"));
 
         let mut h = session
             .execute_query(

@@ -112,6 +112,8 @@ pub struct TableDetails {
     pub foreign_keys: Vec<ForeignKeyInfo>,
     pub indexes: Vec<IndexInfo>,
     pub constraints: Vec<ConstraintInfo>,
+    #[serde(default)]
+    pub ddl: Option<String>,
 }
 
 /// Key uniquely identifying a namespace in the cache.
