@@ -104,4 +104,4 @@ See [docs/architecture.md](docs/architecture.md), [docs/decisions.md](docs/decis
 
 ## License
 
-Dual-licensed under MIT or Apache-2.0.
+Licensed under the [MIT License](LICENSE).
