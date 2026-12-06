@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.1.9](https://github.com/ferdzo/dbmng/compare/v0.1.8...v0.1.9) (2026-12-06)
+
+
+### Bug Fixes
+
+* **release:** build Linux binary on ubuntu-22.04 (glibc 2.35) for broad compatibility ([0dccef0](https://github.com/ferdzo/dbmng/commit/0dccef01a307b8b58b2234a83268f779bc78fc79))
+* **release:** build Linux release binary on ubuntu-22.04 (glibc 2.35) for broad distro compatibility ([6b8a200](https://github.com/ferdzo/dbmng/commit/6b8a20095239433162ceaf21b24214e612c29321))
+
+
+### Documentation
+
+* **readme:** add CockroachDB, TiDB, ClickHouse & SQL Server to README ([1d48b4c](https://github.com/ferdzo/dbmng/commit/1d48b4c26f0def43c108ec4240cd11854dfba780))
+* **readme:** list all 8 supported databases and document Value Viewer & grid copy shortcuts ([b7c89f7](https://github.com/ferdzo/dbmng/commit/b7c89f7c91a7685901371e4e2678adae28f2dfde))
+
 ## [0.1.8](https://github.com/ferdzo/dbmng/compare/v0.1.7...v0.1.8) (2026-12-06)
 
 
