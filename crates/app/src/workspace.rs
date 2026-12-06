@@ -3608,7 +3608,7 @@ impl DbmngWorkspace {
                 .items_center()
                 .justify_between()
                 .gap_3()
-                // Left: App name + anchored Menu bar
+                // Left: App name (+ in-window menu bar on Linux/Windows; macOS uses the native system menu bar)
                 .child(
                     div()
                         .flex()
@@ -3623,10 +3623,12 @@ impl DbmngWorkspace {
                                 .pr_2()
                                 .child("dbmng"),
                         )
-                        .child(menu_btn("menu-file", "File", TopMenu::File))
-                        .child(menu_btn("menu-view", "View", TopMenu::View))
-                        .child(menu_btn("menu-db", "Database", TopMenu::Database))
-                        .child(menu_btn("menu-query", "Query", TopMenu::Query)),
+                        .when(!cfg!(target_os = "macos"), |el| {
+                            el.child(menu_btn("menu-file", "File", TopMenu::File))
+                                .child(menu_btn("menu-view", "View", TopMenu::View))
+                                .child(menu_btn("menu-db", "Database", TopMenu::Database))
+                                .child(menu_btn("menu-query", "Query", TopMenu::Query))
+                        }),
                 )
                 // Center: Responsive command palette search bar that shrinks gracefully
                 .child(
@@ -8330,4 +8332,39 @@ pub fn bind_workspace_keys(cx: &mut App) {
         ]);
     }
     cx.bind_keys([KeyBinding::new("escape", CancelQuery, None)]);
+}
+
+/// Register the native OS application menu bar (populates the macOS system menu bar).
+pub fn register_app_menus(cx: &mut App) {
+    cx.set_menus([
+        Menu::new("dbmng").items([
+            MenuItem::os_submenu("Services", SystemMenuType::Services),
+            MenuItem::separator(),
+            MenuItem::action("Quit dbmng", QuitApp),
+        ]),
+        Menu::new("File").items([
+            MenuItem::action("New SQL Console", NewTab),
+            MenuItem::action("Open SQL File...", OpenSqlFile),
+            MenuItem::action("Save", SaveQueryAction),
+            MenuItem::action("Save As SQL File...", SaveSqlFileAs),
+            MenuItem::separator(),
+            MenuItem::action("Close Tab", CloseTab),
+            MenuItem::action("Reopen Closed Tab", ReopenClosedTab),
+        ]),
+        Menu::new("View").items([
+            MenuItem::action("Toggle Database Explorer", ToggleSidebar),
+            MenuItem::action("Toggle Results Panel", ToggleResults),
+            MenuItem::action("Command Palette", OpenCommandPalette),
+            MenuItem::separator(),
+            MenuItem::action("Toggle Dark / Light Theme", ToggleTheme),
+        ]),
+        Menu::new("Database").items([MenuItem::action("New Connection...", NewConnection)]),
+        Menu::new("Query").items([
+            MenuItem::action("Run Statement at Cursor", RunStatement),
+            MenuItem::action("Run All Statements", RunAll),
+            MenuItem::action("Select Current Statement", SelectStatement),
+            MenuItem::separator(),
+            MenuItem::action("Cancel Running Query", CancelQuery),
+        ]),
+    ]);
 }
