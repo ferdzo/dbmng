@@ -535,39 +535,6 @@ impl DbmngWorkspace {
         workspace
     }
 
-    fn seed_docker_dev_connections(&mut self, cx: &mut Context<Self>) {
-        let pg = ConnectionConfig::new(
-            "Docker PostgreSQL",
-            DatabaseEngine::Postgres,
-            "127.0.0.1",
-            15432,
-            "dbmng",
-            Some("dbmng_dev".into()),
-        );
-        let my = ConnectionConfig::new(
-            "Docker MySQL",
-            DatabaseEngine::MySql,
-            "127.0.0.1",
-            13306,
-            "dbmng",
-            Some("dbmng_dev".into()),
-        );
-        if let Ok(guard) = self.store.lock() {
-            let _ = guard.save_connection(&pg);
-            let _ = guard.save_connection(&my);
-        }
-        let _ = self
-            .credentials
-            .set_password(&pg.credential_key(), "dbmng_dev_password");
-        let _ = self
-            .credentials
-            .set_password(&my.credential_key(), "dbmng_dev_password");
-        self.connections.push(pg);
-        self.connections.push(my);
-        self.status_message = Some("Added local Docker dev connections.".into());
-        cx.notify();
-    }
-
     /// Explicit connection assigned to the active SQL tab (independent of explorer selection).
     fn active_tab_connection_id(&self) -> Option<Uuid> {
         self.tabs
@@ -3951,15 +3918,6 @@ impl DbmngWorkspace {
                                 }))
                                 .child(Icon::new(IconName::Plus).size(px(13.0)))
                                 .child("New Connection"),
-                        )
-                        .child(
-                            Button::new("empty-seed-docker")
-                                .ghost()
-                                .xsmall()
-                                .label("Add Local Docker Dev DBs")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.seed_docker_dev_connections(cx);
-                                })),
                         ),
                 )
                 .into_any_element();
