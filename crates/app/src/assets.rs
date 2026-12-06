@@ -6,6 +6,10 @@ const POSTGRESQL_SVG: &[u8] = include_bytes!("../assets/engines/postgresql.svg")
 const MYSQL_SVG: &[u8] = include_bytes!("../assets/engines/mysql.svg");
 const MARIADB_SVG: &[u8] = include_bytes!("../assets/engines/mariadb.svg");
 const SQLITE_SVG: &[u8] = include_bytes!("../assets/engines/sqlite.svg");
+const COCKROACHDB_SVG: &[u8] = include_bytes!("../assets/engines/cockroachdb.svg");
+const TIDB_SVG: &[u8] = include_bytes!("../assets/engines/tidb.svg");
+const CLICKHOUSE_SVG: &[u8] = include_bytes!("../assets/engines/clickhouse.svg");
+const MSSQL_SVG: &[u8] = include_bytes!("../assets/engines/mssql.svg");
 
 /// Combined asset source bundling local database engine SVGs alongside
 /// `gpui-kit`'s Lucide icon catalog (`AllAssets`).
@@ -18,6 +22,10 @@ impl AssetSource for DbmngAssets {
             "engines/mysql.svg" => Ok(Some(Cow::Borrowed(MYSQL_SVG))),
             "engines/mariadb.svg" => Ok(Some(Cow::Borrowed(MARIADB_SVG))),
             "engines/sqlite.svg" => Ok(Some(Cow::Borrowed(SQLITE_SVG))),
+            "engines/cockroachdb.svg" => Ok(Some(Cow::Borrowed(COCKROACHDB_SVG))),
+            "engines/tidb.svg" => Ok(Some(Cow::Borrowed(TIDB_SVG))),
+            "engines/clickhouse.svg" => Ok(Some(Cow::Borrowed(CLICKHOUSE_SVG))),
+            "engines/mssql.svg" => Ok(Some(Cow::Borrowed(MSSQL_SVG))),
             _ => gpui_kit::assets::AllAssets.load(path),
         }
     }
@@ -29,6 +37,10 @@ impl AssetSource for DbmngAssets {
                 "engines/mysql.svg".into(),
                 "engines/mariadb.svg".into(),
                 "engines/sqlite.svg".into(),
+                "engines/cockroachdb.svg".into(),
+                "engines/tidb.svg".into(),
+                "engines/clickhouse.svg".into(),
+                "engines/mssql.svg".into(),
             ]);
         }
         gpui_kit::assets::AllAssets.list(path)

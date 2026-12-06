@@ -90,4 +90,51 @@ impl DatabaseCapabilities {
             identifier_quote: '"',
         }
     }
+
+    pub fn cockroachdb() -> Self {
+        Self {
+            supports_procedures: false,
+            ..Self::postgres()
+        }
+    }
+
+    pub fn tidb() -> Self {
+        Self {
+            supports_procedures: false,
+            supports_functions: false,
+            ..Self::mysql()
+        }
+    }
+
+    pub fn clickhouse() -> Self {
+        Self {
+            namespace_model: NamespaceModel::DatabaseAsSchema,
+            supports_query_cancellation: true,
+            supports_transactions: false,
+            supports_savepoints: false,
+            supports_returning: false,
+            supports_views: true,
+            supports_materialized_views: true,
+            supports_functions: true,
+            supports_procedures: false,
+            supports_explain: true,
+            identifier_quote: '`',
+        }
+    }
+
+    pub fn mssql() -> Self {
+        Self {
+            namespace_model: NamespaceModel::DatabaseAndSchema,
+            supports_query_cancellation: false,
+            supports_transactions: true,
+            supports_savepoints: true,
+            supports_returning: false,
+            supports_views: true,
+            supports_materialized_views: false,
+            supports_functions: true,
+            supports_procedures: true,
+            supports_explain: false,
+            identifier_quote: '[',
+        }
+    }
 }

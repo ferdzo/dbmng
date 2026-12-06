@@ -1,11 +1,17 @@
 use dbmng_database::DatabaseEngine;
-use sqlparser::dialect::{Dialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect};
+use sqlparser::dialect::{
+    ClickHouseDialect, Dialect, MsSqlDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect,
+};
 
 pub fn sqlparser_dialect(engine: DatabaseEngine) -> Box<dyn Dialect> {
     match engine {
-        DatabaseEngine::Postgres => Box::new(PostgreSqlDialect {}),
-        DatabaseEngine::MySql | DatabaseEngine::MariaDb => Box::new(MySqlDialect {}),
+        DatabaseEngine::Postgres | DatabaseEngine::CockroachDb => Box::new(PostgreSqlDialect {}),
+        DatabaseEngine::MySql | DatabaseEngine::MariaDb | DatabaseEngine::TiDb => {
+            Box::new(MySqlDialect {})
+        }
         DatabaseEngine::Sqlite => Box::new(SQLiteDialect {}),
+        DatabaseEngine::ClickHouse => Box::new(ClickHouseDialect {}),
+        DatabaseEngine::Mssql => Box::new(MsSqlDialect {}),
     }
 }
 
@@ -30,20 +36,30 @@ pub fn is_keyword(word: &str, engine: DatabaseEngine) -> bool {
     let upper = word.to_ascii_uppercase();
     COMMON_KEYWORDS.contains(&upper.as_str())
         || match engine {
-            DatabaseEngine::Postgres => POSTGRES_KEYWORDS.contains(&upper.as_str()),
-            DatabaseEngine::MySql | DatabaseEngine::MariaDb => {
+            DatabaseEngine::Postgres | DatabaseEngine::CockroachDb => {
+                POSTGRES_KEYWORDS.contains(&upper.as_str())
+            }
+            DatabaseEngine::MySql | DatabaseEngine::MariaDb | DatabaseEngine::TiDb => {
                 MYSQL_KEYWORDS.contains(&upper.as_str())
             }
             DatabaseEngine::Sqlite => SQLITE_KEYWORDS.contains(&upper.as_str()),
+            DatabaseEngine::ClickHouse => CLICKHOUSE_KEYWORDS.contains(&upper.as_str()),
+            DatabaseEngine::Mssql => MSSQL_KEYWORDS.contains(&upper.as_str()),
         }
 }
 
 pub fn keywords_for(engine: DatabaseEngine) -> Vec<&'static str> {
     let mut list = COMMON_KEYWORDS.to_vec();
     match engine {
-        DatabaseEngine::Postgres => list.extend_from_slice(POSTGRES_KEYWORDS),
-        DatabaseEngine::MySql | DatabaseEngine::MariaDb => list.extend_from_slice(MYSQL_KEYWORDS),
+        DatabaseEngine::Postgres | DatabaseEngine::CockroachDb => {
+            list.extend_from_slice(POSTGRES_KEYWORDS)
+        }
+        DatabaseEngine::MySql | DatabaseEngine::MariaDb | DatabaseEngine::TiDb => {
+            list.extend_from_slice(MYSQL_KEYWORDS)
+        }
         DatabaseEngine::Sqlite => list.extend_from_slice(SQLITE_KEYWORDS),
+        DatabaseEngine::ClickHouse => list.extend_from_slice(CLICKHOUSE_KEYWORDS),
+        DatabaseEngine::Mssql => list.extend_from_slice(MSSQL_KEYWORDS),
     }
     list
 }
@@ -51,9 +67,15 @@ pub fn keywords_for(engine: DatabaseEngine) -> Vec<&'static str> {
 pub fn functions_for(engine: DatabaseEngine) -> Vec<(&'static str, &'static str)> {
     let mut list = COMMON_FUNCTIONS.to_vec();
     match engine {
-        DatabaseEngine::Postgres => list.extend_from_slice(POSTGRES_FUNCTIONS),
-        DatabaseEngine::MySql | DatabaseEngine::MariaDb => list.extend_from_slice(MYSQL_FUNCTIONS),
+        DatabaseEngine::Postgres | DatabaseEngine::CockroachDb => {
+            list.extend_from_slice(POSTGRES_FUNCTIONS)
+        }
+        DatabaseEngine::MySql | DatabaseEngine::MariaDb | DatabaseEngine::TiDb => {
+            list.extend_from_slice(MYSQL_FUNCTIONS)
+        }
         DatabaseEngine::Sqlite => list.extend_from_slice(SQLITE_FUNCTIONS),
+        DatabaseEngine::ClickHouse => list.extend_from_slice(CLICKHOUSE_FUNCTIONS),
+        DatabaseEngine::Mssql => list.extend_from_slice(MSSQL_FUNCTIONS),
     }
     list
 }
@@ -203,4 +225,81 @@ const SQLITE_FUNCTIONS: &[(&str, &str)] = &[
     ("SQLITE_VERSION", "SQLITE_VERSION() -> text"),
     ("CHANGES", "CHANGES() -> integer"),
     ("LAST_INSERT_ROWID", "LAST_INSERT_ROWID() -> integer"),
+];
+
+const CLICKHOUSE_KEYWORDS: &[&str] = &[
+    "ENGINE",
+    "MERGETREE",
+    "REPLACINGMERGETREE",
+    "SUMMINGMERGETREE",
+    "AGGREGATINGMERGETREE",
+    "SETTINGS",
+    "PREWHERE",
+    "FINAL",
+    "SAMPLE",
+    "ARRAY",
+    "TUPLE",
+    "LOWCARDINALITY",
+    "NULLABLE",
+    "FORMAT",
+    "TTL",
+    "CODEC",
+    "MATERIALIZED",
+    "OPTIMIZE",
+    "SYSTEM",
+    "CLUSTER",
+];
+
+const MSSQL_KEYWORDS: &[&str] = &[
+    "TOP",
+    "NOLOCK",
+    "IDENTITY",
+    "NVARCHAR",
+    "VARCHAR",
+    "DATETIME2",
+    "UNIQUEIDENTIFIER",
+    "BIT",
+    "MONEY",
+    "EXEC",
+    "EXECUTE",
+    "GO",
+    "MERGE",
+    "OUTPUT",
+    "APPLY",
+    "CROSS",
+    "OUTER",
+    "TRY",
+    "CATCH",
+    "DECLARE",
+    "FETCH",
+    "NEXT",
+    "ROWS",
+    "ONLY",
+];
+
+const CLICKHOUSE_FUNCTIONS: &[(&str, &str)] = &[
+    ("toDate", "toDate(expr) -> Date"),
+    ("toDateTime", "toDateTime(expr) -> DateTime"),
+    ("toStartOfHour", "toStartOfHour(dt) -> DateTime"),
+    ("toStartOfDay", "toStartOfDay(dt) -> DateTime"),
+    ("uniqExact", "uniqExact(expr) -> UInt64"),
+    ("quantile", "quantile(level)(expr)"),
+    ("groupArray", "groupArray(expr) -> Array"),
+    ("arrayJoin", "arrayJoin(arr)"),
+    ("JSONExtractString", "JSONExtractString(json, path) -> String"),
+    ("currentDatabase", "currentDatabase() -> String"),
+    ("version", "version() -> String"),
+];
+
+const MSSQL_FUNCTIONS: &[(&str, &str)] = &[
+    ("ISNULL", "ISNULL(expr, replacement)"),
+    ("GETDATE", "GETDATE() -> datetime"),
+    ("SYSUTCDATETIME", "SYSUTCDATETIME() -> datetime2"),
+    ("DATEADD", "DATEADD(datepart, number, date)"),
+    ("DATEDIFF", "DATEDIFF(datepart, startdate, enddate)"),
+    ("CONVERT", "CONVERT(data_type, expression[, style])"),
+    ("STRING_AGG", "STRING_AGG(expression, separator)"),
+    ("JSON_VALUE", "JSON_VALUE(expression, path)"),
+    ("DB_NAME", "DB_NAME() -> nvarchar"),
+    ("SCHEMA_NAME", "SCHEMA_NAME() -> nvarchar"),
 ];

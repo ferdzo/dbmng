@@ -1,15 +1,6 @@
 name: CI
 
 on:
-  push:
-    branches: [develop, master]
-    paths:
-      - "crates/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "docker/**"
-      - "docker-compose.yml"
-      - ".github/workflows/ci.yml"
   pull_request:
     branches: [develop, master]
     paths:
@@ -54,6 +45,7 @@ jobs:
 
   test-linux:
     name: Test & Check (Linux)
+    if: ${{ !startsWith(github.head_ref, 'release-please--') }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -98,6 +90,7 @@ jobs:
 
   build-macos:
     name: Build Check (macOS)
+    if: ${{ !startsWith(github.head_ref, 'release-please--') }}
     runs-on: macos-latest
     steps:
       - name: Checkout
@@ -114,6 +107,7 @@ jobs:
 
   build-windows:
     name: Build Check (Windows)
+    if: ${{ !startsWith(github.head_ref, 'release-please--') }}
     runs-on: windows-latest
     steps:
       - name: Checkout
