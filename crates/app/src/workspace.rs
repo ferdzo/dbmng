@@ -62,8 +62,32 @@ gpui_kit::actions!(
         ToggleSidebar,
         ToggleResults,
         OpenCommandPalette,
+        QuitApp,
     ]
 );
+
+#[cfg(target_os = "macos")]
+const MOD_PREFIX: &str = "⌘";
+#[cfg(not(target_os = "macos"))]
+const MOD_PREFIX: &str = "Ctrl+";
+
+#[cfg(target_os = "macos")]
+const MOD_SHIFT_PREFIX: &str = "⌘⇧";
+#[cfg(not(target_os = "macos"))]
+const MOD_SHIFT_PREFIX: &str = "Ctrl+Shift+";
+
+#[cfg(target_os = "macos")]
+const ENTER_LABEL: &str = "⏎";
+#[cfg(not(target_os = "macos"))]
+const ENTER_LABEL: &str = "Enter";
+
+fn mod_key(key: &str) -> String {
+    format!("{MOD_PREFIX}{key}")
+}
+
+fn mod_shift_key(key: &str) -> String {
+    format!("{MOD_SHIFT_PREFIX}{key}")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TopMenu {
@@ -480,8 +504,10 @@ impl DbmngWorkspace {
         if ws_state.tabs.is_empty() {
             workspace.add_tab(
                 "Query 1".into(),
-                "-- Starter query — connect to a database in the sidebar, then press Ctrl+Enter to run\nSELECT 1 AS hello;\n"
-                    .into(),
+                format!(
+                    "-- Starter query — connect to a database in the sidebar, then press {} to run\nSELECT 1 AS hello;\n",
+                    mod_key(ENTER_LABEL)
+                ),
                 window,
                 cx,
             );
@@ -2915,7 +2941,7 @@ impl DbmngWorkspace {
         entries.extend([
             PaletteEntry {
                 label: "New Query Tab".into(),
-                detail: "Ctrl+T".into(),
+                detail: mod_key("T"),
                 badge: "CMD",
                 engine: None,
                 conn_status: None,
@@ -2923,7 +2949,7 @@ impl DbmngWorkspace {
             },
             PaletteEntry {
                 label: "New Database Connection".into(),
-                detail: "Ctrl+N".into(),
+                detail: mod_key("N"),
                 badge: "CMD",
                 engine: None,
                 conn_status: None,
@@ -2939,7 +2965,7 @@ impl DbmngWorkspace {
             },
             PaletteEntry {
                 label: "Toggle Dark / Light Theme".into(),
-                detail: "Ctrl+Shift+T".into(),
+                detail: mod_shift_key("T"),
                 badge: "CMD",
                 engine: None,
                 conn_status: None,
@@ -2947,7 +2973,7 @@ impl DbmngWorkspace {
             },
             PaletteEntry {
                 label: "Toggle Sidebar".into(),
-                detail: "Ctrl+B".into(),
+                detail: mod_key("B"),
                 badge: "CMD",
                 engine: None,
                 conn_status: None,
@@ -3404,7 +3430,7 @@ impl DbmngWorkspace {
 
         let item = |id: &'static str,
                     label: &'static str,
-                    shortcut: &'static str,
+                    shortcut: String,
                     action: Box<dyn Fn(&mut Self, &mut Window, &mut Context<Self>)>| {
             div()
                 .id(id)
@@ -3437,7 +3463,7 @@ impl DbmngWorkspace {
                     item(
                         "m-new-tab",
                         "New SQL Console",
-                        "Ctrl+T",
+                        mod_key("T"),
                         Box::new(|ws, window, cx| {
                             let n = ws.tabs.len() + 1;
                             ws.add_tab(format!("Query {n}"), String::new(), window, cx);
@@ -3449,7 +3475,7 @@ impl DbmngWorkspace {
                     item(
                         "m-open-file",
                         "Open SQL File...",
-                        "Ctrl+O",
+                        mod_key("O"),
                         Box::new(|ws, window, cx| ws.open_sql_file(window, cx)),
                     )
                     .into_any_element(),
@@ -3458,7 +3484,7 @@ impl DbmngWorkspace {
                     item(
                         "m-save",
                         "Save",
-                        "Ctrl+S",
+                        mod_key("S"),
                         Box::new(|ws, window, cx| ws.save_current_query(window, cx)),
                     )
                     .into_any_element(),
@@ -3467,7 +3493,7 @@ impl DbmngWorkspace {
                     item(
                         "m-save-as",
                         "Save As SQL File...",
-                        "Ctrl+Shift+S",
+                        mod_shift_key("S"),
                         Box::new(|ws, window, cx| {
                             let idx = ws.active_tab_idx;
                             ws.save_sql_file_as(idx, false, window, cx);
@@ -3479,7 +3505,7 @@ impl DbmngWorkspace {
                     item(
                         "m-close-tab",
                         "Close Tab",
-                        "Ctrl+W",
+                        mod_key("W"),
                         Box::new(|ws, window, cx| {
                             let idx = ws.active_tab_idx;
                             ws.close_tab(idx, window, cx);
@@ -3491,7 +3517,7 @@ impl DbmngWorkspace {
                     item(
                         "m-reopen",
                         "Reopen Closed Tab",
-                        "Ctrl+Shift+T",
+                        mod_shift_key("T"),
                         Box::new(|ws, window, cx| ws.reopen_closed_tab(window, cx)),
                     )
                     .into_any_element(),
@@ -3500,7 +3526,7 @@ impl DbmngWorkspace {
                     item(
                         "m-close-all",
                         "Close All Tabs",
-                        "",
+                        String::new(),
                         Box::new(|ws, window, cx| ws.close_all_tabs(window, cx)),
                     )
                     .into_any_element(),
@@ -3511,7 +3537,7 @@ impl DbmngWorkspace {
                     item(
                         "m-toggle-sb",
                         "Toggle Database Explorer",
-                        "Ctrl+B",
+                        mod_key("B"),
                         Box::new(|ws, _, cx| {
                             ws.sidebar_open = !ws.sidebar_open;
                             cx.notify();
@@ -3523,7 +3549,7 @@ impl DbmngWorkspace {
                     item(
                         "m-toggle-res",
                         "Toggle Results Panel",
-                        "Ctrl+J",
+                        mod_key("J"),
                         Box::new(|ws, _, cx| {
                             ws.results_open = !ws.results_open;
                             cx.notify();
@@ -3535,7 +3561,7 @@ impl DbmngWorkspace {
                     item(
                         "m-cmd-pal",
                         "Command Palette",
-                        "Ctrl+K",
+                        mod_key("K"),
                         Box::new(|ws, window, cx| ws.open_command_palette(window, cx)),
                     )
                     .into_any_element(),
@@ -3544,7 +3570,7 @@ impl DbmngWorkspace {
                     item(
                         "m-theme",
                         "Toggle Dark / Light Theme",
-                        "",
+                        String::new(),
                         Box::new(|ws, window, cx| ws.toggle_theme(window, cx)),
                     )
                     .into_any_element(),
@@ -3555,7 +3581,7 @@ impl DbmngWorkspace {
                     item(
                         "m-new-conn",
                         "New Connection...",
-                        "Ctrl+N",
+                        mod_key("N"),
                         Box::new(|ws, window, cx| ws.open_connection_modal(None, window, cx)),
                     )
                     .into_any_element(),
@@ -3564,7 +3590,7 @@ impl DbmngWorkspace {
                     item(
                         "m-refresh-cat",
                         "Refresh Metadata",
-                        "",
+                        String::new(),
                         Box::new(|ws, _, cx| ws.refresh_active_catalog(cx)),
                     )
                     .into_any_element(),
@@ -3575,7 +3601,7 @@ impl DbmngWorkspace {
                     item(
                         "m-run-stmt",
                         "Run Statement at Cursor",
-                        "Ctrl+Enter",
+                        mod_key(ENTER_LABEL),
                         Box::new(|ws, _, cx| ws.run_statement_at_cursor(cx)),
                     )
                     .into_any_element(),
@@ -3584,7 +3610,7 @@ impl DbmngWorkspace {
                     item(
                         "m-run-all",
                         "Run All Statements",
-                        "Ctrl+Shift+Enter",
+                        mod_shift_key(ENTER_LABEL),
                         Box::new(|ws, _, cx| ws.run_all_statements(cx)),
                     )
                     .into_any_element(),
@@ -3593,7 +3619,7 @@ impl DbmngWorkspace {
                     item(
                         "m-select-stmt",
                         "Select Current Statement",
-                        "Ctrl+Shift+L",
+                        mod_shift_key("L"),
                         Box::new(|ws, _, cx| ws.select_current_statement(cx)),
                     )
                     .into_any_element(),
@@ -3602,7 +3628,7 @@ impl DbmngWorkspace {
                     item(
                         "m-cancel",
                         "Cancel Running Query",
-                        "Esc",
+                        "Esc".into(),
                         Box::new(|ws, _, cx| ws.cancel_active_query(cx)),
                     )
                     .into_any_element(),
@@ -3611,7 +3637,7 @@ impl DbmngWorkspace {
                     item(
                         "m-export",
                         "Export Result to CSV",
-                        "",
+                        String::new(),
                         Box::new(|ws, _, cx| ws.export_csv(cx)),
                     )
                     .into_any_element(),
@@ -3643,7 +3669,7 @@ impl DbmngWorkspace {
 
         let rail_btn = |id: &'static str,
                         icon: IconName,
-                        label: &'static str,
+                        label: SharedString,
                         active: bool,
                         on_click: Box<dyn Fn(&mut Self, &ClickEvent, &mut Window, &mut Context<Self>)>| {
             div()
@@ -3656,7 +3682,7 @@ impl DbmngWorkspace {
                 .flex()
                 .items_center()
                 .justify_center()
-                .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+                .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
                 .focus(|s| s.border_1().border_color(p.accent))
                 .when(active, |el| {
                     el.border_l_2()
@@ -3697,7 +3723,7 @@ impl DbmngWorkspace {
                     .child(rail_btn(
                         "act-explorer",
                         IconName::Database,
-                        "Database Explorer (Ctrl+B)",
+                        format!("Database Explorer ({})", mod_key("B")).into(),
                         self.sidebar_open && self.activity == ActivityView::Explorer,
                         Box::new(|this, _, window, cx| {
                             if this.activity == ActivityView::Explorer {
@@ -3715,7 +3741,7 @@ impl DbmngWorkspace {
                     .child(rail_btn(
                         "act-saved",
                         IconName::Bookmark,
-                        "Saved Queries",
+                        "Saved Queries".into(),
                         self.sidebar_open && self.activity == ActivityView::Saved,
                         Box::new(|this, _, window, cx| {
                             if this.activity == ActivityView::Saved {
@@ -3733,7 +3759,7 @@ impl DbmngWorkspace {
                     .child(rail_btn(
                         "act-history",
                         IconName::Clock,
-                        "Query History",
+                        "Query History".into(),
                         self.sidebar_open && self.activity == ActivityView::History,
                         Box::new(|this, _, window, cx| {
                             if this.activity == ActivityView::History {
@@ -3751,7 +3777,7 @@ impl DbmngWorkspace {
                     .child(rail_btn(
                         "act-search",
                         IconName::Search,
-                        "Command Palette (Ctrl+K)",
+                        format!("Command Palette ({})", mod_key("K")).into(),
                         self.palette_open,
                         Box::new(|this, _, window, cx| {
                             this.open_command_palette(window, cx);
@@ -3767,9 +3793,9 @@ impl DbmngWorkspace {
                         IconName::Moon
                     },
                     if p.is_dark {
-                        "Switch to Light Theme"
+                        "Switch to Light Theme".into()
                     } else {
-                        "Switch to Dark Theme"
+                        "Switch to Dark Theme".into()
                     },
                     false,
                     Box::new(|this, _, window, cx| {
@@ -3832,7 +3858,7 @@ impl DbmngWorkspace {
                                         .ghost()
                                         .xsmall()
                                         .icon(IconName::Plus)
-                                        .tooltip("New Connection (Ctrl+N)")
+                                        .tooltip(format!("New Connection ({})", mod_key("N")))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.open_connection_modal(None, window, cx);
                                         })),
@@ -4555,7 +4581,10 @@ impl DbmngWorkspace {
                     div()
                         .text_size(px(11.5))
                         .text_color(p.fg_muted)
-                        .child("Press Ctrl+S in any SQL tab to save a query here."),
+                        .child(format!(
+                            "Press {} in any SQL tab to save a query here.",
+                            mod_key("S")
+                        )),
                 )
                 .into_any_element();
         }
@@ -4817,17 +4846,17 @@ impl DbmngWorkspace {
         } else {
             "Select and connect a database for this tab to run SQL"
         };
-        let run_tooltip: &'static str = if !can_execute {
-            disabled_reason
+        let run_tooltip: String = if !can_execute {
+            disabled_reason.to_string()
         } else if has_selection {
-            "Run selected SQL (Ctrl+Enter)"
+            format!("Run selected SQL ({})", mod_key(ENTER_LABEL))
         } else {
-            "Run statement at cursor (Ctrl+Enter)"
+            format!("Run statement at cursor ({})", mod_key(ENTER_LABEL))
         };
-        let run_all_tooltip: &'static str = if !can_execute {
-            disabled_reason
+        let run_all_tooltip: String = if !can_execute {
+            disabled_reason.to_string()
         } else {
-            "Run entire SQL script (Ctrl+Shift+Enter)"
+            format!("Run entire SQL script ({})", mod_shift_key(ENTER_LABEL))
         };
 
         div()
@@ -5055,7 +5084,7 @@ impl DbmngWorkspace {
                                 .ghost()
                                 .xsmall()
                                 .icon(IconName::Plus)
-                                .tooltip("New Query Tab (Ctrl+T)")
+                                .tooltip(format!("New Query Tab ({})", mod_key("T")))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     let n = this.tabs.len() + 1;
                                     this.add_tab(format!("Query {n}"), String::new(), window, cx);
@@ -5104,7 +5133,7 @@ impl DbmngWorkspace {
                                     })
                                     .focus(|s| s.border_1().border_color(p.accent))
                                     .tooltip(move |window, cx| {
-                                        Tooltip::new(run_tooltip).build(window, cx)
+                                        Tooltip::new(run_tooltip.clone()).build(window, cx)
                                     })
                                     .flex()
                                     .items_center()
@@ -5140,7 +5169,7 @@ impl DbmngWorkspace {
                                     })
                                     .focus(|s| s.border_1().border_color(p.accent))
                                     .tooltip(move |window, cx| {
-                                        Tooltip::new(run_all_tooltip).build(window, cx)
+                                        Tooltip::new(run_all_tooltip.clone()).build(window, cx)
                                     })
                                     .flex()
                                     .items_center()
@@ -5183,7 +5212,10 @@ impl DbmngWorkspace {
                                     .xsmall()
                                     .icon(IconName::Save)
                                     .label("Save")
-                                    .tooltip("Save query to Saved Queries (Ctrl+S)")
+                                    .tooltip(format!(
+                                        "Save query to Saved Queries ({})",
+                                        mod_key("S")
+                                    ))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.save_current_query(window, cx);
                                     })),
@@ -5988,7 +6020,7 @@ impl DbmngWorkspace {
                                     .ghost()
                                     .xsmall()
                                     .icon(IconName::X)
-                                    .tooltip("Hide Results Panel (Ctrl+J)")
+                                    .tooltip(format!("Hide Results Panel ({})", mod_key("J")))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.results_open = false;
                                         this.persist_workspace_state(cx);
@@ -6007,31 +6039,34 @@ impl DbmngWorkspace {
                             IconName::Play,
                             p.fg_muted,
                             "No results yet",
-                            "Press Ctrl+Enter to run the statement at cursor, or double-click a table in the sidebar.",
+                            format!(
+                                "Press {} to run the statement at cursor, or double-click a table in the sidebar.",
+                                mod_key(ENTER_LABEL)
+                            ),
                         ),
                         ExecutionStatus::Running => (
                             IconName::Clock,
                             p.accent,
                             "Executing query...",
-                            "Streaming rows from database server. Press Esc to cancel.",
+                            "Streaming rows from database server. Press Esc to cancel.".to_string(),
                         ),
                         ExecutionStatus::Cancelled => (
                             IconName::Square,
                             p.warning,
                             "Query cancelled",
-                            "Execution was stopped before returning rows.",
+                            "Execution was stopped before returning rows.".to_string(),
                         ),
                         ExecutionStatus::Completed => (
                             IconName::Check,
                             p.success,
                             "Statement completed",
-                            "The command succeeded with no result rows to display.",
+                            "The command succeeded with no result rows to display.".to_string(),
                         ),
                         ExecutionStatus::Failed => (
                             IconName::CircleAlert,
                             p.error,
                             "Query failed",
-                            "Open the Messages tab to inspect the database error.",
+                            "Open the Messages tab to inspect the database error.".to_string(),
                         ),
                     };
                     div()
@@ -7106,6 +7141,9 @@ impl Render for DbmngWorkspace {
             .on_action(cx.listener(|this, _: &OpenCommandPalette, window, cx| {
                 this.open_command_palette(window, cx);
             }))
+            .on_action(cx.listener(|_, _: &QuitApp, _, cx| {
+                cx.quit();
+            }))
             .relative()
             .size_full()
             .bg(p.canvas)
@@ -7214,33 +7252,41 @@ impl Render for DbmngWorkspace {
 }
 
 pub fn bind_workspace_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("ctrl-enter", RunStatement, None),
-        KeyBinding::new("cmd-enter", RunStatement, None),
-        KeyBinding::new("ctrl-shift-enter", RunAll, None),
-        KeyBinding::new("cmd-shift-enter", RunAll, None),
-        KeyBinding::new("ctrl-shift-l", SelectStatement, None),
-        KeyBinding::new("cmd-shift-l", SelectStatement, None),
-        KeyBinding::new("escape", CancelQuery, None),
-        KeyBinding::new("ctrl-t", NewTab, None),
-        KeyBinding::new("cmd-t", NewTab, None),
-        KeyBinding::new("ctrl-w", CloseTab, None),
-        KeyBinding::new("cmd-w", CloseTab, None),
-        KeyBinding::new("ctrl-shift-t", ReopenClosedTab, None),
-        KeyBinding::new("cmd-shift-t", ReopenClosedTab, None),
-        KeyBinding::new("ctrl-o", OpenSqlFile, None),
-        KeyBinding::new("cmd-o", OpenSqlFile, None),
-        KeyBinding::new("ctrl-s", SaveQueryAction, None),
-        KeyBinding::new("cmd-s", SaveQueryAction, None),
-        KeyBinding::new("ctrl-shift-s", SaveSqlFileAs, None),
-        KeyBinding::new("cmd-shift-s", SaveSqlFileAs, None),
-        KeyBinding::new("ctrl-n", NewConnection, None),
-        KeyBinding::new("cmd-n", NewConnection, None),
-        KeyBinding::new("ctrl-b", ToggleSidebar, None),
-        KeyBinding::new("cmd-b", ToggleSidebar, None),
-        KeyBinding::new("ctrl-j", ToggleResults, None),
-        KeyBinding::new("cmd-j", ToggleResults, None),
-        KeyBinding::new("ctrl-k", OpenCommandPalette, None),
-        KeyBinding::new("cmd-k", OpenCommandPalette, None),
-    ]);
+    // Bind globally (`None`) AND inside `Some("Input")` so workspace shortcuts (especially
+    // `cmd-enter` / `ctrl-enter` and `cmd-k`) win even when focus is inside the SQL editor
+    // where `gpui-base` otherwise intercepts `cmd-enter` / `ctrl-enter`.
+    for context in [None, Some("Input")] {
+        cx.bind_keys([
+            KeyBinding::new("ctrl-enter", RunStatement, context),
+            KeyBinding::new("cmd-enter", RunStatement, context),
+            KeyBinding::new("ctrl-shift-enter", RunAll, context),
+            KeyBinding::new("cmd-shift-enter", RunAll, context),
+            KeyBinding::new("ctrl-shift-l", SelectStatement, context),
+            KeyBinding::new("cmd-shift-l", SelectStatement, context),
+            KeyBinding::new("ctrl-t", NewTab, context),
+            KeyBinding::new("cmd-t", NewTab, context),
+            KeyBinding::new("ctrl-w", CloseTab, context),
+            KeyBinding::new("cmd-w", CloseTab, context),
+            KeyBinding::new("ctrl-shift-t", ReopenClosedTab, context),
+            KeyBinding::new("cmd-shift-t", ReopenClosedTab, context),
+            KeyBinding::new("ctrl-o", OpenSqlFile, context),
+            KeyBinding::new("cmd-o", OpenSqlFile, context),
+            KeyBinding::new("ctrl-s", SaveQueryAction, context),
+            KeyBinding::new("cmd-s", SaveQueryAction, context),
+            KeyBinding::new("ctrl-shift-s", SaveSqlFileAs, context),
+            KeyBinding::new("cmd-shift-s", SaveSqlFileAs, context),
+            KeyBinding::new("ctrl-n", NewConnection, context),
+            KeyBinding::new("cmd-n", NewConnection, context),
+            KeyBinding::new("ctrl-b", ToggleSidebar, context),
+            KeyBinding::new("cmd-b", ToggleSidebar, context),
+            KeyBinding::new("ctrl-j", ToggleResults, context),
+            KeyBinding::new("cmd-j", ToggleResults, context),
+            KeyBinding::new("ctrl-k", OpenCommandPalette, context),
+            KeyBinding::new("cmd-k", OpenCommandPalette, context),
+            KeyBinding::new("ctrl-shift-p", OpenCommandPalette, context),
+            KeyBinding::new("cmd-shift-p", OpenCommandPalette, context),
+            KeyBinding::new("cmd-q", QuitApp, context),
+        ]);
+    }
+    cx.bind_keys([KeyBinding::new("escape", CancelQuery, None)]);
 }
