@@ -2010,6 +2010,11 @@ impl DbmngWorkspace {
         let Some(live) = self.live_connections.get(&conn_id) else {
             return;
         };
+        // Only prefetch SQL table columns for SQL engines (avoids firing hundreds of
+        // per-key metadata calls when expanding a Redis/Valkey key prefix).
+        if !live.session.capabilities().is_sql() {
+            return;
+        }
         let session = Arc::clone(&live.session);
         let rt = Arc::clone(&self.runtime);
 
@@ -2268,6 +2273,36 @@ impl DbmngWorkspace {
         current != Some(database)
     }
 
+    fn browse_redis_prefix(
+        &mut self,
+        conn_id: Uuid,
+        database: String,
+        prefix: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let engine = self
+            .connections
+            .iter()
+            .find(|c| c.id == conn_id)
+            .map(|c| c.engine)
+            .unwrap_or(DatabaseEngine::Redis);
+        let (title, cmd) = match prefix.as_deref() {
+            Some(p) if !p.is_empty() && p != "(root)" => (
+                format!("{p}:*"),
+                format!("SCAN 0 MATCH \"{p}:*\" COUNT 100"),
+            ),
+            _ => (format!("{database} keys"), "SCAN 0 COUNT 100".to_string()),
+        };
+        self.add_tab(title, cmd.clone(), window, cx);
+        if let Some(tab) = self.tabs.last_mut() {
+            tab.connection_id = Some(conn_id);
+            tab.diagnostics = diagnose(&cmd, engine);
+        }
+        self.sync_completion_state();
+        self.execute_sql(cmd, cx);
+    }
+
     fn browse_table(
         &mut self,
         conn_id: Uuid,
@@ -2283,18 +2318,44 @@ impl DbmngWorkspace {
             .find(|c| c.id == conn_id)
             .map(|c| c.engine)
             .unwrap_or_else(|| self.active_engine());
-        let sql = build_table_browse_query(
-            engine,
-            Some(&namespace),
-            &table,
-            self.preferences.page_size,
-            0,
-            None,
-            None,
-        );
+        let sql = if engine.query_language() == dbmng_database::QueryLanguage::RedisCommand {
+            let key_type = self.live_connections.get(&conn_id).and_then(|live| {
+                live.catalog
+                    .get_tables(&database, &namespace)
+                    .and_then(|ts| ts.iter().find(|t| t.name == table))
+                    .and_then(|t| t.comment.as_deref())
+                    .or_else(|| {
+                        live.catalog
+                            .get_table_details(&database, &namespace, &table)
+                            .and_then(|d| d.columns.first().map(|c| c.data_type.as_str()))
+                    })
+                    .map(str::to_string)
+            });
+            let quoted = engine.quote_identifier(&table);
+            match key_type.as_deref() {
+                Some("hash") => format!("HGETALL {quoted}"),
+                Some("list") => format!("LRANGE {quoted} 0 99"),
+                Some("set") => format!("SMEMBERS {quoted}"),
+                Some("zset") => format!("ZRANGE {quoted} 0 99 WITHSCORES"),
+                Some("stream") => format!("XRANGE {quoted} - + COUNT 100"),
+                Some("ReJSON-RL" | "json") => format!("JSON.GET {quoted}"),
+                _ => format!("GET {quoted}"),
+            }
+        } else {
+            build_table_browse_query(
+                engine,
+                Some(&namespace),
+                &table,
+                self.preferences.page_size,
+                0,
+                None,
+                None,
+            )
+        };
         self.add_tab(table, sql.clone(), window, cx);
         if let Some(tab) = self.tabs.last_mut() {
             tab.connection_id = Some(conn_id);
+            tab.diagnostics = diagnose(&sql, engine);
         }
         self.sync_completion_state();
         if self.needs_tab_db_switch(conn_id, &database) {
@@ -4424,8 +4485,10 @@ impl DbmngWorkspace {
                             let v1 = view_db.clone();
                             let v2 = view_db.clone();
                             let v3 = view_db.clone();
+                            let v4 = view_db.clone();
                             let dbt = db_t.clone();
                             let dbc = db_copy.clone();
+                            let db_console = db_copy.clone();
                             menu.item(
                                 PopupMenuItem::new(if db_expanded { "Collapse" } else { "Expand" })
                                     .on_click(move |_, _, cx| {
@@ -4434,6 +4497,30 @@ impl DbmngWorkspace {
                                         });
                                     }),
                             )
+                            .item(PopupMenuItem::new("New Query Console").on_click(
+                                move |_, window, cx| {
+                                    let _ = v4.update(cx, |ws, cx| {
+                                        ws.add_tab(
+                                            format!("{db_console} console"),
+                                            String::new(),
+                                            window,
+                                            cx,
+                                        );
+                                        if let Some(tab) = ws.tabs.last_mut() {
+                                            tab.connection_id = Some(conn_id);
+                                        }
+                                        ws.sync_completion_state();
+                                        if ws.needs_tab_db_switch(conn_id, &db_console) {
+                                            ws.switch_tab_database_and_run(
+                                                conn_id,
+                                                db_console.clone(),
+                                                None,
+                                                cx,
+                                            );
+                                        }
+                                    });
+                                },
+                            ))
                             .item(PopupMenuItem::new("Refresh Catalog").on_click(
                                 move |_, _, cx| {
                                     let _ = v2.update(cx, |ws, cx| {
@@ -4493,6 +4580,8 @@ impl DbmngWorkspace {
                                     self.selected_tree_key.as_deref() == Some(ns_key.as_str());
                                 let db_c = db_name.clone();
                                 let ns_c = ns_name.clone();
+                                let is_redis = live.config.engine.query_language()
+                                    == dbmng_database::QueryLanguage::RedisCommand;
 
                                 nodes.push(
                                     div()
@@ -4514,14 +4603,26 @@ impl DbmngWorkspace {
                                         .flex()
                                         .items_center()
                                         .gap(px(6.0))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.toggle_expand_namespace(
-                                                conn_id,
-                                                db_c.clone(),
-                                                ns_c.clone(),
-                                                cx,
-                                            );
-                                        }))
+                                        .on_click(cx.listener(
+                                            move |this, ev: &ClickEvent, window, cx| {
+                                                if is_redis && ev.click_count() >= 2 {
+                                                    this.browse_redis_prefix(
+                                                        conn_id,
+                                                        db_c.clone(),
+                                                        Some(ns_c.clone()),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                } else {
+                                                    this.toggle_expand_namespace(
+                                                        conn_id,
+                                                        db_c.clone(),
+                                                        ns_c.clone(),
+                                                        cx,
+                                                    );
+                                                }
+                                            },
+                                        ))
                                         .child(
                                             Icon::new(if ns_expanded {
                                                 IconName::ChevronDown
@@ -4618,6 +4719,8 @@ impl DbmngWorkspace {
         let (icon, icon_color) = match tbl.kind {
             TableKind::Table => (IconName::Table2, p.accent),
             TableKind::View | TableKind::MaterializedView => (IconName::Eye, p.info),
+            TableKind::Key => (IconName::KeyRound, p.accent),
+            TableKind::Collection => (IconName::Folder, p.accent),
         };
 
         let group_name: SharedString = format!("tbl-row-{conn_id}-{db_name}-{ns_name}-{t_name}").into();
@@ -4685,8 +4788,26 @@ impl DbmngWorkspace {
                         .text_size(px(12.5))
                         .text_color(p.fg_primary)
                         .truncate()
-                        .child(t_name.clone()),
+                        .child(if tbl.kind == TableKind::Key {
+                            t_name
+                                .strip_prefix(&format!("{ns_name}:"))
+                                .unwrap_or(&t_name)
+                                .to_string()
+                        } else {
+                            t_name.clone()
+                        }),
                 )
+                .when(tbl.kind == TableKind::Key, |el| {
+                    el.when_some(tbl.comment.clone(), |el, key_type| {
+                        el.child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(p.fg_muted)
+                                .flex_shrink_0()
+                                .child(key_type),
+                        )
+                    })
+                })
                 // Hover-revealed quick inspect (Structure & DDL) & browse icons (zero layout shift)
                 .child(
                     div()
@@ -5607,8 +5728,11 @@ impl DbmngWorkspace {
                                         this.save_current_query(window, cx);
                                     })),
                             )
-                            // Grouped, state-aware transaction controls
-                            .when_some(active_live, |el, live| {
+                            // Grouped, state-aware transaction controls (hidden for engines without SQL transactions)
+                            .when_some(
+                                active_live
+                                    .filter(|l| l.session.capabilities().supports_transactions),
+                                |el, live| {
                                 let tx_state = live
                                     .session_info
                                     .as_ref()

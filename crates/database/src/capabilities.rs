@@ -1,5 +1,15 @@
 use serde::{Deserialize, Serialize};
 
+/// Query language spoken by an engine so the editor, splitter, diagnostics,
+/// read-only guard, and result browser adapt cleanly to SQL and NoSQL engines alike.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum QueryLanguage {
+    #[default]
+    Sql,
+    RedisCommand,
+}
+
 /// Describes how a database engine organizes databases and namespaces (schemas).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NamespaceModel {
@@ -13,6 +23,7 @@ pub enum NamespaceModel {
 /// adapt cleanly without scattering engine-specific conditionals.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DatabaseCapabilities {
+    pub query_language: QueryLanguage,
     pub namespace_model: NamespaceModel,
     pub supports_query_cancellation: bool,
     pub supports_transactions: bool,
@@ -27,8 +38,13 @@ pub struct DatabaseCapabilities {
 }
 
 impl DatabaseCapabilities {
+    pub fn is_sql(&self) -> bool {
+        self.query_language == QueryLanguage::Sql
+    }
+
     pub fn postgres() -> Self {
         Self {
+            query_language: QueryLanguage::Sql,
             namespace_model: NamespaceModel::DatabaseAndSchema,
             supports_query_cancellation: true,
             supports_transactions: true,
@@ -45,6 +61,7 @@ impl DatabaseCapabilities {
 
     pub fn mysql() -> Self {
         Self {
+            query_language: QueryLanguage::Sql,
             namespace_model: NamespaceModel::DatabaseAsSchema,
             supports_query_cancellation: true,
             supports_transactions: true,
@@ -61,6 +78,7 @@ impl DatabaseCapabilities {
 
     pub fn mariadb() -> Self {
         Self {
+            query_language: QueryLanguage::Sql,
             namespace_model: NamespaceModel::DatabaseAsSchema,
             supports_query_cancellation: true,
             supports_transactions: true,
@@ -77,6 +95,7 @@ impl DatabaseCapabilities {
 
     pub fn sqlite() -> Self {
         Self {
+            query_language: QueryLanguage::Sql,
             namespace_model: NamespaceModel::DatabaseAsSchema,
             supports_query_cancellation: true,
             supports_transactions: true,
@@ -108,6 +127,7 @@ impl DatabaseCapabilities {
 
     pub fn clickhouse() -> Self {
         Self {
+            query_language: QueryLanguage::Sql,
             namespace_model: NamespaceModel::DatabaseAsSchema,
             supports_query_cancellation: true,
             supports_transactions: false,
@@ -124,6 +144,7 @@ impl DatabaseCapabilities {
 
     pub fn mssql() -> Self {
         Self {
+            query_language: QueryLanguage::Sql,
             namespace_model: NamespaceModel::DatabaseAndSchema,
             supports_query_cancellation: false,
             supports_transactions: true,
@@ -135,6 +156,23 @@ impl DatabaseCapabilities {
             supports_procedures: true,
             supports_explain: false,
             identifier_quote: '[',
+        }
+    }
+
+    pub fn redis() -> Self {
+        Self {
+            query_language: QueryLanguage::RedisCommand,
+            namespace_model: NamespaceModel::DatabaseAndSchema,
+            supports_query_cancellation: false,
+            supports_transactions: false,
+            supports_savepoints: false,
+            supports_returning: false,
+            supports_views: false,
+            supports_materialized_views: false,
+            supports_functions: false,
+            supports_procedures: false,
+            supports_explain: false,
+            identifier_quote: '"',
         }
     }
 }

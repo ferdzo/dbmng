@@ -405,6 +405,9 @@ pub fn build_table_browse_query(
     order_by: Option<(&str, SortDirection)>,
     where_clause: Option<&str>,
 ) -> String {
+    if engine.query_language() == dbmng_database::QueryLanguage::RedisCommand {
+        return format!("GET {}", engine.quote_identifier(table));
+    }
     let qualified = match namespace {
         Some(ns) if !ns.is_empty() => format!(
             "{}.{}",

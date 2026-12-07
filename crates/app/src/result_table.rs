@@ -1,12 +1,52 @@
 use dbmng_database::DbValue;
-use dbmng_result_engine::{format_cell, ResultBuffer, SortDirection};
+use dbmng_result_engine::{ResultBuffer, SortDirection};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::theme::GraphitePalette;
+
+/// Fast bounded inline formatter for result grid cells.
+/// Never clones or shapes multi-KB text/JSON blobs during scrolling.
+fn format_inline_cell(value: &DbValue, max_chars: usize) -> String {
+    let truncate_inline = |s: &str| -> String {
+        let mut out = String::with_capacity(s.len().min(max_chars + 4));
+        let mut count = 0usize;
+        for ch in s.chars() {
+            if count >= max_chars {
+                out.push('…');
+                break;
+            }
+            match ch {
+                '\r' => continue,
+                '\n' => out.push_str(" ↵ "),
+                c => out.push(c),
+            }
+            count += 1;
+        }
+        out
+    };
+
+    match value {
+        DbValue::Null => "NULL".to_string(),
+        DbValue::Text(s) => truncate_inline(s),
+        DbValue::Bytes(b) => {
+            let preview_bytes = b.len().min(32);
+            let mut out = String::with_capacity(2 + preview_bytes * 2 + 16);
+            out.push_str("0x");
+            for byte in &b[..preview_bytes] {
+                use std::fmt::Write;
+                let _ = write!(&mut out, "{byte:02X}");
+            }
+            if b.len() > preview_bytes {
+                out.push_str(&format!("… ({} B)", b.len()));
+            }
+            out
+        }
+        other => truncate_inline(&other.to_display_string()),
+    }
+}
 
 /// Try to pretty-print a `DbValue` as formatted JSON (for JSON/JSONB columns or JSON-shaped text).
 pub fn try_pretty_json(val: &DbValue) -> Option<String> {
@@ -299,56 +339,39 @@ impl TableDelegate for ResultTableDelegate {
         }
 
         let data_col = col_ix - 1;
-        let cell = self
+        let Some(value) = self
             .buffer
             .visible_row(visible_idx)
             .and_then(|row| row.get(data_col))
-            .map(format_cell);
-
-        let Some(cell) = cell else {
+        else {
             return div().into_any_element();
         };
 
-        let text_color = if cell.is_null {
+        let is_null = value.is_null();
+        let align_right = value.is_numeric();
+        let text_color = if is_null {
             p.grid_null
-        } else if cell.align_right {
+        } else if align_right {
             p.grid_number
         } else {
             p.fg_primary
         };
 
-        let is_overflowing = cell.text.len() > 38 || cell.text.contains('\n');
-        let tooltip_preview = if is_overflowing {
-            let clipped: String = cell.text.chars().take(500).collect();
-            Some(if cell.text.chars().count() > 500 {
-                format!("{clipped}…\n\n(Double-click to open Value Viewer)")
-            } else {
-                format!("{clipped}\n\n(Double-click to open Value Viewer)")
-            })
-        } else {
-            None
-        };
-        let display_inline = if cell.text.contains('\n') {
-            cell.text.replace('\r', "").replace('\n', " ↵ ")
-        } else {
-            cell.text
-        };
+        // Cap inline cell text to 200 chars BEFORE handing to GPUI's text shaper so
+        // wide JSON/text blobs never stall 60fps scrolling (double-click opens full Value Viewer).
+        let display_inline = format_inline_cell(value, 200);
 
         div()
-            .id(("cell-td", row_ix * 1024 + col_ix))
             .size_full()
             .flex()
             .items_center()
-            .when(cell.align_right, |el| el.justify_end())
-            .when_some(tooltip_preview, |el, tip| {
-                el.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            })
+            .when(align_right, |el| el.justify_end())
             .child(
                 div()
                     .text_size(px(12.0))
                     .truncate()
                     .text_color(text_color)
-                    .when(cell.is_null, |el| el.italic())
+                    .when(is_null, |el| el.italic())
                     .child(display_inline),
             )
             .into_any_element()

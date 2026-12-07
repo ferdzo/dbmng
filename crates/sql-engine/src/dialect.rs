@@ -12,6 +12,7 @@ pub fn sqlparser_dialect(engine: DatabaseEngine) -> Box<dyn Dialect> {
         DatabaseEngine::Sqlite => Box::new(SQLiteDialect {}),
         DatabaseEngine::ClickHouse => Box::new(ClickHouseDialect {}),
         DatabaseEngine::Mssql => Box::new(MsSqlDialect {}),
+        DatabaseEngine::Redis | DatabaseEngine::Valkey => Box::new(PostgreSqlDialect {}),
     }
 }
 
@@ -34,6 +35,9 @@ pub fn quote_qualified(engine: DatabaseEngine, namespace: Option<&str>, table: &
 
 pub fn is_keyword(word: &str, engine: DatabaseEngine) -> bool {
     let upper = word.to_ascii_uppercase();
+    if matches!(engine, DatabaseEngine::Redis | DatabaseEngine::Valkey) {
+        return REDIS_COMMANDS.contains(&upper.as_str());
+    }
     COMMON_KEYWORDS.contains(&upper.as_str())
         || match engine {
             DatabaseEngine::Postgres | DatabaseEngine::CockroachDb => {
@@ -45,10 +49,14 @@ pub fn is_keyword(word: &str, engine: DatabaseEngine) -> bool {
             DatabaseEngine::Sqlite => SQLITE_KEYWORDS.contains(&upper.as_str()),
             DatabaseEngine::ClickHouse => CLICKHOUSE_KEYWORDS.contains(&upper.as_str()),
             DatabaseEngine::Mssql => MSSQL_KEYWORDS.contains(&upper.as_str()),
+            DatabaseEngine::Redis | DatabaseEngine::Valkey => false,
         }
 }
 
 pub fn keywords_for(engine: DatabaseEngine) -> Vec<&'static str> {
+    if matches!(engine, DatabaseEngine::Redis | DatabaseEngine::Valkey) {
+        return REDIS_COMMANDS.to_vec();
+    }
     let mut list = COMMON_KEYWORDS.to_vec();
     match engine {
         DatabaseEngine::Postgres | DatabaseEngine::CockroachDb => {
@@ -60,11 +68,15 @@ pub fn keywords_for(engine: DatabaseEngine) -> Vec<&'static str> {
         DatabaseEngine::Sqlite => list.extend_from_slice(SQLITE_KEYWORDS),
         DatabaseEngine::ClickHouse => list.extend_from_slice(CLICKHOUSE_KEYWORDS),
         DatabaseEngine::Mssql => list.extend_from_slice(MSSQL_KEYWORDS),
+        DatabaseEngine::Redis | DatabaseEngine::Valkey => {}
     }
     list
 }
 
 pub fn functions_for(engine: DatabaseEngine) -> Vec<(&'static str, &'static str)> {
+    if matches!(engine, DatabaseEngine::Redis | DatabaseEngine::Valkey) {
+        return Vec::new();
+    }
     let mut list = COMMON_FUNCTIONS.to_vec();
     match engine {
         DatabaseEngine::Postgres | DatabaseEngine::CockroachDb => {
@@ -76,6 +88,7 @@ pub fn functions_for(engine: DatabaseEngine) -> Vec<(&'static str, &'static str)
         DatabaseEngine::Sqlite => list.extend_from_slice(SQLITE_FUNCTIONS),
         DatabaseEngine::ClickHouse => list.extend_from_slice(CLICKHOUSE_FUNCTIONS),
         DatabaseEngine::Mssql => list.extend_from_slice(MSSQL_FUNCTIONS),
+        DatabaseEngine::Redis | DatabaseEngine::Valkey => {}
     }
     list
 }
@@ -302,4 +315,13 @@ const MSSQL_FUNCTIONS: &[(&str, &str)] = &[
     ("JSON_VALUE", "JSON_VALUE(expression, path)"),
     ("DB_NAME", "DB_NAME() -> nvarchar"),
     ("SCHEMA_NAME", "SCHEMA_NAME() -> nvarchar"),
+];
+
+const REDIS_COMMANDS: &[&str] = &[
+    "GET", "SET", "DEL", "MGET", "MSET", "EXISTS", "EXPIRE", "TTL", "PTTL", "TYPE", "SCAN",
+    "HGET", "HSET", "HDEL", "HGETALL", "HKEYS", "HVALS", "HLEN", "HSCAN", "LPUSH", "RPUSH",
+    "LPOP", "RPOP", "LRANGE", "LLEN", "SADD", "SREM", "SMEMBERS", "SCARD", "SISMEMBER", "SSCAN",
+    "ZADD", "ZREM", "ZRANGE", "ZREVRANGE", "ZSCORE", "ZCARD", "ZSCAN", "XADD", "XRANGE",
+    "XREVRANGE", "XLEN", "INFO", "DBSIZE", "PING", "SELECT", "MEMORY", "OBJECT", "CONFIG",
+    "WITHSCORES", "MATCH", "COUNT", "NX", "XX", "EX", "PX",
 ];

@@ -7,6 +7,7 @@ use dbmng_mariadb::MariaDbProvider;
 use dbmng_mssql::MssqlProvider;
 use dbmng_mysql::MySqlProvider;
 use dbmng_postgres::PostgresProvider;
+use dbmng_redis::RedisProvider;
 use dbmng_sqlite::SqliteProvider;
 use dbmng_tidb::TiDbProvider;
 
@@ -21,5 +22,7 @@ pub fn build_provider_registry() -> ProviderRegistry {
     registry.register(Arc::new(TiDbProvider::new()));
     registry.register(Arc::new(ClickHouseProvider::new()));
     registry.register(Arc::new(MssqlProvider::new()));
+    registry.register(Arc::new(RedisProvider::redis()));
+    registry.register(Arc::new(RedisProvider::valkey()));
     registry
 }

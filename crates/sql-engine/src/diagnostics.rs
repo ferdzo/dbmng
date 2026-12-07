@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use dbmng_database::DatabaseEngine;
+use dbmng_database::{DatabaseEngine, QueryLanguage};
 use serde::{Deserialize, Serialize};
 use sqlparser::parser::Parser;
 
@@ -26,6 +26,9 @@ pub struct SqlDiagnostic {
 ///
 /// Diagnostics are advisory only — parser failures never block query execution.
 pub fn diagnose(sql: &str, engine: DatabaseEngine) -> Vec<SqlDiagnostic> {
+    if engine.query_language() != QueryLanguage::Sql {
+        return Vec::new();
+    }
     let dialect = sqlparser_dialect(engine);
     let statements = split_statements(sql, engine);
     let mut diagnostics = Vec::new();
