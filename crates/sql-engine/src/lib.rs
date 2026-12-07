@@ -16,7 +16,10 @@ pub use dialect::{quote_identifier, quote_qualified};
 pub use diagnostics::{diagnose, DiagnosticSeverity, SqlDiagnostic};
 pub use lexer::{highlight, tokenize, HighlightKind, HighlightSpan, Token, TokenKind};
 pub use readonly::check_read_only_sql;
-pub use statements::{split_statements, statement_at_cursor, StatementSpan};
+pub use statements::{
+    extract_complete_statements, split_statements, statement_at_cursor, IncrementalSplit,
+    StatementSpan,
+};
 
 #[cfg(test)]
 mod tests {
