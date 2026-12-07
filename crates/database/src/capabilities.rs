@@ -193,4 +193,21 @@ impl DatabaseCapabilities {
             identifier_quote: '"',
         }
     }
+
+    pub fn oracle() -> Self {
+        Self {
+            query_language: QueryLanguage::Sql,
+            namespace_model: NamespaceModel::DatabaseAndSchema,
+            supports_query_cancellation: false,
+            supports_transactions: true,
+            supports_savepoints: true,
+            supports_returning: true,
+            supports_views: true,
+            supports_materialized_views: true,
+            supports_functions: true,
+            supports_procedures: true,
+            supports_explain: true,
+            identifier_quote: '"',
+        }
+    }
 }

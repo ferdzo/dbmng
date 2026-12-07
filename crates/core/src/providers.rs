@@ -7,6 +7,7 @@ use dbmng_mariadb::MariaDbProvider;
 use dbmng_mongodb::MongoDbProvider;
 use dbmng_mssql::MssqlProvider;
 use dbmng_mysql::MySqlProvider;
+use dbmng_oracle::OracleProvider;
 use dbmng_postgres::PostgresProvider;
 use dbmng_redis::RedisProvider;
 use dbmng_sqlite::SqliteProvider;
@@ -26,5 +27,6 @@ pub fn build_provider_registry() -> ProviderRegistry {
     registry.register(Arc::new(RedisProvider::redis()));
     registry.register(Arc::new(RedisProvider::valkey()));
     registry.register(Arc::new(MongoDbProvider::new()));
+    registry.register(Arc::new(OracleProvider::new()));
     registry
 }

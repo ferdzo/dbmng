@@ -13,6 +13,7 @@ members = [
     "crates/providers/mssql",
     "crates/providers/redis",
     "crates/providers/mongodb",
+    "crates/providers/oracle",
     "crates/sql-engine",
     "crates/result-engine",
     "crates/storage",
@@ -38,6 +39,7 @@ dbmng-clickhouse = { path = "crates/providers/clickhouse" }
 dbmng-mssql = { path = "crates/providers/mssql" }
 dbmng-redis = { path = "crates/providers/redis" }
 dbmng-mongodb = { path = "crates/providers/mongodb" }
+dbmng-oracle = { path = "crates/providers/oracle" }
 dbmng-sql-engine = { path = "crates/sql-engine" }
 dbmng-result-engine = { path = "crates/result-engine" }
 dbmng-storage = { path = "crates/storage" }
