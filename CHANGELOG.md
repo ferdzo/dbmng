@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.1.13](https://github.com/ferdzo/dbmng/compare/v0.1.12...v0.1.13) (2026-12-07)
+
+
+### Features
+
+* **mcp:** add headless stdio MCP server (read-only by default) ([8122b87](https://github.com/ferdzo/dbmng/commit/8122b8727c3f5c04658df044955242b4f34dd9a5))
+* **mcp:** add headless stdio MCP server (read-only by default) ([cb6f3d2](https://github.com/ferdzo/dbmng/commit/cb6f3d264b0241784adc6c5ad899be026b45fc70))
+
+
+### Performance
+
+* **mcp:** consolidate to 2 LLM-native tools (inspect + query) with inline schema discovery ([28c0354](https://github.com/ferdzo/dbmng/commit/28c0354a5a636ed03aab678db44309c0e50078f3))
+
 ## [0.1.12](https://github.com/ferdzo/dbmng/compare/v0.1.11...v0.1.12) (2026-12-07)
 
 
