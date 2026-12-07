@@ -11,7 +11,7 @@ use std::process::ExitCode;
 /// Dispatch CLI subcommands headlessly without initializing GPUI.
 /// Returns `Some(ExitCode)` if a CLI command/flag was handled, or `None` to launch desktop GUI.
 pub fn try_run_cli(args: &[String]) -> Option<ExitCode> {
-    if args.is_empty() {
+    if args.is_empty() || (args.len() == 1 && matches!(args[0].as_str(), "--foreground" | "-f")) {
         return None;
     }
 
@@ -42,7 +42,7 @@ pub(crate) fn print_help() {
     println!(
         "dbmng {} — native database IDE & CLI\n\n\
 USAGE:\n  \
-  dbmng                                   Launch desktop application\n  \
+  dbmng [--foreground]                    Launch desktop application (detaches by default)\n  \
   dbmng connections [-f FMT]              List saved database connections\n  \
   dbmng query -c TARGET [OPTIONS] [SQL]   Execute SQL headlessly\n  \
   dbmng run <FILE> -c TARGET [OPTIONS]    Stream-execute a SQL file from disk\n  \
