@@ -370,6 +370,10 @@ pub fn build_table_browse_query(
     if engine.query_language() == dbmng_database::QueryLanguage::RedisCommand {
         return format!("GET {}", engine.quote_identifier(table));
     }
+    if engine.query_language() == dbmng_database::QueryLanguage::MongoQuery {
+        let escaped = table.replace('\\', "\\\\").replace('"', "\\\"");
+        return format!("db.getCollection(\"{escaped}\").find({{}}).limit({limit})");
+    }
     let qualified = match namespace {
         Some(ns) if !ns.is_empty() => format!(
             "{}.{}",

@@ -8,6 +8,7 @@ pub enum QueryLanguage {
     #[default]
     Sql,
     RedisCommand,
+    MongoQuery,
 }
 
 /// Describes how a database engine organizes databases and namespaces (schemas).
@@ -163,6 +164,23 @@ impl DatabaseCapabilities {
         Self {
             query_language: QueryLanguage::RedisCommand,
             namespace_model: NamespaceModel::DatabaseAndSchema,
+            supports_query_cancellation: false,
+            supports_transactions: false,
+            supports_savepoints: false,
+            supports_returning: false,
+            supports_views: false,
+            supports_materialized_views: false,
+            supports_functions: false,
+            supports_procedures: false,
+            supports_explain: false,
+            identifier_quote: '"',
+        }
+    }
+
+    pub fn mongodb() -> Self {
+        Self {
+            query_language: QueryLanguage::MongoQuery,
+            namespace_model: NamespaceModel::DatabaseAsSchema,
             supports_query_cancellation: false,
             supports_transactions: false,
             supports_savepoints: false,

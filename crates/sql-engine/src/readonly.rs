@@ -22,6 +22,9 @@ pub fn check_read_only_sql(sql: &str, engine: DatabaseEngine) -> Result<(), Stri
         }
         return Ok(());
     }
+    if engine.query_language() == QueryLanguage::MongoQuery {
+        return check_read_only_mongo(trimmed);
+    }
 
     let dialect = sqlparser_dialect(engine);
     match Parser::parse_sql(dialect.as_ref(), trimmed) {
@@ -163,6 +166,57 @@ fn check_read_only_redis(cmd_line: &str) -> Result<(), String> {
     Err(format!(
         "Redis/Valkey command '{cmd}' is not allowed in read-only mode"
     ))
+}
+
+fn check_read_only_mongo(query: &str) -> Result<(), String> {
+    let t = query.trim().trim_end_matches(';').trim();
+    if t.is_empty() {
+        return Ok(());
+    }
+    // Raw JSON command document
+    if t.starts_with('{') {
+        let lower = t.to_ascii_lowercase();
+        let allowed_prefixes = [
+            "\"find\"",
+            "\"count\"",
+            "\"distinct\"",
+            "\"ping\"",
+            "\"buildinfo\"",
+            "\"serverstatus\"",
+            "\"listcollections\"",
+            "\"listdatabases\"",
+            "\"listindexes\"",
+            "\"collstats\"",
+            "\"dbstats\"",
+            "\"explain\"",
+        ];
+        if allowed_prefixes.iter().any(|k| lower.contains(k))
+            && !lower.contains("\"$out\"")
+            && !lower.contains("\"$merge\"")
+        {
+            return Ok(());
+        }
+        return Err("MongoDB command is not allowed in read-only mode".to_string());
+    }
+
+    // Shell syntax: `db.<coll>.<method>(...)`
+    let lower = t.to_ascii_lowercase();
+    if lower.contains(".$out") || lower.contains("\"$out\"") || lower.contains("\"$merge\"") {
+        return Err("MongoDB $out/$merge stage is not allowed in read-only mode".to_string());
+    }
+    let read_methods = [
+        ".find(",
+        ".findone(",
+        ".aggregate(",
+        ".count(",
+        ".countdocuments(",
+        ".estimateddocumentcount(",
+        ".distinct(",
+    ];
+    if lower.starts_with("db.") && read_methods.iter().any(|m| lower.contains(m)) {
+        return Ok(());
+    }
+    Err("MongoDB write operation is not allowed in read-only mode".to_string())
 }
 
 fn statement_label(stmt: &Statement) -> &'static str {

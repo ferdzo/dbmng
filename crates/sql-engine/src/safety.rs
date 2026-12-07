@@ -57,6 +57,41 @@ pub fn detect_destructive_statements(
             }
             continue;
         }
+        if engine.query_language() == QueryLanguage::MongoQuery {
+            let lower = trimmed.to_ascii_lowercase();
+            let warning = if lower.contains(".drop(")
+                || lower.contains("\"drop\"")
+                || lower.contains("\"dropdatabase\"")
+            {
+                Some((
+                    DestructiveKind::Drop,
+                    "MongoDB DROP permanently deletes a collection or database".to_string(),
+                ))
+            } else if lower.contains(".deletemany({})") || lower.contains(".deletemany( {} )") {
+                Some((
+                    DestructiveKind::DeleteWithoutWhere,
+                    "MongoDB deleteMany({}) will delete every document in the collection"
+                        .to_string(),
+                ))
+            } else if lower.contains(".updatemany({},") || lower.contains(".updatemany( {},") {
+                Some((
+                    DestructiveKind::UpdateWithoutWhere,
+                    "MongoDB updateMany({}, ...) will modify every document in the collection"
+                        .to_string(),
+                ))
+            } else {
+                None
+            };
+            if let Some((kind, summary)) = warning {
+                warnings.push(DestructiveWarning {
+                    statement_index: idx,
+                    kind,
+                    summary,
+                    preview: compact_preview(trimmed),
+                });
+            }
+            continue;
+        }
 
         let dialect = sqlparser_dialect(engine);
         match Parser::parse_sql(dialect.as_ref(), trimmed) {
