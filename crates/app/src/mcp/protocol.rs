@@ -62,7 +62,8 @@ pub async fn serve_stdio(ctx: &mut McpContext) -> ExitCode {
                         "serverInfo": {
                             "name": "dbmng",
                             "version": env!("CARGO_PKG_VERSION")
-                        }
+                        },
+                        "instructions": "dbmng exposes 2 tools: 'inspect' (list connections, databases, tables with columns, or table DDL) and 'query' (execute SQL; read-only by default). Call inspect() if you don't know the connection name, or inspect({connection}) to get databases and tables in a single call. Avoid exploratory SELECT version() queries unless asked."
                     }
                 })
             }

@@ -11,6 +11,8 @@ use super::McpConfig;
 
 const MAX_CELL_BYTES: usize = 4096;
 const HARD_MAX_ROWS: usize = 1000;
+const INLINE_COLS_TABLE_LIMIT: usize = 15;
+const MAX_LISTED_TABLES: usize = 200;
 
 /// Stateful per-process MCP context holding lazy reusable sessions.
 pub struct McpContext {
@@ -38,10 +40,7 @@ impl McpContext {
 
     pub async fn call_tool(&mut self, name: &str, args: &Value) -> Value {
         let res = match name {
-            "list_connections" => self.tool_list_connections(),
-            "list_databases" => self.tool_list_databases(args).await,
-            "list_tables" => self.tool_list_tables(args).await,
-            "describe_table" => self.tool_describe_table(args).await,
+            "inspect" => self.tool_inspect(args).await,
             "query" => self.tool_query(args).await,
             other => Err(format!("Unknown tool: {other}")),
         };
@@ -99,7 +98,182 @@ impl McpContext {
         Ok(sid)
     }
 
-    fn tool_list_connections(&self) -> Result<String, String> {
+    /// Unified discovery tool:
+    /// - No `connection` -> list saved profiles (local SQLite only, never connects).
+    /// - `connection` + `tables` -> return `CREATE TABLE` DDL for one or more tables.
+    /// - `connection` (without `tables`) -> return databases + tables (with inline column
+    ///   names when <= 15 tables) in a single round-trip.
+    async fn tool_inspect(&mut self, args: &Value) -> Result<String, String> {
+        let conn = args
+            .get("connection")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let Some(conn) = conn else {
+            return self.list_connections_json();
+        };
+
+        let database = args
+            .get("database")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let schema = args
+            .get("schema")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let filter = args
+            .get("filter")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+        let refresh = args.get("refresh").and_then(Value::as_bool).unwrap_or(false);
+
+        let requested_tables = extract_table_list(args);
+        if !requested_tables.is_empty() {
+            return self
+                .inspect_tables_ddl(conn, database, schema, &requested_tables, refresh)
+                .await;
+        }
+
+        let sid = self.get_or_open_session(conn, database).await?;
+        let dbs = self
+            .core
+            .list_databases(sid, refresh)
+            .await
+            .unwrap_or_default();
+        let db_names: Vec<String> = dbs.iter().map(|d| d.name.clone()).collect();
+
+        let (mut active_db, mut active_ns) =
+            resolve_context(&self.core, sid, database, schema).await;
+        let mut active_sid = sid;
+        let mut tables = self
+            .core
+            .list_tables(active_sid, &active_db, &active_ns, refresh)
+            .await
+            .unwrap_or_default();
+
+        // If database wasn't specified and the default maintenance DB has 0 tables,
+        // automatically inspect the first non-system user database in this same call.
+        if database.is_none() && tables.is_empty() {
+            if let Some(user_db) = db_names
+                .iter()
+                .find(|d| *d != &active_db && !is_system_db(d))
+                .cloned()
+            {
+                if let Ok(user_sid) = self.get_or_open_session(conn, Some(&user_db)).await {
+                    let (u_db, u_ns) =
+                        resolve_context(&self.core, user_sid, Some(&user_db), schema).await;
+                    if let Ok(user_tables) =
+                        self.core.list_tables(user_sid, &u_db, &u_ns, refresh).await
+                    {
+                        active_sid = user_sid;
+                        active_db = u_db;
+                        active_ns = u_ns;
+                        tables = user_tables;
+                    }
+                }
+            }
+        }
+
+        let filtered: Vec<_> = tables
+            .into_iter()
+            .filter(|t| {
+                filter
+                    .as_deref()
+                    .is_none_or(|f| t.name.to_ascii_lowercase().contains(f))
+            })
+            .collect();
+
+        let total_tables = filtered.len();
+        let include_cols = total_tables <= INLINE_COLS_TABLE_LIMIT;
+        let mut out_tables = Vec::with_capacity(total_tables.min(MAX_LISTED_TABLES));
+
+        for t in filtered.into_iter().take(MAX_LISTED_TABLES) {
+            if include_cols {
+                let cols = self
+                    .core
+                    .table_details(active_sid, &active_db, &t.namespace, &t.name, refresh)
+                    .await
+                    .ok()
+                    .map(|d| {
+                        d.columns
+                            .into_iter()
+                            .map(|c| {
+                                if c.is_primary_key {
+                                    format!("{} (PK, {})", c.name, c.data_type)
+                                } else {
+                                    format!("{} ({})", c.name, c.data_type)
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                    });
+                out_tables.push(json!({
+                    "schema": t.namespace,
+                    "name": t.name,
+                    "kind": format!("{:?}", t.kind),
+                    "columns": cols,
+                }));
+            } else {
+                out_tables.push(json!({
+                    "schema": t.namespace,
+                    "name": t.name,
+                    "kind": format!("{:?}", t.kind),
+                    "estimated_rows": t.estimated_rows,
+                }));
+            }
+        }
+
+        serde_json::to_string_pretty(&json!({
+            "connection": conn,
+            "databases": db_names,
+            "inspected_database": active_db,
+            "inspected_schema": active_ns,
+            "total_tables": total_tables,
+            "truncated": total_tables > MAX_LISTED_TABLES,
+            "tables": out_tables,
+        }))
+        .map_err(|e| e.to_string())
+    }
+
+    async fn inspect_tables_ddl(
+        &mut self,
+        conn: &str,
+        database: Option<&str>,
+        schema: Option<&str>,
+        requested_tables: &[String],
+        refresh: bool,
+    ) -> Result<String, String> {
+        let sid = self.get_or_open_session(conn, database).await?;
+        let engine = self
+            .core
+            .session_handle(sid)
+            .map(|s| s.engine())
+            .map_err(|e| e.to_string())?;
+        let (db_name, default_ns) = resolve_context(&self.core, sid, database, schema).await;
+
+        let mut parts = Vec::with_capacity(requested_tables.len());
+        for raw_table in requested_tables {
+            let (ns, table_name) = match raw_table.split_once('.') {
+                Some((s, t)) if schema.is_none() => (s.to_string(), t.to_string()),
+                _ => (default_ns.clone(), raw_table.clone()),
+            };
+            let details = self
+                .core
+                .table_details(sid, &db_name, &ns, &table_name, refresh)
+                .await
+                .map_err(|e| format!("{raw_table}: {e}"))?;
+            let ddl = details
+                .render_ddl(engine, (!ns.is_empty()).then_some(ns.as_str()), &table_name)
+                .unwrap_or_else(|| serde_json::to_string_pretty(&details).unwrap_or_default());
+            parts.push(ddl);
+        }
+        Ok(parts.join("\n\n"))
+    }
+
+    fn list_connections_json(&self) -> Result<String, String> {
         let conns = self.core.list_connections().map_err(|e| e.to_string())?;
         let items: Vec<Value> = conns
             .into_iter()
@@ -120,106 +294,6 @@ impl McpContext {
         .map_err(|e| e.to_string())
     }
 
-    async fn tool_list_databases(&mut self, args: &Value) -> Result<String, String> {
-        let conn = required_str(args, "connection")?;
-        let refresh = args.get("refresh").and_then(Value::as_bool).unwrap_or(false);
-        let sid = self.get_or_open_session(conn, None).await?;
-        let dbs = self
-            .core
-            .list_databases(sid, refresh)
-            .await
-            .map_err(|e| e.to_string())?;
-        let items: Vec<Value> = dbs
-            .into_iter()
-            .map(|d| json!({ "name": d.name, "is_current": d.is_current }))
-            .collect();
-        serde_json::to_string_pretty(&items).map_err(|e| e.to_string())
-    }
-
-    async fn tool_list_tables(&mut self, args: &Value) -> Result<String, String> {
-        let conn = required_str(args, "connection")?;
-        let database = args.get("database").and_then(Value::as_str);
-        let schema = args.get("schema").and_then(Value::as_str);
-        let filter = args
-            .get("filter")
-            .and_then(Value::as_str)
-            .map(str::to_ascii_lowercase);
-        let refresh = args.get("refresh").and_then(Value::as_bool).unwrap_or(false);
-
-        let sid = self.get_or_open_session(conn, database).await?;
-        let (db_name, ns_name) = resolve_context(&self.core, sid, database, schema).await;
-        let tables = self
-            .core
-            .list_tables(sid, &db_name, &ns_name, refresh)
-            .await
-            .map_err(|e| e.to_string())?;
-
-        let items: Vec<Value> = tables
-            .into_iter()
-            .filter(|t| {
-                filter
-                    .as_deref()
-                    .is_none_or(|f| t.name.to_ascii_lowercase().contains(f))
-            })
-            .map(|t| {
-                json!({
-                    "schema": t.namespace,
-                    "name": t.name,
-                    "kind": format!("{:?}", t.kind),
-                    "estimated_rows": t.estimated_rows,
-                })
-            })
-            .collect();
-        serde_json::to_string_pretty(&json!({
-            "database": db_name,
-            "schema": ns_name,
-            "tables": items,
-        }))
-        .map_err(|e| e.to_string())
-    }
-
-    async fn tool_describe_table(&mut self, args: &Value) -> Result<String, String> {
-        let conn = required_str(args, "connection")?;
-        let raw_table = required_str(args, "table")?;
-        let database = args.get("database").and_then(Value::as_str);
-        let schema = args.get("schema").and_then(Value::as_str);
-        let format = args.get("format").and_then(Value::as_str).unwrap_or("ddl");
-        let refresh = args.get("refresh").and_then(Value::as_bool).unwrap_or(false);
-
-        let (parsed_schema, table_name) = match raw_table.split_once('.') {
-            Some((s, t)) if schema.is_none() => (Some(s), t),
-            _ => (schema, raw_table),
-        };
-
-        let sid = self.get_or_open_session(conn, database).await?;
-        let engine = self
-            .core
-            .session_handle(sid)
-            .map(|s| s.engine())
-            .map_err(|e| e.to_string())?;
-        let (db_name, ns_name) = resolve_context(&self.core, sid, database, parsed_schema).await;
-
-        let details = self
-            .core
-            .table_details(sid, &db_name, &ns_name, table_name, refresh)
-            .await
-            .map_err(|e| e.to_string())?;
-
-        if format.eq_ignore_ascii_case("json") {
-            serde_json::to_string_pretty(&details).map_err(|e| e.to_string())
-        } else {
-            Ok(details
-                .render_ddl(
-                    engine,
-                    (!ns_name.is_empty()).then_some(ns_name.as_str()),
-                    table_name,
-                )
-                .unwrap_or_else(|| {
-                    serde_json::to_string_pretty(&details).unwrap_or_default()
-                }))
-        }
-    }
-
     async fn tool_query(&mut self, args: &Value) -> Result<String, String> {
         let conn = required_str(args, "connection")?;
         let sql = required_str(args, "sql")?;
@@ -233,7 +307,7 @@ impl McpContext {
         let sid = self.get_or_open_session(conn, database).await?;
         let opts = ExecutionOptions {
             query: QueryOptions {
-                max_rows: Some(max_rows + 1), // fetch +1 to detect truncation accurately
+                max_rows: Some(max_rows + 1),
                 ..QueryOptions::default()
             },
             read_only: !self.config.allow_write,
@@ -301,64 +375,27 @@ impl McpContext {
 pub fn tool_definitions() -> Value {
     json!([
         {
-            "name": "list_connections",
-            "description": "List saved dbmng database connection profiles (names, engines, targets; never passwords).",
-            "inputSchema": {
-                "type": "object",
-                "properties": {},
-                "additionalProperties": false
-            }
-        },
-        {
-            "name": "list_databases",
-            "description": "List available databases on a saved connection.",
+            "name": "inspect",
+            "description": "Discover saved database connections, databases, tables (with column types when <= 15 tables), or full CREATE TABLE DDL in one call. Omit 'connection' to list saved connections; pass 'connection' to list databases & tables; pass 'tables' to fetch DDL.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "connection": { "type": "string", "description": "Connection name, UUID, or SQLite path" },
+                    "connection": { "type": "string", "description": "Saved connection name, UUID, or SQLite path. Omit to list saved connections." },
+                    "database": { "type": "string", "description": "Optional target database name" },
+                    "schema": { "type": "string", "description": "Optional target schema/namespace (e.g. public)" },
+                    "tables": { "type": "array", "items": { "type": "string" }, "description": "Optional table names (or schema.table) to fetch full CREATE TABLE DDL" },
+                    "filter": { "type": "string", "description": "Optional case-insensitive substring filter on table names" },
                     "refresh": { "type": "boolean", "description": "Bypass catalog cache" }
-                },
-                "required": ["connection"]
-            }
-        },
-        {
-            "name": "list_tables",
-            "description": "List tables and views in a database/schema.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "connection": { "type": "string", "description": "Connection name, UUID, or SQLite path" },
-                    "database": { "type": "string", "description": "Target database name" },
-                    "schema": { "type": "string", "description": "Target schema/namespace (e.g. public)" },
-                    "filter": { "type": "string", "description": "Optional case-insensitive substring filter" },
-                    "refresh": { "type": "boolean", "description": "Bypass catalog cache" }
-                },
-                "required": ["connection"]
-            }
-        },
-        {
-            "name": "describe_table",
-            "description": "Inspect a table's schema, keys, and indexes. Returns concise CREATE TABLE DDL by default (or JSON with format='json').",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "connection": { "type": "string", "description": "Connection name, UUID, or SQLite path" },
-                    "table": { "type": "string", "description": "Table name (or schema.table)" },
-                    "database": { "type": "string", "description": "Target database name" },
-                    "schema": { "type": "string", "description": "Target schema/namespace" },
-                    "format": { "type": "string", "enum": ["ddl", "json"], "description": "Output format (default: ddl)" },
-                    "refresh": { "type": "boolean", "description": "Bypass catalog cache" }
-                },
-                "required": ["connection", "table"]
+                }
             }
         },
         {
             "name": "query",
-            "description": "Execute a SQL query against a database connection. Read-only by default unless dbmng mcp was started with --allow-write. Results are bounded by max_rows and cell size.",
+            "description": "Execute SQL against a database connection. Read-only by default unless dbmng mcp was started with --allow-write. Results are bounded by max_rows and cell size.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "connection": { "type": "string", "description": "Connection name, UUID, or SQLite path" },
+                    "connection": { "type": "string", "description": "Saved connection name, UUID, or SQLite path" },
                     "sql": { "type": "string", "description": "SQL query to execute" },
                     "database": { "type": "string", "description": "Optional target database override" },
                     "max_rows": { "type": "integer", "description": "Maximum rows to return (default: 100, max: 1000)" }
@@ -367,6 +404,34 @@ pub fn tool_definitions() -> Value {
             }
         }
     ])
+}
+
+fn extract_table_list(args: &Value) -> Vec<String> {
+    if let Some(arr) = args.get("tables").and_then(Value::as_array) {
+        return arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+    }
+    if let Some(single) = args
+        .get("table")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return vec![single.to_string()];
+    }
+    Vec::new()
+}
+
+fn is_system_db(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "postgres" | "template0" | "template1" | "mysql" | "information_schema" | "performance_schema" | "sys"
+    )
 }
 
 fn required_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
