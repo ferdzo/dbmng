@@ -2,6 +2,7 @@ mod assets;
 mod cli;
 mod completion;
 mod connection_modal;
+mod mcp;
 mod result_table;
 mod runtime;
 mod theme;

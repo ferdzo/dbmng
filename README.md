@@ -1,12 +1,12 @@
 # dbmng
 
-**A fast, native desktop SQL IDE built in Rust.**
+**A fast, native SQL IDE, headless CLI, and MCP server in one Rust binary.**
 
-No Electron. No JVM. No browser runtime. Connect to PostgreSQL, MySQL, MariaDB, SQLite, CockroachDB, TiDB, ClickHouse, and SQL Server, explore schemas, inspect table structure & DDL, and run queries or multi-GB SQL dumps in one lightweight, keyboard-driven workspace.
+No Electron. No JVM. No browser runtime. Connect to PostgreSQL, MySQL, MariaDB, SQLite, CockroachDB, TiDB, ClickHouse, and SQL Server from the desktop, your terminal, or AI coding agents (Claude, Antigravity, Codex) using one shared set of saved profiles and OS-keyring credentials.
 
 ![dbmng workspace](docs/images/workspace.png)
 
-[Install](#install) · [Features](#features) · [Databases](#databases) · [Shortcuts](#keyboard-shortcuts) · [Build from source](#build-from-source)
+[Install](#install) · [Features](#features) · [Databases](#databases) · [CLI](#cli) · [MCP Server](#mcp-server) · [Shortcuts](#keyboard-shortcuts) · [Build from source](#build-from-source)
 
 ---
 
@@ -24,15 +24,16 @@ curl -fsSL https://raw.githubusercontent.com/ferdzo/dbmng/develop/scripts/instal
 irm https://raw.githubusercontent.com/ferdzo/dbmng/develop/scripts/install.ps1 | iex
 ```
 
-Prebuilt binaries for **Linux (`x86_64`)**, **macOS (Apple Silicon & Intel)**, and **Windows (`x86_64`)** are also available on [GitHub Releases](https://github.com/ferdzo/dbmng/releases/latest).
+Prebuilt binaries for **Linux (`x86_64`)**, **macOS (Apple Silicon & Intel)**, and **Windows (`x86_64`)** are available on [GitHub Releases](https://github.com/ferdzo/dbmng/releases/latest).
 
-> To update later, re-run the same install command. Pin a specific release with `DBMNG_VERSION=v0.1.4` or choose a custom path with `DBMNG_INSTALL_DIR=/path/to/bin`.
+> Re-run the same command to update. Pin a specific release with `DBMNG_VERSION=v0.1.12` or choose a custom path with `DBMNG_INSTALL_DIR=/path/to/bin`.
 
 ---
 
 ## Features
 
-- **Native desktop performance** — GPUI UI, virtualized result grids, bounded row buffers, and disk-streamed execution for large SQL dumps.
+- **One binary, three interfaces** — Launch `dbmng` for the native GPUI desktop IDE, run `dbmng query` / `run` / `tables` / `describe` headlessly from any terminal (no `DISPLAY`/`WAYLAND_DISPLAY` required), or expose your saved connections to AI agents via `dbmng mcp`.
+- **Native desktop performance** — GPUI rendering, virtualized result grids, bounded row buffers, 0% idle CPU, and disk-streamed execution for multi-GB SQL dumps.
 - **Multi-database explorer** — Lazy-loading tree for databases, schemas, tables, views, columns, keys, indexes, constraints, and routines, with per-database introspection and privilege-aware filtering.
 - **Table Structure Inspector & DDL** — Inspect Columns, Keys & Constraints, Indexes, and syntax-highlighted native DDL (`CREATE TABLE` / `CREATE VIEW` / indexes) with one-click **Copy DDL** and **Open in Tab**.
 - **Smart SQL editor** — Tree-sitter SQL highlighting, catalog-backed autocomplete with table-alias resolution, live syntax diagnostics, and automatic multi-line active statement highlighting.
@@ -40,7 +41,7 @@ Prebuilt binaries for **Linux (`x86_64`)**, **macOS (Apple Silicon & Intel)**, a
 - **Real SQL files & huge dump streaming** — Open and save `.sql` files with external-change detection and unsaved recovery. Files over 256 KB open instantly in Safe Preview Mode and stream-execute directly from disk with live progress and `Esc` cancellation.
 - **Explicit per-tab sessions** — Share a connection across tabs or isolate any tab into its own independent session and database/schema context with explicit transaction controls (`Begin`, `Commit`, `Rollback`).
 - **Fast result grid, Value Viewer & rich copy** — Sort, filter, paginate, double-click any cell for a resizable Value Viewer with auto JSON pretty-printing, copy cells or full rows (`⌘C` / `⌘⇧C`, JSON, SQL `INSERT`, TSV, CSV), and export filtered results to CSV.
-- **Light & dark Graphite themes** — Plus a keyboard-first Command Palette (`⌘K` / `Ctrl+K`), Saved Queries, Query History, and OS-keyring password storage.
+- **Graphite Flat light & dark themes** — Pure neutral monochrome gray surfaces with 1px separators, Command Palette (`⌘K` / `Ctrl+K`), Saved Queries, Query History, and OS-keyring password storage.
 
 ---
 
@@ -56,6 +57,61 @@ Prebuilt binaries for **Linux (`x86_64`)**, **macOS (Apple Silicon & Intel)**, a
 | **TiDB** | Distributed HTAP SQL via MySQL wire protocol (default port `4000`), TLS, transactions & DDL |
 | **ClickHouse** | Pure-Rust HTTP/HTTPS (`FORMAT JSONCompact`), `system.*` catalog, `SHOW CREATE TABLE` DDL, `KILL QUERY` cancel |
 | **SQL Server (MSSQL)** | Pure-Rust async TDS (`tiberius` + `rustls`), `sys.*` / `INFORMATION_SCHEMA` catalog, T-SQL pagination & transactions |
+
+---
+
+## CLI
+
+`dbmng` dispatches CLI subcommands headlessly before initializing GPUI, sharing your saved profiles, OS keyring credentials, and query history (`dbmng.db` in WAL mode). Data goes to `stdout`; timing stats and errors go to `stderr` so output pipes cleanly to `jq`, `awk`, or `csv` tools.
+
+```sh
+# List saved connections
+dbmng connections
+
+# Inspect tables and DDL
+dbmng tables -c "Local PostgreSQL" -d dbmng_dev
+dbmng describe -c "Local PostgreSQL" -d dbmng_dev orders --ddl
+
+# Run queries (table, csv, json, jsonl; supports --read-only, --limit, or stdin SQL)
+dbmng query -c "Local PostgreSQL" -d dbmng_dev --read-only "SELECT * FROM orders LIMIT 10"
+dbmng query -c ./app.db -f json "SELECT count(*) AS total FROM events"
+echo "SELECT 1" | dbmng query -c :memory: -f csv
+
+# Stream-execute a SQL file from disk (optional --tx for BEGIN/COMMIT with rollback on error)
+dbmng run migration.sql -c "Local PostgreSQL" -d dbmng_dev --tx
+```
+
+Connection targets (`-c` / `--connection`) accept a saved profile name, UUID, or an ad-hoc SQLite file path / `:memory:`.
+
+---
+
+## MCP Server
+
+Configure your connections once in the `dbmng` desktop app and expose them to **Claude**, **Antigravity (`agy`)**, **Codex**, or any stdio MCP client with zero passwords in JSON config:
+
+```json
+{
+  "mcpServers": {
+    "dbmng": {
+      "command": "dbmng",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+### Tools
+
+`dbmng mcp` exposes **2 tools** designed to minimize LLM round-trips:
+
+- **`inspect`** — Omit `connection` to list saved profiles (local SQLite only; never connects to remote servers). Pass `connection` to get databases and tables in one call (automatically skips empty maintenance DBs like Postgres `postgres` and includes inline column types for `<= 15` tables). Pass `tables: [...]` to fetch full `CREATE TABLE` DDL for one or more tables in one call.
+- **`query`** — Execute SQL over lazy reusable sessions with bounded `max_rows` (default `100`, max `1000`), `4 KB` per-cell truncation, `truncated` indicator, and `duration_ms`.
+
+### Safety flags
+
+- **Read-only by default:** Blocks DML, DDL, mutating CTEs, `SELECT INTO`, and `PRAGMA` writes via a dialect-aware AST check. Pass `--allow-write` to opt in.
+- **Connection allowlist:** Pass `-c <name>` (repeatable) to expose only specific connections (e.g. `["mcp", "-c", "Local PostgreSQL"]`).
+- **Row cap:** Pass `--max-rows <N>` (default `100`, max `1000`).
 
 ---
 
@@ -101,7 +157,7 @@ docker compose up -d --wait
 cargo test --workspace
 ```
 
-See [docs/architecture.md](docs/architecture.md), [docs/decisions.md](docs/decisions.md), and [design/DESIGN.md](design/DESIGN.md) for architecture and design details.
+See [AGENTS.md](AGENTS.md), [docs/architecture.md](docs/architecture.md), [docs/decisions.md](docs/decisions.md), and [design/DESIGN.md](design/DESIGN.md) for architecture, coding conventions, and design details.
 
 </details>
 
