@@ -43,7 +43,7 @@ impl DatabaseProvider for OracleProvider {
         ProviderDescriptor {
             engine: DatabaseEngine::Oracle,
             display_name: "Oracle",
-            description: "Oracle Database (pure-Rust thin mode)",
+            description: "Relational database",
             aliases: &["oracle", "oracledb", "ora", "tns"],
             icon_asset: "engines/oracle.svg",
             brand_color_hex: 0xEA1B22,
