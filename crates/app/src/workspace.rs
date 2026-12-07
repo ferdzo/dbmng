@@ -4485,8 +4485,10 @@ impl DbmngWorkspace {
                             let v1 = view_db.clone();
                             let v2 = view_db.clone();
                             let v3 = view_db.clone();
+                            let v4 = view_db.clone();
                             let dbt = db_t.clone();
                             let dbc = db_copy.clone();
+                            let db_console = db_copy.clone();
                             menu.item(
                                 PopupMenuItem::new(if db_expanded { "Collapse" } else { "Expand" })
                                     .on_click(move |_, _, cx| {
@@ -4495,6 +4497,30 @@ impl DbmngWorkspace {
                                         });
                                     }),
                             )
+                            .item(PopupMenuItem::new("New Query Console").on_click(
+                                move |_, window, cx| {
+                                    let _ = v4.update(cx, |ws, cx| {
+                                        ws.add_tab(
+                                            format!("{db_console} console"),
+                                            String::new(),
+                                            window,
+                                            cx,
+                                        );
+                                        if let Some(tab) = ws.tabs.last_mut() {
+                                            tab.connection_id = Some(conn_id);
+                                        }
+                                        ws.sync_completion_state();
+                                        if ws.needs_tab_db_switch(conn_id, &db_console) {
+                                            ws.switch_tab_database_and_run(
+                                                conn_id,
+                                                db_console.clone(),
+                                                None,
+                                                cx,
+                                            );
+                                        }
+                                    });
+                                },
+                            ))
                             .item(PopupMenuItem::new("Refresh Catalog").on_click(
                                 move |_, _, cx| {
                                     let _ = v2.update(cx, |ws, cx| {
