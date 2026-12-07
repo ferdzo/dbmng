@@ -329,6 +329,8 @@ struct InspectedCell {
     raw_text: String,
     pretty_json: Option<String>,
     is_null: bool,
+    full_column_text: Option<String>,
+    full_column_rows: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -437,6 +439,8 @@ pub struct DbmngWorkspace {
     inspected_table: Option<InspectedTable>,
     value_viewer_open: bool,
     value_viewer_pretty: bool,
+    value_viewer_trim: bool,
+    value_viewer_full_column: bool,
     value_viewer_cell: Option<InspectedCell>,
     value_viewer_editor: Entity<EditorState>,
 
@@ -561,6 +565,8 @@ impl DbmngWorkspace {
             inspected_table: None,
             value_viewer_open: false,
             value_viewer_pretty: true,
+            value_viewer_trim: true,
+            value_viewer_full_column: false,
             value_viewer_cell: None,
             value_viewer_editor,
             connection_modal: None,
@@ -7345,7 +7351,7 @@ impl DbmngWorkspace {
             return;
         }
         let data_col = col_ix - 1;
-        let cell_info = {
+        let (cell_info, default_full_col) = {
             let delegate = table.read(cx).delegate();
             let visible_idx = delegate.buffer.current_page_range().start + row_ix;
             let col_meta = delegate.buffer.columns.get(data_col);
@@ -7353,7 +7359,48 @@ impl DbmngWorkspace {
                 .buffer
                 .visible_row(visible_idx)
                 .and_then(|r| r.get(data_col));
-            match (col_meta, val) {
+            let total_rows = delegate.buffer.visible_row_count();
+            let is_plan_col = delegate.buffer.columns.len() == 1
+                && total_rows > 1
+                && col_meta.is_some_and(|c| {
+                    let upper = c.name.to_ascii_uppercase();
+                    upper.contains("QUERY PLAN") || upper == "PLAN" || upper == "EXPLAIN"
+                });
+            let (full_column_text, full_column_rows) = if total_rows > 1 {
+                const MAX_JOIN_ROWS: usize = 2_000;
+                const MAX_JOIN_BYTES: usize = 512 * 1024;
+                let mut joined = String::new();
+                let mut count = 0usize;
+                for idx in 0..total_rows.min(MAX_JOIN_ROWS) {
+                    if let Some(cell_val) = delegate
+                        .buffer
+                        .visible_row(idx)
+                        .and_then(|r| r.get(data_col))
+                    {
+                        if count > 0 {
+                            joined.push('\n');
+                        }
+                        let piece = cell_val.to_display_string();
+                        if joined.len() + piece.len() > MAX_JOIN_BYTES {
+                            joined.push_str(&format!(
+                                "\n-- [Truncated after {count} of {total_rows} rows]"
+                            ));
+                            break;
+                        }
+                        joined.push_str(&piece);
+                        count += 1;
+                    }
+                }
+                if total_rows > MAX_JOIN_ROWS {
+                    joined.push_str(&format!(
+                        "\n-- [Showing first {MAX_JOIN_ROWS} of {total_rows} rows]"
+                    ));
+                }
+                (Some(joined), count)
+            } else {
+                (None, total_rows)
+            };
+            let info = match (col_meta, val) {
                 (Some(col), Some(v)) => Some(InspectedCell {
                     row_num: visible_idx + 1,
                     column_name: col.name.clone(),
@@ -7361,28 +7408,45 @@ impl DbmngWorkspace {
                     raw_text: v.to_display_string(),
                     pretty_json: try_pretty_json(v),
                     is_null: v.is_null(),
+                    full_column_text,
+                    full_column_rows,
                 }),
                 _ => None,
-            }
+            };
+            (info, is_plan_col)
         };
+        self.value_viewer_full_column = default_full_col;
         self.value_viewer_cell = cell_info;
         self.refresh_value_viewer_editor(window, cx);
         cx.notify();
+    }
+
+    fn value_viewer_display_text<'a>(&self, cell: &'a InspectedCell) -> &'a str {
+        if self.value_viewer_full_column
+            && let Some(ref full) = cell.full_column_text
+        {
+            return full.as_str();
+        }
+        if cell.is_null {
+            return "NULL";
+        }
+        if self.value_viewer_pretty
+            && let Some(ref pj) = cell.pretty_json
+        {
+            return pj.as_str();
+        }
+        if self.value_viewer_trim && !cell.raw_text.contains('\n') {
+            return cell.raw_text.trim();
+        }
+        cell.raw_text.as_str()
     }
 
     fn refresh_value_viewer_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let content = match self.value_viewer_cell.as_ref() {
             None => "Select or double-click any cell in the result grid to inspect its full value."
                 .to_string(),
-            Some(cell) if cell.is_null => "NULL".to_string(),
             Some(cell) => {
-                let text = if self.value_viewer_pretty
-                    && let Some(ref pj) = cell.pretty_json
-                {
-                    pj.as_str()
-                } else {
-                    cell.raw_text.as_str()
-                };
+                let text = self.value_viewer_display_text(cell);
                 // Keep Value Viewer crash-proof even on multi-MB database blobs.
                 const MAX_VIEWER_CHARS: usize = 128 * 1024;
                 if text.len() > MAX_VIEWER_CHARS {
@@ -7403,16 +7467,15 @@ impl DbmngWorkspace {
     fn render_value_viewer_drawer(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         let cell = self.value_viewer_cell.as_ref();
-        let has_pretty = cell.is_some_and(|c| c.pretty_json.is_some());
-        let copy_displayed = cell.map(|c| {
-            if self.value_viewer_pretty
-                && let Some(ref pj) = c.pretty_json
-            {
-                pj.clone()
-            } else {
-                c.raw_text.clone()
-            }
-        });
+        let has_full_col = cell.is_some_and(|c| c.full_column_text.is_some());
+        let in_full_col = self.value_viewer_full_column && has_full_col;
+        let has_pretty = !in_full_col && cell.is_some_and(|c| c.pretty_json.is_some());
+        let has_trimmable_ws = !in_full_col
+            && !has_pretty
+            && cell.is_some_and(|c| {
+                !c.is_null && !c.raw_text.contains('\n') && c.raw_text.trim() != c.raw_text
+            });
+        let copy_displayed = cell.map(|c| self.value_viewer_display_text(c).to_string());
         let copy_raw = cell.map(|c| c.raw_text.clone());
 
         div()
@@ -7471,6 +7534,21 @@ impl DbmngWorkspace {
                             .items_center()
                             .gap_1()
                             .flex_shrink_0()
+                            .when(has_full_col, |el| {
+                                el.child(
+                                    Button::new("vv-toggle-full-col")
+                                        .ghost()
+                                        .xsmall()
+                                        .label(if in_full_col { "All Rows" } else { "Cell" })
+                                        .tooltip("Toggle between single cell and full column text")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.value_viewer_full_column =
+                                                !this.value_viewer_full_column;
+                                            this.refresh_value_viewer_editor(window, cx);
+                                            cx.notify();
+                                        })),
+                                )
+                            })
                             .when(has_pretty, |el| {
                                 el.child(
                                     Button::new("vv-toggle-pretty")
@@ -7484,6 +7562,24 @@ impl DbmngWorkspace {
                                         .tooltip("Toggle Pretty JSON / Raw text")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.value_viewer_pretty = !this.value_viewer_pretty;
+                                            this.refresh_value_viewer_editor(window, cx);
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                            .when(has_trimmable_ws, |el| {
+                                el.child(
+                                    Button::new("vv-toggle-trim")
+                                        .ghost()
+                                        .xsmall()
+                                        .label(if self.value_viewer_trim {
+                                            "Trimmed"
+                                        } else {
+                                            "Raw"
+                                        })
+                                        .tooltip("Toggle trimming leading/trailing whitespace")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.value_viewer_trim = !this.value_viewer_trim;
                                             this.refresh_value_viewer_editor(window, cx);
                                             cx.notify();
                                         })),
@@ -7532,10 +7628,20 @@ impl DbmngWorkspace {
             )
             // Metadata strip
             .when_some(cell, |el, c| {
-                let len_label = if c.is_null {
+                let active_text = self.value_viewer_display_text(c);
+                let len_label = if !in_full_col && c.is_null {
                     "NULL".to_string()
                 } else {
-                    format!("{} chars · {} bytes", c.raw_text.chars().count(), c.raw_text.len())
+                    format!(
+                        "{} chars · {} bytes",
+                        active_text.chars().count(),
+                        active_text.len()
+                    )
+                };
+                let scope_label = if in_full_col {
+                    format!("All {} rows", c.full_column_rows)
+                } else {
+                    format!("Row {}", c.row_num)
                 };
                 el.child(
                     div()
@@ -7549,7 +7655,7 @@ impl DbmngWorkspace {
                         .justify_between()
                         .text_size(px(10.5))
                         .text_color(p.fg_muted)
-                        .child(format!("Row {}", c.row_num))
+                        .child(scope_label)
                         .child(len_label),
                 )
             })

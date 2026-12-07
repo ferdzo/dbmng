@@ -215,6 +215,14 @@ pub fn apply_graphite_theme(
     colors.popover = p.overlay;
     colors.popover_foreground = p.fg_primary;
 
+    colors.list = p.panel;
+    colors.list_even = p.panel;
+    colors.list_head = p.toolbar;
+    colors.list_hover = p.hover;
+    colors.list_active = p.selected;
+    colors.list_active_border = p.border_strong;
+    colors.list_highlight_foreground = p.fg_primary;
+
     colors.sidebar = p.panel;
     colors.sidebar_foreground = p.fg_primary;
     colors.sidebar_border = p.border_default;

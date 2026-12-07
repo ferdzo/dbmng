@@ -26,10 +26,10 @@
     },
     "interaction": {
       "accent": "#2E2E2E",
-      "hover": "#EDEDED",
-      "pressed": "#DFDFDF",
-      "selected": "#E5E5E5",
-      "selected_inactive": "#EDEDED"
+      "hover": "#E2E2E2",
+      "pressed": "#CECECE",
+      "selected": "#D6D6D6",
+      "selected_inactive": "#E6E6E6"
     },
     "status": {
       "success": "#36734C",
@@ -54,7 +54,7 @@
       "alternate_row": "#FFFFFF",
       "header": "#F7F7F7",
       "line": "#EAEAEA",
-      "selected": "#E5E5E5",
+      "selected": "#D8D8D8",
       "null": "#676767",
       "number": "#3A3A3A"
     }
