@@ -13,6 +13,7 @@ pub mod lexer;
 pub mod readonly;
 pub mod safety;
 pub mod statements;
+pub mod variables;
 
 pub use completion::{complete, resolve_table_aliases, CompletionItem, CompletionKind, TableAlias};
 pub use dialect::{quote_identifier, quote_qualified};
@@ -26,6 +27,7 @@ pub use statements::{
     extract_complete_statements, split_statements, statement_at_cursor, IncrementalSplit,
     StatementSpan,
 };
+pub use variables::{extract_variables, substitute_variables};
 
 #[cfg(test)]
 mod tests {

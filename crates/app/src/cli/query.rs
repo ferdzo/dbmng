@@ -19,6 +19,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let mut read_only = false;
     let mut safe_mode = false;
     let mut assume_yes = false;
+    let mut vars: std::collections::HashMap<String, String> = std::collections::HashMap::new();
 
     let mut i = 0;
     while i < args.len() {
@@ -86,6 +87,21 @@ pub fn run(args: &[String]) -> ExitCode {
                 assume_yes = true;
                 i += 1;
             }
+            "--var" => {
+                let Ok(v) = next_arg(args, i, "--var") else {
+                    return ExitCode::from(2);
+                };
+                match v.split_once('=') {
+                    Some((k, val)) if !k.trim().is_empty() => {
+                        vars.insert(k.trim().to_string(), val.to_string());
+                    }
+                    _ => {
+                        eprintln!("error: --var expects KEY=VALUE (got '{v}')");
+                        return ExitCode::from(2);
+                    }
+                }
+                i += 2;
+            }
             other if other.starts_with('-') => {
                 eprintln!("error: unknown option '{other}'");
                 return ExitCode::from(2);
@@ -123,11 +139,23 @@ pub fn run(args: &[String]) -> ExitCode {
     };
 
     with_session(&conn_target, database.as_deref(), move |core, session_id| async move {
+        let engine = core
+            .session_handle(session_id)
+            .map(|s| s.engine())
+            .unwrap_or(dbmng_database::DatabaseEngine::Postgres);
+
+        let sql_text = match dbmng_sql_engine::substitute_variables(&sql_text, &vars, engine) {
+            Ok(rendered) => rendered,
+            Err(missing) => {
+                eprintln!(
+                    "error: missing value(s) for SQL variable(s): {} (pass --var name=value)",
+                    missing.join(", ")
+                );
+                return ExitCode::from(2);
+            }
+        };
+
         if safe_mode && !assume_yes {
-            let engine = core
-                .session_handle(session_id)
-                .map(|s| s.engine())
-                .unwrap_or(dbmng_database::DatabaseEngine::Postgres);
             let stmts: Vec<String> = dbmng_sql_engine::split_statements(&sql_text, engine)
                 .into_iter()
                 .map(|s| s.sql)
