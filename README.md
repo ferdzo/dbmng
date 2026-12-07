@@ -1,8 +1,8 @@
 # dbmng
 
-**A fast, native SQL IDE, headless CLI, and MCP server in one Rust binary.**
+**A fast, native database IDE, headless CLI, and MCP server in one Rust binary.**
 
-No Electron. No JVM. No browser runtime. Connect to PostgreSQL, MySQL, MariaDB, SQLite, CockroachDB, TiDB, ClickHouse, SQL Server, Redis, and Valkey from the desktop, your terminal, or AI coding agents (Claude, Antigravity, Codex) using one shared set of saved profiles and OS-keyring credentials.
+No Electron. No JVM. No browser runtime. Connect to PostgreSQL, MySQL, MariaDB, SQLite, CockroachDB, TiDB, ClickHouse, SQL Server, Oracle, MongoDB, Redis, and Valkey from the desktop, your terminal, or AI coding agents (Claude, Antigravity, Codex) using one shared set of saved profiles and OS-keyring credentials.
 
 ![dbmng workspace](docs/images/workspace.png)
 
@@ -26,7 +26,7 @@ irm https://raw.githubusercontent.com/ferdzo/dbmng/develop/scripts/install.ps1 |
 
 Prebuilt binaries for **Linux (`x86_64`)**, **macOS (Apple Silicon & Intel)**, and **Windows (`x86_64`)** are available on [GitHub Releases](https://github.com/ferdzo/dbmng/releases/latest).
 
-> Re-run the same command to update. Pin a specific release with `DBMNG_VERSION=v0.1.12` or choose a custom path with `DBMNG_INSTALL_DIR=/path/to/bin`.
+> Re-run the same command to update. Pin a specific release with `DBMNG_VERSION=v0.2.5` or choose a custom path with `DBMNG_INSTALL_DIR=/path/to/bin`.
 
 ---
 
@@ -35,12 +35,12 @@ Prebuilt binaries for **Linux (`x86_64`)**, **macOS (Apple Silicon & Intel)**, a
 - **One binary, three interfaces** — Launch `dbmng` for the native GPUI desktop IDE, run `dbmng query` / `run` / `tables` / `describe` headlessly from any terminal (no `DISPLAY`/`WAYLAND_DISPLAY` required), or expose your saved connections to AI agents via `dbmng mcp`.
 - **Native desktop performance** — GPUI rendering, virtualized result grids, bounded row buffers, 0% idle CPU, and disk-streamed execution for multi-GB SQL dumps.
 - **Multi-database explorer** — Lazy-loading tree for databases, schemas, tables, views, columns, keys, indexes, constraints, and routines, with per-database introspection and privilege-aware filtering.
-- **Table Structure Inspector & DDL** — Inspect Columns, Keys & Constraints, Indexes, and syntax-highlighted native DDL (`CREATE TABLE` / `CREATE VIEW` / indexes) with one-click **Copy DDL** and **Open in Tab**.
-- **Smart SQL editor** — Tree-sitter SQL highlighting, catalog-backed autocomplete with table-alias resolution, live syntax diagnostics, and automatic multi-line active statement highlighting.
+- **Table Structure Inspector & DDL** — Inspect Columns, Keys & Constraints, Indexes, Triggers, and syntax-highlighted DDL (`CREATE TABLE` / `CREATE VIEW` / indexes) with one-click **Copy DDL** and **Open in Tab**.
+- **Smart query editor** — Tree-sitter SQL highlighting, catalog-backed autocomplete with table-alias resolution and FK-aware `JOIN` suggestions, SQL formatting (`⌘⇧F` / `Ctrl+Shift+F`), live syntax diagnostics, `:param` / `{{var}}` parameter substitution, dialect-aware `EXPLAIN` / `EXPLAIN ANALYZE`, and safe-mode warnings for destructive statements (`UPDATE`/`DELETE` without `WHERE`, `DROP`, `TRUNCATE`, `FLUSHALL`).
 - **Multi-statement scripts & multi-result sets** — Run selected SQL, the statement at the cursor, or an entire script with per-statement result tabs, structured execution logs, and stop-on-error.
 - **Real SQL files & huge dump streaming** — Open and save `.sql` files with external-change detection and unsaved recovery. Files over 256 KB open instantly in Safe Preview Mode and stream-execute directly from disk with live progress and `Esc` cancellation.
 - **Explicit per-tab sessions** — Share a connection across tabs or isolate any tab into its own independent session and database/schema context with explicit transaction controls (`Begin`, `Commit`, `Rollback`).
-- **Fast result grid, Value Viewer & rich copy** — Sort, filter, paginate, double-click any cell for a resizable Value Viewer with auto JSON pretty-printing, copy cells or full rows (`⌘C` / `⌘⇧C`, JSON, SQL `INSERT`, TSV, CSV), and export filtered results to CSV.
+- **Fast result grid, Value Viewer & export** — Sort, filter, paginate, jump across foreign-key references, inspect cells or full multi-row `QUERY PLAN` columns in a resizable Value Viewer (with Pretty JSON & whitespace trimming), copy cells or full rows (`⌘C` / `⌘⇧C`, JSON, SQL `INSERT`, TSV, CSV), and export results to CSV, JSON, JSONL, or SQL `INSERT`.
 - **Graphite Flat light & dark themes** — Pure neutral monochrome gray surfaces with 1px separators, Command Palette (`⌘K` / `Ctrl+K`), Saved Queries, Query History, and OS-keyring password storage.
 
 ---
@@ -55,9 +55,11 @@ Prebuilt binaries for **Linux (`x86_64`)**, **macOS (Apple Silicon & Intel)**, a
 | **SQLite** | Bundled SQLite (zero server required), native OS file picker, `:memory:` support, `sqlite_master` DDL |
 | **CockroachDB** | Distributed SQL via PostgreSQL wire protocol (default port `26257`), TLS, transactions & DDL |
 | **TiDB** | Distributed HTAP SQL via MySQL wire protocol (default port `4000`), TLS, transactions & DDL |
-| **ClickHouse** | Pure-Rust HTTP/HTTPS (`FORMAT JSONCompact`), `system.*` catalog, `SHOW CREATE TABLE` DDL, `KILL QUERY` cancel |
-| **SQL Server (MSSQL)** | Pure-Rust async TDS (`tiberius` + `rustls`), `sys.*` / `INFORMATION_SCHEMA` catalog, T-SQL pagination & transactions |
-| **Redis** | Pure-Rust async RESP (`redis-rs` + `rustls`), `SCAN` key explorer, key inspector (`TYPE`/`TTL`/encoding/length), tabular command console & read-only guard |
+| **ClickHouse** | Official `clickhouse-rs` streaming client (`JSONCompactEachRowWithNamesAndTypes` + LZ4), `system.*` catalog, `SHOW CREATE TABLE` DDL, `KILL QUERY` cancel |
+| **SQL Server (MSSQL)** | Pure-Rust async TDS (`tiberius` + `rustls`), `sys.*` / `INFORMATION_SCHEMA` catalog, triggers, T-SQL pagination & transactions |
+| **Oracle** | Official pure-Rust thin-mode `oracledb` driver (zero Instant Client required), Easy Connect / TCPS / TNS, `ALL_*` catalog, triggers, `EXPLAIN PLAN FOR` & transactions |
+| **MongoDB** | Official pure-Rust async `mongodb` driver (`rustls` + `mongodb+srv://`), `db.<collection>.<op>(...)` shell syntax & JSON commands, cursor streaming, BSON→table flattening & index introspection |
+| **Redis** | Pure-Rust async RESP (`redis-rs` + `rustls`), prefix-grouped `SCAN` key explorer, key inspector (`TYPE`/`TTL`/encoding/length), tabular command console & read-only guard |
 | **Valkey** | Dedicated Valkey provider over RESP + `rustls` TLS with full key inspection, tabular command output, CLI & MCP support |
 
 ---
@@ -74,8 +76,9 @@ dbmng connections
 dbmng tables -c "Local PostgreSQL" -d dbmng_dev
 dbmng describe -c "Local PostgreSQL" -d dbmng_dev orders --ddl
 
-# Run queries (table, csv, json, jsonl; supports --read-only, --limit, or stdin SQL)
+# Run queries (table, csv, json, jsonl; supports --read-only, --limit, --var, or stdin SQL)
 dbmng query -c "Local PostgreSQL" -d dbmng_dev --read-only "SELECT * FROM orders LIMIT 10"
+dbmng query -c "Local PostgreSQL" -d dbmng_dev --var status=paid "SELECT * FROM orders WHERE status = :status"
 dbmng query -c ./app.db -f json "SELECT count(*) AS total FROM events"
 echo "SELECT 1" | dbmng query -c :memory: -f csv
 
@@ -124,6 +127,7 @@ Configure your connections once in the `dbmng` desktop app and expose them to **
 | `⌘⏎` | `Ctrl+Enter` | Run selected SQL or statement at cursor |
 | `⌘⇧⏎` | `Ctrl+Shift+Enter` | Run entire script (or stream large file from disk) |
 | `⌘⇧L` | `Ctrl+Shift+L` | Select current SQL statement |
+| `⌘⇧F` | `Ctrl+Shift+F` | Format SQL |
 | `Esc` | `Esc` | Cancel running query / stream or close overlay |
 | `⌘K` / `⌘⇧P` | `Ctrl+K` / `Ctrl+Shift+P` | Open Command Palette |
 | `⌘N` | `Ctrl+N` | New database connection |
