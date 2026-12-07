@@ -2,6 +2,7 @@ mod assets;
 mod cli;
 mod completion;
 mod connection_modal;
+mod detach;
 mod mcp;
 mod result_table;
 mod runtime;
@@ -28,9 +29,20 @@ fn main() -> ExitCode {
         return code;
     }
 
+    // Detach desktop launches from the calling terminal by default so the shell prompt
+    // returns immediately without GPUI/driver logs. Pass --foreground (-f) to stay attached.
+    if !detach::should_run_foreground(&args) {
+        match detach::spawn_detached() {
+            Ok(()) => return ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("warning: failed to detach dbmng ({err}); running in foreground");
+            }
+        }
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn")),
         )
         .init();
 
