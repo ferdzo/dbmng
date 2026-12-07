@@ -6,7 +6,8 @@ license.workspace = true
 
 [dependencies]
 dbmng-database.workspace = true
+dbmng-sql-engine.workspace = true
 async-trait.workspace = true
-redis = { version = "0.29", default-features = false, features = ["tokio-comp", "tokio-rustls-comp", "tls-rustls-webpki-roots"] }
+redis = { version = "0.29", default-features = false, features = ["tokio-comp", "tokio-rustls-comp", "tls-rustls-webpki-roots", "tls-rustls-insecure"] }
 serde_json.workspace = true
 tokio.workspace = true
