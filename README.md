@@ -59,6 +59,33 @@ Prebuilt binaries for **Linux (`x86_64`)**, **macOS (Apple Silicon & Intel)**, a
 
 ---
 
+## CLI & MCP
+
+The same `dbmng` binary runs headlessly without a graphical session, sharing your saved profiles and OS keyring credentials:
+
+```sh
+dbmng connections
+dbmng tables -c "Local PostgreSQL" -d dbmng_dev
+dbmng describe -c "Local PostgreSQL" -d dbmng_dev orders --ddl
+dbmng query -c "Local PostgreSQL" -d dbmng_dev --read-only "SELECT * FROM orders LIMIT 10"
+dbmng run migration.sql -c "Local PostgreSQL" -d dbmng_dev --tx
+```
+
+To expose your saved databases to Claude, Antigravity, Codex, or any MCP client (read-only by default; pass `--allow-write` to opt in, or `-c <name>` to scope to specific profiles):
+
+```json
+{
+  "mcpServers": {
+    "dbmng": {
+      "command": "dbmng",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+---
+
 ## Keyboard shortcuts
 
 | macOS | Linux / Windows | Action |
