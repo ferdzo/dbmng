@@ -61,12 +61,24 @@ impl DatabaseEngine {
 
     pub fn quote_identifier(&self, ident: &str) -> String {
         match self {
-            DatabaseEngine::Postgres
-            | DatabaseEngine::Sqlite
-            | DatabaseEngine::CockroachDb
-            | DatabaseEngine::Redis
-            | DatabaseEngine::Valkey => {
+            DatabaseEngine::Postgres | DatabaseEngine::Sqlite | DatabaseEngine::CockroachDb => {
                 format!("\"{}\"", ident.replace('"', "\"\""))
+            }
+            DatabaseEngine::Redis | DatabaseEngine::Valkey => {
+                let mut escaped = String::with_capacity(ident.len() + 2);
+                escaped.push('"');
+                for ch in ident.chars() {
+                    match ch {
+                        '\\' => escaped.push_str("\\\\"),
+                        '"' => escaped.push_str("\\\""),
+                        '\n' => escaped.push_str("\\n"),
+                        '\r' => escaped.push_str("\\r"),
+                        '\t' => escaped.push_str("\\t"),
+                        c => escaped.push(c),
+                    }
+                }
+                escaped.push('"');
+                escaped
             }
             DatabaseEngine::MySql
             | DatabaseEngine::MariaDb

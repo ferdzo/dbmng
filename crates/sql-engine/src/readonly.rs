@@ -17,7 +17,10 @@ pub fn check_read_only_sql(sql: &str, engine: DatabaseEngine) -> Result<(), Stri
     }
 
     if engine.query_language() == QueryLanguage::RedisCommand {
-        return check_read_only_redis(trimmed);
+        for span in crate::statements::split_statements(trimmed, engine) {
+            check_read_only_redis(&span.sql)?;
+        }
+        return Ok(());
     }
 
     let dialect = sqlparser_dialect(engine);
@@ -134,24 +137,23 @@ fn check_read_only_redis(cmd_line: &str) -> Result<(), String> {
     };
     let cmd = first.to_ascii_uppercase();
     const ALLOWED: &[&str] = &[
-        "GET", "MGET", "STRLEN", "GETRANGE", "EXISTS", "TYPE", "TTL", "PTTL", "EXPIRETIME",
-        "PEXPIRETIME", "SCAN", "HGET", "HMGET", "HGETALL", "HKEYS", "HVALS", "HLEN", "HEXISTS",
-        "HSCAN", "LRANGE", "LLEN", "LINDEX", "LPOS", "SMEMBERS", "SCARD", "SISMEMBER",
-        "SMISMEMBER", "SRANDMEMBER", "SSCAN", "ZRANGE", "ZREVRANGE", "ZRANGEBYSCORE",
-        "ZREVRANGEBYSCORE", "ZSCORE", "ZCARD", "ZCOUNT", "ZRANK", "ZREVRANK", "ZSCAN",
-        "XRANGE", "XREVRANGE", "XLEN", "XINFO", "INFO", "DBSIZE", "PING", "ECHO", "TIME",
+        "SELECT", "GET", "MGET", "STRLEN", "GETRANGE", "EXISTS", "TYPE", "TTL", "PTTL",
+        "EXPIRETIME", "PEXPIRETIME", "SCAN", "HGET", "HMGET", "HGETALL", "HKEYS", "HVALS",
+        "HLEN", "HEXISTS", "HSCAN", "LRANGE", "LLEN", "LINDEX", "LPOS", "SMEMBERS", "SCARD",
+        "SISMEMBER", "SMISMEMBER", "SRANDMEMBER", "SSCAN", "ZRANGE", "ZREVRANGE",
+        "ZRANGEBYSCORE", "ZREVRANGEBYSCORE", "ZSCORE", "ZCARD", "ZCOUNT", "ZRANK", "ZREVRANK",
+        "ZSCAN", "XRANGE", "XREVRANGE", "XLEN", "XINFO", "INFO", "DBSIZE", "PING", "ECHO", "TIME",
         "JSON.GET", "JSON.MGET", "JSON.TYPE", "JSON.OBJKEYS", "JSON.OBJLEN", "JSON.ARRLEN",
         "JSON.STRLEN",
     ];
     if ALLOWED.contains(&cmd.as_str()) {
         return Ok(());
     }
-    if matches!(cmd.as_str(), "CONFIG" | "OBJECT" | "MEMORY" | "CLIENT") {
+    if matches!(cmd.as_str(), "OBJECT" | "MEMORY" | "CLIENT") {
         let sub = parts.next().unwrap_or("").to_ascii_uppercase();
         if matches!(
             (cmd.as_str(), sub.as_str()),
-            ("CONFIG", "GET")
-                | ("OBJECT", "ENCODING" | "FREQ" | "IDLETIME" | "REFCOUNT")
+            ("OBJECT", "ENCODING" | "FREQ" | "IDLETIME" | "REFCOUNT")
                 | ("MEMORY", "USAGE" | "STATS" | "DOCTOR")
                 | ("CLIENT", "LIST" | "INFO" | "GETNAME" | "ID")
         ) {
@@ -219,12 +221,14 @@ mod tests {
     #[test]
     fn enforces_redis_valkey_read_only_commands() {
         assert!(check_read_only_sql("GET user:1", DatabaseEngine::Redis).is_ok());
+        assert!(check_read_only_sql("SELECT 3", DatabaseEngine::Redis).is_ok());
         assert!(check_read_only_sql("HGETALL session:42", DatabaseEngine::Valkey).is_ok());
         assert!(check_read_only_sql("SCAN 0 MATCH user:* COUNT 100", DatabaseEngine::Redis).is_ok());
-        assert!(check_read_only_sql("CONFIG GET databases", DatabaseEngine::Valkey).is_ok());
         assert!(check_read_only_sql("SET user:1 foo", DatabaseEngine::Redis).is_err());
         assert!(check_read_only_sql("DEL user:1", DatabaseEngine::Valkey).is_err());
         assert!(check_read_only_sql("FLUSHALL", DatabaseEngine::Redis).is_err());
+        assert!(check_read_only_sql("CONFIG GET requirepass", DatabaseEngine::Valkey).is_err());
         assert!(check_read_only_sql("CONFIG SET maxmemory 0", DatabaseEngine::Valkey).is_err());
+        assert!(check_read_only_sql("GET a\nFLUSHALL", DatabaseEngine::Redis).is_err());
     }
 }
