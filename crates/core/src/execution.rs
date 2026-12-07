@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use dbmng_database::{QueryCanceller, QueryEvent, QueryOptions};
+use dbmng_database::{DatabaseSession, QueryCanceller, QueryEvent, QueryOptions};
 use dbmng_sql_engine::{check_read_only_sql, split_statements};
 use dbmng_storage::LocalStore;
 use tokio::sync::mpsc;
@@ -164,7 +164,7 @@ pub(crate) fn spawn_sql_execution(
 
         for (idx, stmt_sql) in statements.into_iter().enumerate() {
             let ok = run_single_statement(
-                &managed,
+                managed.session.as_ref(),
                 idx,
                 &stmt_sql,
                 &options.query,
@@ -202,7 +202,7 @@ pub(crate) fn spawn_sql_execution(
 /// Returns `true` if the statement succeeded and the consumer is still alive.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_single_statement(
-    managed: &ManagedSession,
+    session: &dyn DatabaseSession,
     idx: usize,
     stmt_sql: &str,
     options: &QueryOptions,
@@ -233,11 +233,7 @@ pub(crate) async fn run_single_statement(
     let mut rows_affected = None;
     let mut stmt_error: Option<String> = None;
 
-    match managed
-        .session
-        .execute_query(stmt_sql, options.clone())
-        .await
-    {
+    match session.execute_query(stmt_sql, options.clone()).await {
         Ok(mut handle) => {
             {
                 let mut slot = canceller_slot.lock().unwrap_or_else(|e| e.into_inner());

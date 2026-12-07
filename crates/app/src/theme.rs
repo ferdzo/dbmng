@@ -18,7 +18,6 @@ struct TokenColors {
     border: BorderTokens,
     interaction: InteractionTokens,
     status: StatusTokens,
-    syntax: SyntaxTokens,
     grid: GridTokens,
 }
 
@@ -55,7 +54,6 @@ struct InteractionTokens {
     hover: String,
     pressed: String,
     selected: String,
-    selected_inactive: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -65,17 +63,6 @@ struct StatusTokens {
     error: String,
     info: String,
     disconnected: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct SyntaxTokens {
-    keyword: String,
-    string: String,
-    number: String,
-    function: String,
-    type_color: Option<String>,
-    #[serde(rename = "type")]
-    ty: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -91,7 +78,6 @@ struct GridTokens {
 
 /// Resolved Graphite design system palette derived directly from `design/tokens/*.json`.
 #[derive(Debug, Clone, Copy)]
-#[allow(dead_code)]
 pub struct GraphitePalette {
     pub is_dark: bool,
     // Surfaces
@@ -117,19 +103,12 @@ pub struct GraphitePalette {
     pub hover: Hsla,
     pub pressed: Hsla,
     pub selected: Hsla,
-    pub selected_inactive: Hsla,
     // Status
     pub success: Hsla,
     pub warning: Hsla,
     pub error: Hsla,
     pub info: Hsla,
     pub disconnected: Hsla,
-    // Object / Syntax accents
-    pub syntax_keyword: Hsla,
-    pub syntax_string: Hsla,
-    pub syntax_number: Hsla,
-    pub syntax_function: Hsla,
-    pub syntax_type: Hsla,
     // Grid
     pub grid_bg: Hsla,
     pub grid_alt: Hsla,
@@ -176,17 +155,11 @@ impl GraphitePalette {
             hover: parse_hex(&c.interaction.hover),
             pressed: parse_hex(&c.interaction.pressed),
             selected: parse_hex(&c.interaction.selected),
-            selected_inactive: parse_hex(&c.interaction.selected_inactive),
             success: parse_hex(&c.status.success),
             warning: parse_hex(&c.status.warning),
             error: parse_hex(&c.status.error),
             info: parse_hex(&c.status.info),
             disconnected: parse_hex(&c.status.disconnected),
-            syntax_keyword: parse_hex(&c.syntax.keyword),
-            syntax_string: parse_hex(&c.syntax.string),
-            syntax_number: parse_hex(&c.syntax.number),
-            syntax_function: parse_hex(&c.syntax.function),
-            syntax_type: parse_hex(c.syntax.type_color.as_deref().unwrap_or(&c.syntax.ty)),
             grid_bg: parse_hex(&c.grid.background),
             grid_alt: parse_hex(&c.grid.alternate_row),
             grid_header: parse_hex(&c.grid.header),

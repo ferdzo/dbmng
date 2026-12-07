@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, Read};
+use std::io::Read;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1097,151 +1097,82 @@ impl DbmngWorkspace {
         cx.notify();
 
         let rt = Arc::clone(&self.runtime);
-        let engine = self.active_engine();
         cx.spawn(async move |this, cx| {
-            let (prog_tx, mut prog_rx) = tokio::sync::mpsc::channel::<Result<(usize, u64, u64), (usize, String)>>(16);
-            let cancel_bg = Arc::clone(&cancel_flag);
-            let path_bg = path.clone();
+            let total_bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            let opts = dbmng_core::ExecutionOptions {
+                query: QueryOptions {
+                    channel_capacity: 8,
+                    batch_size: 256,
+                    max_rows: Some(100),
+                },
+                read_only: false,
+            };
 
-            rt.rt.spawn(async move {
-                let total_bytes = std::fs::metadata(&path_bg).map(|m| m.len()).unwrap_or(0);
-                let file = match std::fs::File::open(&path_bg) {
-                    Ok(f) => f,
-                    Err(e) => {
-                        let _ = prog_tx.send(Err((0, e.to_string()))).await;
-                        return;
-                    }
-                };
-                let mut reader = std::io::BufReader::with_capacity(64 * 1024, file);
-                let mut line = Vec::new();
-                let mut buf = String::new();
-                let mut bytes_read = 0u64;
-                let mut executed = 0usize;
-
-                loop {
-                    if cancel_bg.load(Ordering::Relaxed) {
-                        let _ = prog_tx.send(Err((executed, "Stream execution cancelled.".into()))).await;
-                        return;
-                    }
-                    line.clear();
-                    let n = match reader.read_until(b'\n', &mut line) {
-                        Ok(n) => n,
-                        Err(e) => {
-                            let _ = prog_tx.send(Err((executed, e.to_string()))).await;
-                            return;
-                        }
-                    };
-                    if n == 0 {
-                        break;
-                    }
-                    bytes_read += n as u64;
-                    let text = String::from_utf8_lossy(&line);
-                    let trimmed = text.trim();
-                    if buf.is_empty() && (trimmed.is_empty() || trimmed.starts_with("--")) {
-                        continue;
-                    }
-                    buf.push_str(&text);
-
-                    // Flush complete statements once a line ends with ';' (verified via dialect-aware splitter)
-                    if trimmed.ends_with(';') {
-                        let stmts = split_statements(&buf, engine);
-                        if !stmts.is_empty() {
-                            for stmt in stmts {
-                                if cancel_bg.load(Ordering::Relaxed) {
-                                    let _ = prog_tx
-                                        .send(Err((executed, "Stream execution cancelled.".into())))
-                                        .await;
-                                    return;
-                                }
-                                let opts = QueryOptions {
-                                    channel_capacity: 4,
-                                    batch_size: 256,
-                                    max_rows: Some(100),
-                                };
-                                match session.execute_query(&stmt.sql, opts).await {
-                                    Ok(mut handle) => {
-                                        while let Some(ev) = handle.events.recv().await {
-                                            if let QueryEvent::Error(e) = ev {
-                                                let _ = prog_tx
-                                                    .send(Err((executed + 1, e.to_string())))
-                                                    .await;
-                                                return;
-                                            }
-                                        }
-                                        executed += 1;
-                                    }
-                                    Err(e) => {
-                                        let _ = prog_tx
-                                            .send(Err((executed + 1, e.to_string())))
-                                            .await;
-                                        return;
-                                    }
-                                }
-                            }
-                            buf.clear();
-                            if executed % 25 == 0 {
-                                let _ = prog_tx.try_send(Ok((executed, bytes_read, total_bytes)));
-                            }
-                        }
-                    }
+            let stream_res = rt.rt.spawn({
+                let core = Arc::clone(&rt.core);
+                let path = path.clone();
+                let cancel = Arc::clone(&cancel_flag);
+                async move {
+                    core.execute_file_on_session(
+                        session,
+                        Some(conn_id),
+                        &path,
+                        opts,
+                        false,
+                        Some(cancel),
+                    )
                 }
-
-                // Execute any trailing statement without semicolon
-                let trailing = buf.trim();
-                if !trailing.is_empty() && !cancel_bg.load(Ordering::Relaxed) {
-                    let opts = QueryOptions {
-                        channel_capacity: 4,
-                        batch_size: 256,
-                        max_rows: Some(100),
-                    };
-                    match session.execute_query(trailing, opts).await {
-                        Ok(mut handle) => {
-                            while let Some(ev) = handle.events.recv().await {
-                                if let QueryEvent::Error(e) = ev {
-                                    let _ = prog_tx.send(Err((executed + 1, e.to_string()))).await;
-                                    return;
-                                }
-                            }
-                            executed += 1;
-                        }
-                        Err(e) => {
-                            let _ = prog_tx.send(Err((executed + 1, e.to_string()))).await;
-                            return;
-                        }
-                    }
-                }
-
-                let _ = prog_tx.send(Ok((executed, total_bytes, total_bytes))).await;
             });
 
             let mut final_msg = None;
-            while let Some(update) = prog_rx.recv().await {
-                match update {
-                    Ok((count, done_b, total_b)) => {
-                        let msg = if done_b >= total_b {
-                            format!(
-                                "Streamed {} successfully ({count} statements · {:.1} MB)",
-                                path.display(),
-                                total_b as f64 / (1024.0 * 1024.0)
-                            )
-                        } else {
-                            format!(
-                                "Streaming {}: {count} statements ({:.1} / {:.1} MB)...",
-                                path.display(),
-                                done_b as f64 / (1024.0 * 1024.0),
-                                total_b as f64 / (1024.0 * 1024.0)
-                            )
-                        };
-                        final_msg = Some(msg.clone());
-                        let _ = this.update(cx, |ws, cx| {
-                            ws.status_message = Some(msg);
-                            cx.notify();
-                        });
+            match stream_res.await {
+                Ok(Ok(mut stream)) => {
+                    let mut executed = 0usize;
+                    while let Some(ev) = stream.events.recv().await {
+                        match ev {
+                            dbmng_core::ExecutionEvent::Query(QueryEvent::Error(e)) => {
+                                final_msg =
+                                    Some(format!("Stopped at statement #{}: {e}", executed + 1));
+                                break;
+                            }
+                            dbmng_core::ExecutionEvent::StatementFinished { success, .. } => {
+                                if success {
+                                    executed += 1;
+                                    if executed.is_multiple_of(25) {
+                                        let msg = format!(
+                                            "Streaming {}: {executed} statements ({:.1} MB)...",
+                                            path.display(),
+                                            total_bytes as f64 / (1024.0 * 1024.0)
+                                        );
+                                        let _ = this.update(cx, |ws, cx| {
+                                            ws.status_message = Some(msg);
+                                            cx.notify();
+                                        });
+                                    }
+                                } else {
+                                    break;
+                                }
+                            }
+                            dbmng_core::ExecutionEvent::ScriptCompleted { .. } => {
+                                final_msg = Some(if cancel_flag.load(Ordering::Relaxed) {
+                                    format!("Stream execution cancelled after {executed} statements.")
+                                } else {
+                                    format!(
+                                        "Streamed {} successfully ({executed} statements · {:.1} MB)",
+                                        path.display(),
+                                        total_bytes as f64 / (1024.0 * 1024.0)
+                                    )
+                                });
+                            }
+                            _ => {}
+                        }
                     }
-                    Err((stmt_no, err)) => {
-                        final_msg = Some(format!("Stopped at statement #{stmt_no}: {err}"));
-                        break;
-                    }
+                }
+                Ok(Err(e)) => {
+                    final_msg = Some(format!("Failed to stream file: {e}"));
+                }
+                Err(e) => {
+                    final_msg = Some(format!("Stream task failed: {e}"));
                 }
             }
 
@@ -1252,7 +1183,6 @@ impl DbmngWorkspace {
                 if let Some(msg) = final_msg {
                     ws.status_message = Some(msg);
                 }
-                let _ = conn_id;
                 cx.notify();
             });
         })

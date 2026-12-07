@@ -1,12 +1,12 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Duration;
 
-use dbmng_core::{ConnectionRef, DbmngCore, ExecutionEvent, ExecutionOptions};
+use dbmng_core::{ExecutionEvent, ExecutionOptions};
 use dbmng_database::{QueryEvent, QueryOptions};
 
 use super::print_help;
+use super::util::{next_arg, with_session};
 
 pub fn run(args: &[String]) -> ExitCode {
     let mut connection: Option<String> = None;
@@ -23,19 +23,17 @@ pub fn run(args: &[String]) -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             "-c" | "--connection" => {
-                let Some(val) = args.get(i + 1) else {
-                    eprintln!("error: --connection requires a value");
+                let Ok(v) = next_arg(args, i, "--connection") else {
                     return ExitCode::from(2);
                 };
-                connection = Some(val.clone());
+                connection = Some(v.to_string());
                 i += 2;
             }
             "-d" | "--database" => {
-                let Some(val) = args.get(i + 1) else {
-                    eprintln!("error: --database requires a value");
+                let Ok(v) = next_arg(args, i, "--database") else {
                     return ExitCode::from(2);
                 };
-                database = Some(val.clone());
+                database = Some(v.to_string());
                 i += 2;
             }
             "--transaction" | "--tx" => {
@@ -50,14 +48,13 @@ pub fn run(args: &[String]) -> ExitCode {
                 eprintln!("error: unknown option '{other}'");
                 return ExitCode::from(2);
             }
-            positional => {
-                if file_path.is_none() {
-                    file_path = Some(PathBuf::from(positional));
-                    i += 1;
-                } else {
-                    eprintln!("error: unexpected argument '{positional}'");
-                    return ExitCode::from(2);
-                }
+            positional if file_path.is_none() => {
+                file_path = Some(PathBuf::from(positional));
+                i += 1;
+            }
+            other => {
+                eprintln!("error: unexpected argument '{other}'");
+                return ExitCode::from(2);
             }
         }
     }
@@ -71,49 +68,15 @@ pub fn run(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     };
 
-    let rt = match tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .thread_name("dbmng-cli")
-        .enable_all()
-        .build()
-    {
-        Ok(rt) => rt,
-        Err(e) => {
-            eprintln!("error: failed to initialize async runtime: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-
-    rt.block_on(async move {
-        let core = match DbmngCore::open_default() {
-            Ok(c) => Arc::new(c),
-            Err(e) => {
-                eprintln!("error: failed to open local store: {e}");
-                return ExitCode::FAILURE;
-            }
-        };
-
-        let session_id = match core
-            .open_session(ConnectionRef::parse(&conn_target), database.as_deref())
-            .await
-        {
-            Ok(id) => id,
-            Err(e) => {
-                eprintln!("error: {e}");
-                return ExitCode::FAILURE;
-            }
-        };
-
+    with_session(&conn_target, database.as_deref(), move |core, session_id| async move {
         let opts = ExecutionOptions {
             query: QueryOptions::default(),
             read_only,
         };
-
         let mut stream = match core.execute_file(session_id, &path, opts, transactional).await {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("error: {e}");
-                core.shutdown().await;
                 return ExitCode::FAILURE;
             }
         };
@@ -142,20 +105,19 @@ pub fn run(args: &[String]) -> ExitCode {
                         exit_code = ExitCode::FAILURE;
                     }
                 }
-                ExecutionEvent::ScriptCompleted { duration_ms, .. } => {
-                    if exit_code == ExitCode::SUCCESS {
-                        eprintln!(
-                            "Executed {completed} statement(s) from {} · {duration_ms} ms",
-                            path.display()
-                        );
-                    }
+                ExecutionEvent::ScriptCompleted { duration_ms, .. }
+                    if exit_code == ExitCode::SUCCESS =>
+                {
+                    eprintln!(
+                        "Executed {completed} statement(s) from {} · {duration_ms} ms",
+                        path.display()
+                    );
                 }
                 _ => {}
             }
         }
 
         ctrl_c_task.abort();
-        let _ = tokio::time::timeout(Duration::from_secs(2), core.shutdown()).await;
         exit_code
     })
 }

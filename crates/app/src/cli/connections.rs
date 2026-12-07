@@ -5,6 +5,7 @@ use dbmng_core::DbmngCore;
 use serde_json::Value;
 
 use super::format::{print_table, OutputFormat};
+use super::util::next_arg;
 
 pub fn run(args: &[String]) -> ExitCode {
     let mut format = OutputFormat::Table;
@@ -16,8 +17,7 @@ pub fn run(args: &[String]) -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             "-f" | "--format" => {
-                let Some(val) = args.get(i + 1) else {
-                    eprintln!("error: --format requires a value");
+                let Ok(val) = next_arg(args, i, "--format") else {
                     return ExitCode::from(2);
                 };
                 match OutputFormat::parse(val) {
@@ -43,7 +43,6 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-
     let connections = match core.list_connections() {
         Ok(c) => c,
         Err(e) => {
@@ -95,12 +94,9 @@ pub fn run(args: &[String]) -> ExitCode {
                 eprintln!("No saved connections.");
                 return ExitCode::SUCCESS;
             }
-            let headers = vec![
-                "name".to_string(),
-                "engine".to_string(),
-                "target".to_string(),
-                "id".to_string(),
-            ];
+            let headers = ["name", "engine", "target", "id"]
+                .map(str::to_string)
+                .to_vec();
             let rows: Vec<Vec<String>> = connections
                 .iter()
                 .map(|c| {
