@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.1.10](https://github.com/ferdzo/dbmng/compare/v0.1.9...v0.1.10) (2026-12-07)
+
+
+### Bug Fixes
+
+* **ui:** remove excess top offset on anchored dropdown menus ([5061cff](https://github.com/ferdzo/dbmng/commit/5061cffae50711d888add7126ee744df846a21c2))
+
+
+### Refactoring
+
+* **theme:** switch dark and light palettes to pure neutral gray ([f6672f2](https://github.com/ferdzo/dbmng/commit/f6672f2e9c30491bef73852975d2f84557ef5fc2))
+* **ui:** migrate to Graphite v0.4.0 Flat with neutral gray palettes ([a7f6854](https://github.com/ferdzo/dbmng/commit/a7f6854ff67d086fa940585e1854e23102cabfe9))
+* **ui:** migrate to Graphite v0.4.0 Flat with neutral gray palettes ([f90338d](https://github.com/ferdzo/dbmng/commit/f90338dbb24e90596609031087f7b9dc156cce7b))
+* **ui:** remove perpetual normal-state badges, trim redundant copy, and document UI restraint rules ([4e8604b](https://github.com/ferdzo/dbmng/commit/4e8604b72a823a2030e684a4c4db565260521596))
+
 ## [0.1.9](https://github.com/ferdzo/dbmng/compare/v0.1.8...v0.1.9) (2026-12-06)
 
 
