@@ -469,7 +469,11 @@ impl DatabaseSession for RedisSession {
                         *current_db.lock().await = idx;
                     }
 
-                    let (cols, mut rows) = format::resp_to_table(&cmd_upper, &args, val);
+                    let (cols, mut rows) = if cmd_upper == "SCAN" {
+                        enrich_scan_result(&mut conn, val).await
+                    } else {
+                        format::resp_to_table(&cmd_upper, &args, val)
+                    };
                     if let Some(limit) = options.max_rows {
                         rows.truncate(limit);
                     }
@@ -543,6 +547,107 @@ fn extract_key_prefix(key: &str) -> String {
         Some(pos) if pos > 0 => key[..pos].to_string(),
         _ => ROOT_PREFIX_LABEL.to_string(),
     }
+}
+
+/// Enrich a `SCAN` result `[cursor, [keys...]]` with pipelined `TYPE` and `TTL`
+/// in a single round-trip so `SCAN` renders as a DataGrip-style key grid (`cursor | key | type | ttl`).
+async fn enrich_scan_result(
+    conn: &mut MultiplexedConnection,
+    val: redis::Value,
+) -> (Vec<dbmng_database::ColumnMeta>, Vec<Vec<dbmng_database::DbValue>>) {
+    use dbmng_database::{ColumnMeta, DbValue};
+
+    let redis::Value::Array(mut items) = val else {
+        return format::resp_to_table("SCAN", &[], val);
+    };
+    if items.len() != 2 {
+        return format::resp_to_table("SCAN", &[], redis::Value::Array(items));
+    }
+    let keys_val = items.pop().unwrap_or(redis::Value::Nil);
+    let cursor_val = items.pop().unwrap_or(redis::Value::Nil);
+
+    let cursor_str = match cursor_val {
+        redis::Value::BulkString(b) => String::from_utf8_lossy(&b).into_owned(),
+        redis::Value::SimpleString(s) => s,
+        redis::Value::Int(i) => i.to_string(),
+        _ => "0".to_string(),
+    };
+    let keys: Vec<String> = match keys_val {
+        redis::Value::Array(arr) => arr
+            .into_iter()
+            .filter_map(|v| match v {
+                redis::Value::BulkString(b) => Some(String::from_utf8_lossy(&b).into_owned()),
+                redis::Value::SimpleString(s) => Some(s),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+
+    let mut types = vec![String::new(); keys.len()];
+    let mut ttls = vec![-1i64; keys.len()];
+    if !keys.is_empty() && keys.len() <= 200 {
+        let mut type_pipe = redis::pipe();
+        let mut ttl_pipe = redis::pipe();
+        for k in &keys {
+            type_pipe.cmd("TYPE").arg(k);
+            ttl_pipe.cmd("TTL").arg(k);
+        }
+        if let Ok(t) = type_pipe.query_async::<Vec<String>>(conn).await {
+            types = t;
+        }
+        if let Ok(t) = ttl_pipe.query_async::<Vec<i64>>(conn).await {
+            ttls = t;
+        }
+    }
+
+    let cols = vec![
+        ColumnMeta {
+            ordinal: 0,
+            name: "key".into(),
+            native_type: "string".into(),
+            nullable: Some(false),
+        },
+        ColumnMeta {
+            ordinal: 1,
+            name: "type".into(),
+            native_type: "string".into(),
+            nullable: Some(true),
+        },
+        ColumnMeta {
+            ordinal: 2,
+            name: "ttl".into(),
+            native_type: "string".into(),
+            nullable: Some(true),
+        },
+        ColumnMeta {
+            ordinal: 3,
+            name: "next_cursor".into(),
+            native_type: "string".into(),
+            nullable: Some(true),
+        },
+    ];
+
+    let rows = keys
+        .into_iter()
+        .enumerate()
+        .map(|(i, key)| {
+            let ty = types.get(i).cloned().unwrap_or_default();
+            let ttl = match ttls.get(i).copied().unwrap_or(-1) {
+                -1 => "∞".to_string(),
+                -2 => "expired".to_string(),
+                s => format!("{s}s"),
+            };
+            vec![
+                DbValue::Text(key),
+                DbValue::Text(ty),
+                DbValue::Text(ttl),
+                DbValue::Text(cursor_str.clone()),
+            ]
+        })
+        .collect();
+
+    (cols, rows)
 }
 
 async fn select_db(conn: &mut MultiplexedConnection, idx: u16) -> DbResult<()> {

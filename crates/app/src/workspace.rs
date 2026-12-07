@@ -2273,6 +2273,36 @@ impl DbmngWorkspace {
         current != Some(database)
     }
 
+    fn browse_redis_prefix(
+        &mut self,
+        conn_id: Uuid,
+        database: String,
+        prefix: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let engine = self
+            .connections
+            .iter()
+            .find(|c| c.id == conn_id)
+            .map(|c| c.engine)
+            .unwrap_or(DatabaseEngine::Redis);
+        let (title, cmd) = match prefix.as_deref() {
+            Some(p) if !p.is_empty() && p != "(root)" => (
+                format!("{p}:*"),
+                format!("SCAN 0 MATCH \"{p}:*\" COUNT 100"),
+            ),
+            _ => (format!("{database} keys"), "SCAN 0 COUNT 100".to_string()),
+        };
+        self.add_tab(title, cmd.clone(), window, cx);
+        if let Some(tab) = self.tabs.last_mut() {
+            tab.connection_id = Some(conn_id);
+            tab.diagnostics = diagnose(&cmd, engine);
+        }
+        self.sync_completion_state();
+        self.execute_sql(cmd, cx);
+    }
+
     fn browse_table(
         &mut self,
         conn_id: Uuid,
@@ -4524,6 +4554,8 @@ impl DbmngWorkspace {
                                     self.selected_tree_key.as_deref() == Some(ns_key.as_str());
                                 let db_c = db_name.clone();
                                 let ns_c = ns_name.clone();
+                                let is_redis = live.config.engine.query_language()
+                                    == dbmng_database::QueryLanguage::RedisCommand;
 
                                 nodes.push(
                                     div()
@@ -4545,14 +4577,26 @@ impl DbmngWorkspace {
                                         .flex()
                                         .items_center()
                                         .gap(px(6.0))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.toggle_expand_namespace(
-                                                conn_id,
-                                                db_c.clone(),
-                                                ns_c.clone(),
-                                                cx,
-                                            );
-                                        }))
+                                        .on_click(cx.listener(
+                                            move |this, ev: &ClickEvent, window, cx| {
+                                                if is_redis && ev.click_count() >= 2 {
+                                                    this.browse_redis_prefix(
+                                                        conn_id,
+                                                        db_c.clone(),
+                                                        Some(ns_c.clone()),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                } else {
+                                                    this.toggle_expand_namespace(
+                                                        conn_id,
+                                                        db_c.clone(),
+                                                        ns_c.clone(),
+                                                        cx,
+                                                    );
+                                                }
+                                            },
+                                        ))
                                         .child(
                                             Icon::new(if ns_expanded {
                                                 IconName::ChevronDown
