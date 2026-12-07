@@ -12,6 +12,7 @@ const CLICKHOUSE_SVG: &[u8] = include_bytes!("../assets/engines/clickhouse.svg")
 const MSSQL_SVG: &[u8] = include_bytes!("../assets/engines/mssql.svg");
 const REDIS_SVG: &[u8] = include_bytes!("../assets/engines/redis.svg");
 const VALKEY_SVG: &[u8] = include_bytes!("../assets/engines/valkey.svg");
+const MONGODB_SVG: &[u8] = include_bytes!("../assets/engines/mongodb.svg");
 const ORACLE_SVG: &[u8] = include_bytes!("../assets/engines/oracle.svg");
 
 /// Combined asset source bundling local database engine SVGs alongside
@@ -31,6 +32,7 @@ impl AssetSource for DbmngAssets {
             "engines/mssql.svg" => Ok(Some(Cow::Borrowed(MSSQL_SVG))),
             "engines/redis.svg" => Ok(Some(Cow::Borrowed(REDIS_SVG))),
             "engines/valkey.svg" => Ok(Some(Cow::Borrowed(VALKEY_SVG))),
+            "engines/mongodb.svg" => Ok(Some(Cow::Borrowed(MONGODB_SVG))),
             "engines/oracle.svg" => Ok(Some(Cow::Borrowed(ORACLE_SVG))),
             _ => gpui_kit::assets::AllAssets.load(path),
         }
@@ -49,6 +51,7 @@ impl AssetSource for DbmngAssets {
                 "engines/mssql.svg".into(),
                 "engines/redis.svg".into(),
                 "engines/valkey.svg".into(),
+                "engines/mongodb.svg".into(),
                 "engines/oracle.svg".into(),
             ]);
         }

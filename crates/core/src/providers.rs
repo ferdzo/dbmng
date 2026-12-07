@@ -4,6 +4,7 @@ use dbmng_clickhouse::ClickHouseProvider;
 use dbmng_cockroachdb::CockroachDbProvider;
 use dbmng_database::ProviderRegistry;
 use dbmng_mariadb::MariaDbProvider;
+use dbmng_mongodb::MongoDbProvider;
 use dbmng_mssql::MssqlProvider;
 use dbmng_mysql::MySqlProvider;
 use dbmng_oracle::OracleProvider;
@@ -25,6 +26,7 @@ pub fn build_provider_registry() -> ProviderRegistry {
     registry.register(Arc::new(MssqlProvider::new()));
     registry.register(Arc::new(RedisProvider::redis()));
     registry.register(Arc::new(RedisProvider::valkey()));
+    registry.register(Arc::new(MongoDbProvider::new()));
     registry.register(Arc::new(OracleProvider::new()));
     registry
 }

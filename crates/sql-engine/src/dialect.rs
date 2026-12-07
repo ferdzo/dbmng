@@ -13,7 +13,9 @@ pub fn sqlparser_dialect(engine: DatabaseEngine) -> Box<dyn Dialect> {
         DatabaseEngine::ClickHouse => Box::new(ClickHouseDialect {}),
         DatabaseEngine::Mssql => Box::new(MsSqlDialect {}),
         DatabaseEngine::Oracle => Box::new(sqlparser::dialect::AnsiDialect {}),
-        DatabaseEngine::Redis | DatabaseEngine::Valkey => Box::new(PostgreSqlDialect {}),
+        DatabaseEngine::Redis | DatabaseEngine::Valkey | DatabaseEngine::MongoDb => {
+            Box::new(PostgreSqlDialect {})
+        }
     }
 }
 
@@ -39,6 +41,9 @@ pub fn is_keyword(word: &str, engine: DatabaseEngine) -> bool {
     if matches!(engine, DatabaseEngine::Redis | DatabaseEngine::Valkey) {
         return REDIS_COMMANDS.contains(&upper.as_str());
     }
+    if engine == DatabaseEngine::MongoDb {
+        return MONGO_KEYWORDS.contains(&upper.as_str());
+    }
     COMMON_KEYWORDS.contains(&upper.as_str())
         || match engine {
             DatabaseEngine::Postgres | DatabaseEngine::CockroachDb => {
@@ -51,13 +56,16 @@ pub fn is_keyword(word: &str, engine: DatabaseEngine) -> bool {
             DatabaseEngine::ClickHouse => CLICKHOUSE_KEYWORDS.contains(&upper.as_str()),
             DatabaseEngine::Mssql => MSSQL_KEYWORDS.contains(&upper.as_str()),
             DatabaseEngine::Oracle => ORACLE_KEYWORDS.contains(&upper.as_str()),
-            DatabaseEngine::Redis | DatabaseEngine::Valkey => false,
+            DatabaseEngine::Redis | DatabaseEngine::Valkey | DatabaseEngine::MongoDb => false,
         }
 }
 
 pub fn keywords_for(engine: DatabaseEngine) -> Vec<&'static str> {
     if matches!(engine, DatabaseEngine::Redis | DatabaseEngine::Valkey) {
         return REDIS_COMMANDS.to_vec();
+    }
+    if engine == DatabaseEngine::MongoDb {
+        return MONGO_KEYWORDS.to_vec();
     }
     let mut list = COMMON_KEYWORDS.to_vec();
     match engine {
@@ -71,13 +79,16 @@ pub fn keywords_for(engine: DatabaseEngine) -> Vec<&'static str> {
         DatabaseEngine::ClickHouse => list.extend_from_slice(CLICKHOUSE_KEYWORDS),
         DatabaseEngine::Mssql => list.extend_from_slice(MSSQL_KEYWORDS),
         DatabaseEngine::Oracle => list.extend_from_slice(ORACLE_KEYWORDS),
-        DatabaseEngine::Redis | DatabaseEngine::Valkey => {}
+        DatabaseEngine::Redis | DatabaseEngine::Valkey | DatabaseEngine::MongoDb => {}
     }
     list
 }
 
 pub fn functions_for(engine: DatabaseEngine) -> Vec<(&'static str, &'static str)> {
-    if matches!(engine, DatabaseEngine::Redis | DatabaseEngine::Valkey) {
+    if matches!(
+        engine,
+        DatabaseEngine::Redis | DatabaseEngine::Valkey | DatabaseEngine::MongoDb
+    ) {
         return Vec::new();
     }
     let mut list = COMMON_FUNCTIONS.to_vec();
@@ -92,7 +103,7 @@ pub fn functions_for(engine: DatabaseEngine) -> Vec<(&'static str, &'static str)
         DatabaseEngine::ClickHouse => list.extend_from_slice(CLICKHOUSE_FUNCTIONS),
         DatabaseEngine::Mssql => list.extend_from_slice(MSSQL_FUNCTIONS),
         DatabaseEngine::Oracle => list.extend_from_slice(ORACLE_FUNCTIONS),
-        DatabaseEngine::Redis | DatabaseEngine::Valkey => {}
+        DatabaseEngine::Redis | DatabaseEngine::Valkey | DatabaseEngine::MongoDb => {}
     }
     list
 }
@@ -328,6 +339,12 @@ const REDIS_COMMANDS: &[&str] = &[
     "ZADD", "ZREM", "ZRANGE", "ZREVRANGE", "ZSCORE", "ZCARD", "ZSCAN", "XADD", "XRANGE",
     "XREVRANGE", "XLEN", "INFO", "DBSIZE", "PING", "SELECT", "MEMORY", "OBJECT", "CONFIG",
     "WITHSCORES", "MATCH", "COUNT", "NX", "XX", "EX", "PX",
+];
+
+const MONGO_KEYWORDS: &[&str] = &[
+    "DB", "FIND", "FINDONE", "AGGREGATE", "COUNTDOCUMENTS", "DISTINCT", "SORT", "LIMIT", "SKIP",
+    "INSERTONE", "INSERTMANY", "UPDATEONE", "UPDATEMANY", "DELETEONE", "DELETEMANY", "DROP",
+    "GETCOLLECTION",
 ];
 
 const ORACLE_KEYWORDS: &[&str] = &[

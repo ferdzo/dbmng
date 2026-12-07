@@ -207,22 +207,31 @@ impl ResultTableDelegate {
 
         let page = self.buffer.current_page_range();
         let sample_count = page.len().min(50);
+        let data_col_count = self.buffer.columns.len();
+        // Let tables with 1-4 columns use the available horizontal space instead of
+        // truncating early with empty space to the right; keep wider tables balanced.
+        let default_max_width: f32 = match data_col_count {
+            1 => 960.0,
+            2 => 560.0,
+            3..=4 => 440.0,
+            _ => 340.0,
+        };
 
         for (c_idx, col) in self.buffer.columns.iter().enumerate() {
-            let mut max_chars = col.name.len().max(col.native_type.len());
+            let mut max_chars = col.name.chars().count().max(col.native_type.chars().count());
             for r in 0..sample_count {
                 if let Some(val) = self
                     .buffer
                     .visible_row(page.start + r)
                     .and_then(|row| row.get(c_idx))
                 {
-                    let len = val.to_display_string().len();
+                    let len = format_inline_cell(val, 140).chars().count();
                     if len > max_chars {
                         max_chars = len;
                     }
                 }
             }
-            let width = ((max_chars as f32) * 7.8 + 28.0).clamp(92.0, 320.0);
+            let width = ((max_chars as f32) * 7.8 + 32.0).clamp(92.0, default_max_width);
 
             let sort = if self.buffer.sort_column == Some(c_idx) {
                 match self.buffer.sort_direction {
@@ -237,7 +246,7 @@ impl ResultTableDelegate {
                 Column::new(format!("col_{c_idx}_{}", col.name), col.name.clone())
                     .width(width)
                     .min_width(72.0)
-                    .max_width(640.0)
+                    .max_width(2400.0)
                     .sortable()
                     .sort(sort)
                     .resizable(true),
@@ -405,9 +414,9 @@ impl TableDelegate for ResultTableDelegate {
             p.fg_primary
         };
 
-        // Cap inline cell text to 200 chars BEFORE handing to GPUI's text shaper so
-        // wide JSON/text blobs never stall 60fps scrolling (double-click opens full Value Viewer).
-        let display_inline = format_inline_cell(value, 200);
+        // Cap inline cell text to 320 chars BEFORE handing to GPUI's text shaper so
+        // wide JSON/text blobs never stall 60fps scrolling while still filling wide columns.
+        let display_inline = format_inline_cell(value, 320);
 
         div()
             .size_full()
