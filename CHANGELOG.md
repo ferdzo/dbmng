@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.2.2](https://github.com/ferdzo/dbmng/compare/v0.2.1...v0.2.2) (2026-12-07)
+
+
+### Bug Fixes
+
+* **mcp:** concurrent stdin cancellation and per-statement query results ([3f8f7d2](https://github.com/ferdzo/dbmng/commit/3f8f7d28c8f07f0e6f9f1c6d53337aeccc5a4e46))
+* **mcp:** concurrent stdin dispatch with request-scoped cancellation and per-statement results ([6441bd0](https://github.com/ferdzo/dbmng/commit/6441bd0cbd59ba875175bb9aae1b2270bb3de870))
+* **sql-engine,core:** incremental lexer-backed statement splitting in file runner ([5fe6002](https://github.com/ferdzo/dbmng/commit/5fe6002176f60add6f48045a6bf309d1e61a498e))
+* **sql-engine,core:** use lexer-backed incremental statement splitting in file runner ([65901db](https://github.com/ferdzo/dbmng/commit/65901db950e8533168282ca67962cb3cecd66014))
+
 ## [0.2.1](https://github.com/ferdzo/dbmng/compare/v0.2.0...v0.2.1) (2026-12-07)
 
 
