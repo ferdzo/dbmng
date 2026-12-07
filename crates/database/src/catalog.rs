@@ -420,6 +420,22 @@ impl CatalogCache {
         results
     }
 
+    /// Find foreign keys for a table name, optionally qualified by a namespace.
+    pub fn find_foreign_keys(&self, namespace: Option<&str>, table: &str) -> Vec<&ForeignKeyInfo> {
+        let mut results = Vec::new();
+        for (key, details) in &self.table_details {
+            let table_match = key.table.eq_ignore_ascii_case(table);
+            let ns_match = match namespace {
+                Some(ns) => key.namespace.eq_ignore_ascii_case(ns) || key.database.eq_ignore_ascii_case(ns),
+                None => true,
+            };
+            if table_match && ns_match {
+                results.extend(details.foreign_keys.iter());
+            }
+        }
+        results
+    }
+
     pub fn clear(&mut self) {
         self.databases.clear();
         self.namespaces.clear();

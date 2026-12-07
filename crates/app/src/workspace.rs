@@ -15,7 +15,8 @@ use dbmng_database::{
 use dbmng_result_engine::{build_table_browse_query, ExecutionStatus, ExportFormat, ResultBuffer};
 use dbmng_sql_engine::{
     build_explain_sql, detect_destructive_statements, diagnose, format_sql, quote_qualified,
-    split_statements, statement_at_cursor, DestructiveWarning, SqlDiagnostic,
+    resolve_table_aliases, split_statements, statement_at_cursor, DestructiveWarning,
+    SqlDiagnostic,
 };
 use dbmng_storage::{
     AppPreferences, CredentialStore, LocalStore, PersistedTab, QueryHistoryEntry, SavedQuery,
@@ -3245,6 +3246,109 @@ impl DbmngWorkspace {
         }
         self.status_message = Some("Deleted saved query.".into());
         cx.notify();
+    }
+
+    fn jump_to_foreign_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((conn_id, _, _, _)) = self.active_tab_session() else {
+            return;
+        };
+        let Some(tab) = self.tabs.get(self.active_tab_idx) else {
+            return;
+        };
+        let Some((row_ix, col_ix)) = tab.table.read(cx).selected_cell() else {
+            self.status_message = Some("Select a foreign-key cell first.".into());
+            cx.notify();
+            return;
+        };
+        if col_ix == 0 {
+            return;
+        }
+        let data_col = col_ix - 1;
+        let (col_name, cell_val, stmt_sql) = {
+            let tbl = tab.table.read(cx);
+            let buf = &tbl.delegate().buffer;
+            let Some(col) = buf.columns.get(data_col) else {
+                return;
+            };
+            let vis_row = buf.current_page_range().start + row_ix;
+            let Some(val) = buf.visible_row(vis_row).and_then(|r| r.get(data_col)) else {
+                return;
+            };
+            let sql = tab
+                .result_sets
+                .get(tab.active_result_set_idx)
+                .map(|rs| rs.sql.clone())
+                .unwrap_or_else(|| tab.editor.read(cx).value().to_string());
+            (col.name.clone(), val.clone(), sql)
+        };
+        if cell_val.is_null() {
+            self.status_message = Some("Selected foreign-key cell is NULL.".into());
+            cx.notify();
+            return;
+        }
+        let engine = self.active_engine();
+        let table_refs = resolve_table_aliases(&stmt_sql, engine);
+        let Some(live) = self.live_connections.get(&conn_id) else {
+            return;
+        };
+
+        let mut target: Option<(String, String, String)> = None;
+        for tr in &table_refs {
+            for fk in live.catalog.find_foreign_keys(tr.namespace.as_deref(), &tr.table) {
+                if let Some(pos) = fk
+                    .columns
+                    .iter()
+                    .position(|c| c.eq_ignore_ascii_case(&col_name))
+                    && let Some(ref_col) = fk.referenced_columns.get(pos)
+                {
+                    target = Some((
+                        fk.referenced_namespace.clone(),
+                        fk.referenced_table.clone(),
+                        ref_col.clone(),
+                    ));
+                    break;
+                }
+            }
+            if target.is_some() {
+                break;
+            }
+        }
+
+        let Some((ref_ns, ref_table, ref_col)) = target else {
+            self.status_message = Some(format!(
+                "No cached foreign key found for column '{col_name}'."
+            ));
+            cx.notify();
+            return;
+        };
+
+        let literal = match &cell_val {
+            dbmng_database::DbValue::Int16(n) => n.to_string(),
+            dbmng_database::DbValue::Int32(n) => n.to_string(),
+            dbmng_database::DbValue::Int64(n) => n.to_string(),
+            dbmng_database::DbValue::UInt64(n) => n.to_string(),
+            dbmng_database::DbValue::Float32(f) => f.to_string(),
+            dbmng_database::DbValue::Float64(f) => f.to_string(),
+            dbmng_database::DbValue::Decimal(d) => d.to_string(),
+            dbmng_database::DbValue::Bool(b) => if *b { "TRUE" } else { "FALSE" }.to_string(),
+            other => format!("'{}'", other.to_display_string().replace('\'', "''")),
+        };
+        let where_clause = format!("{} = {literal}", engine.quote_identifier(&ref_col));
+        let query = build_table_browse_query(
+            engine,
+            (!ref_ns.is_empty()).then_some(ref_ns.as_str()),
+            &ref_table,
+            100,
+            0,
+            None,
+            Some(&where_clause),
+        );
+        let tab_title = format!("{ref_table} ({ref_col}={})", cell_val.to_display_string());
+        self.add_tab(tab_title, query.clone(), window, cx);
+        if let Some(new_tab) = self.tabs.get_mut(self.active_tab_idx) {
+            new_tab.connection_id = Some(conn_id);
+        }
+        self.execute_sql(query, cx);
     }
 
     fn export_result(&mut self, format: ExportFormat, cx: &mut Context<Self>) {
@@ -7803,6 +7907,17 @@ impl DbmngWorkspace {
                                                     .with_priority(3),
                                                 )
                                             }),
+                                    )
+                                    .child(
+                                        Button::new("res-fk-jump")
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(IconName::ArrowRight)
+                                            .label("FK")
+                                            .tooltip("Jump to Referenced Foreign-Key Row")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.jump_to_foreign_key(window, cx);
+                                            })),
                                     )
                                     .child(
                                         Button::new("res-toggle-vv")

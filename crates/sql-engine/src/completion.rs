@@ -295,7 +295,10 @@ pub fn complete(
                     );
                 }
             }
-            ClauseContext::ColumnOrExpr => {
+            ClauseContext::JoinOn | ClauseContext::ColumnOrExpr => {
+                if clause == ClauseContext::JoinOn && table_refs.len() >= 2 {
+                    push_fk_join_suggestions(&table_refs, cat, &prefix_lower, &mut items, &mut seen);
+                }
                 // Columns from tables referenced in the current statement get highest priority
                 for tr in &table_refs {
                     if let Some(alias) = &tr.alias {
@@ -403,6 +406,7 @@ pub fn complete(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ClauseContext {
     TablePosition,
+    JoinOn,
     ColumnOrExpr,
     General,
 }
@@ -422,7 +426,10 @@ fn detect_clause(before_cursor: &str, engine: DatabaseEngine) -> ClauseContext {
                 "FROM" | "JOIN" | "INTO" | "UPDATE" | "TABLE" => {
                     return ClauseContext::TablePosition;
                 }
-                "SELECT" | "WHERE" | "ON" | "AND" | "OR" | "BY" | "HAVING" | "SET" => {
+                "ON" => {
+                    return ClauseContext::JoinOn;
+                }
+                "SELECT" | "WHERE" | "AND" | "OR" | "BY" | "HAVING" | "SET" => {
                     return ClauseContext::ColumnOrExpr;
                 }
                 _ => {}
@@ -430,6 +437,57 @@ fn detect_clause(before_cursor: &str, engine: DatabaseEngine) -> ClauseContext {
         }
     }
     ClauseContext::General
+}
+
+/// Suggest foreign-key-based `a.fk_col = b.pk_col` join conditions between tables
+/// referenced in the current statement (supporting both FK directions and multi-column FKs).
+fn push_fk_join_suggestions(
+    table_refs: &[TableAlias],
+    cat: &CatalogCache,
+    prefix_lower: &str,
+    items: &mut Vec<CompletionItem>,
+    seen: &mut HashSet<(String, &'static str)>,
+) {
+    fn qualifier_of(tr: &TableAlias) -> &str {
+        tr.alias.as_deref().unwrap_or(tr.table.as_str())
+    }
+
+    for (i, left) in table_refs.iter().enumerate() {
+        for (j, right) in table_refs.iter().enumerate() {
+            if i == j {
+                continue;
+            }
+            for fk in cat.find_foreign_keys(left.namespace.as_deref(), &left.table) {
+                if !fk.referenced_table.eq_ignore_ascii_case(&right.table) {
+                    continue;
+                }
+                if fk.columns.is_empty() || fk.columns.len() != fk.referenced_columns.len() {
+                    continue;
+                }
+                let lq = qualifier_of(left);
+                let rq = qualifier_of(right);
+                let expr = fk
+                    .columns
+                    .iter()
+                    .zip(fk.referenced_columns.iter())
+                    .map(|(lc, rc)| format!("{lq}.{lc} = {rq}.{rc}"))
+                    .collect::<Vec<_>>()
+                    .join(" AND ");
+                push_if_matches(
+                    items,
+                    seen,
+                    prefix_lower,
+                    CompletionItem {
+                        label: expr.clone(),
+                        insert_text: expr,
+                        kind: CompletionKind::Column,
+                        detail: Some(format!("FK {}", fk.name)),
+                        score: 120,
+                    },
+                );
+            }
+        }
+    }
 }
 
 fn extract_completion_prefix(before_cursor: &str) -> (Option<String>, String) {
