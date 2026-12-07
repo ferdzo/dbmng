@@ -47,12 +47,27 @@ impl QueryCanceller for MySqlCanceller {
 /// Persistent MySQL session.
 pub struct MySqlSession {
     conn: Arc<Mutex<Conn>>,
+    /// Dedicated lazy connection for catalog/prefetch queries so background metadata
+    /// introspection never blocks user SQL queries on `self.conn`.
+    catalog_conn: Arc<Mutex<Option<Conn>>>,
     opts: Opts,
     connection_id: u64,
     tx_state: Arc<RwLock<TransactionState>>,
 }
 
 impl MySqlSession {
+    async fn lock_catalog_conn(&self) -> DbResult<tokio::sync::MutexGuard<'_, Option<Conn>>> {
+        let mut guard = self.catalog_conn.lock().await;
+        if guard.is_none() {
+            let mut c = Conn::new(self.opts.clone())
+                .await
+                .map_err(map_mysql_error)?;
+            let _ = c.query_drop("SET SESSION TRANSACTION READ ONLY").await;
+            *guard = Some(c);
+        }
+        Ok(guard)
+    }
+
     fn update_tx_state_for_sql(sql: &str, tx_state: &mut TransactionState) {
         let trimmed = sql.trim_start().to_ascii_uppercase();
         if trimmed.starts_with("BEGIN") || trimmed.starts_with("START TRANSACTION") {
@@ -68,8 +83,8 @@ impl MySqlSession {
 #[async_trait]
 impl CatalogProvider for MySqlSession {
     async fn list_databases(&self) -> DbResult<Vec<DatabaseInfo>> {
-        let mut conn = self.conn.lock().await;
-        catalog::list_databases(&mut conn).await
+        let mut guard = self.lock_catalog_conn().await?;
+        catalog::list_databases(guard.as_mut().expect("catalog conn initialized")).await
     }
 
     async fn list_namespaces(&self, database: &str) -> DbResult<Vec<NamespaceInfo>> {
@@ -77,13 +92,23 @@ impl CatalogProvider for MySqlSession {
     }
 
     async fn list_tables(&self, database: &str, namespace: &str) -> DbResult<Vec<TableInfo>> {
-        let mut conn = self.conn.lock().await;
-        catalog::list_tables(&mut conn, database, namespace).await
+        let mut guard = self.lock_catalog_conn().await?;
+        catalog::list_tables(
+            guard.as_mut().expect("catalog conn initialized"),
+            database,
+            namespace,
+        )
+        .await
     }
 
     async fn list_routines(&self, database: &str, namespace: &str) -> DbResult<Vec<RoutineInfo>> {
-        let mut conn = self.conn.lock().await;
-        catalog::list_routines(&mut conn, database, namespace).await
+        let mut guard = self.lock_catalog_conn().await?;
+        catalog::list_routines(
+            guard.as_mut().expect("catalog conn initialized"),
+            database,
+            namespace,
+        )
+        .await
     }
 
     async fn get_table_details(
@@ -92,8 +117,14 @@ impl CatalogProvider for MySqlSession {
         namespace: &str,
         table: &str,
     ) -> DbResult<TableDetails> {
-        let mut conn = self.conn.lock().await;
-        catalog::get_table_details(&mut conn, database, namespace, table).await
+        let mut guard = self.lock_catalog_conn().await?;
+        catalog::get_table_details(
+            guard.as_mut().expect("catalog conn initialized"),
+            database,
+            namespace,
+            table,
+        )
+        .await
     }
 }
 
@@ -282,10 +313,19 @@ impl DatabaseSession for MySqlSession {
         let sql = format!("USE {}", DatabaseEngine::MySql.quote_identifier(namespace));
         let mut conn = self.conn.lock().await;
         conn.query_drop(&sql).await.map_err(map_mysql_error)?;
+        drop(conn);
+        if let Ok(mut cat) = self.catalog_conn.try_lock()
+            && let Some(ref mut c) = *cat
+        {
+            let _ = c.query_drop(&sql).await;
+        }
         Ok(())
     }
 
     async fn close(&self) -> DbResult<()> {
+        if let Some(c) = self.catalog_conn.lock().await.take() {
+            let _ = c.disconnect().await;
+        }
         Ok(())
     }
 }
@@ -392,6 +432,7 @@ impl DatabaseProvider for MySqlProvider {
         let connection_id = u64::from(conn.id());
         Ok(Arc::new(MySqlSession {
             conn: Arc::new(Mutex::new(conn)),
+            catalog_conn: Arc::new(Mutex::new(None)),
             opts,
             connection_id,
             tx_state: Arc::new(RwLock::new(TransactionState::Idle)),

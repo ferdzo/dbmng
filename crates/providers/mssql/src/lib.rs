@@ -60,13 +60,32 @@ fn decode_column_data(data: &ColumnData<'_>) -> DbValue {
 /// Persistent SQL Server session.
 pub struct MssqlSession {
     client: Arc<Mutex<MssqlClient>>,
+    /// Dedicated lazy connection for catalog/prefetch queries so background metadata
+    /// introspection never blocks user SQL queries on `self.client`.
+    catalog_client: Arc<Mutex<Option<MssqlClient>>>,
+    config: ConnectionConfig,
+    credentials: ConnectionCredentials,
     tx_state: Arc<RwLock<TransactionState>>,
+}
+
+impl MssqlSession {
+    async fn lock_catalog_client(
+        &self,
+    ) -> DbResult<tokio::sync::MutexGuard<'_, Option<MssqlClient>>> {
+        let mut guard = self.catalog_client.lock().await;
+        if guard.is_none() {
+            let c = MssqlProvider::open_client(&self.config, &self.credentials).await?;
+            *guard = Some(c);
+        }
+        Ok(guard)
+    }
 }
 
 #[async_trait]
 impl CatalogProvider for MssqlSession {
     async fn list_databases(&self) -> DbResult<Vec<DatabaseInfo>> {
-        let mut client = self.client.lock().await;
+        let mut guard = self.lock_catalog_client().await?;
+        let client = guard.as_mut().expect("catalog client initialized");
         let rows = client
             .simple_query(
                 "SELECT name, CASE WHEN name = DB_NAME() THEN 1 ELSE 0 END AS is_curr
@@ -91,7 +110,8 @@ impl CatalogProvider for MssqlSession {
     }
 
     async fn list_namespaces(&self, database: &str) -> DbResult<Vec<NamespaceInfo>> {
-        let mut client = self.client.lock().await;
+        let mut guard = self.lock_catalog_client().await?;
+        let client = guard.as_mut().expect("catalog client initialized");
         let q_db = DatabaseEngine::Mssql.quote_identifier(database);
         let sql = format!(
             "SELECT SCHEMA_NAME FROM {q_db}.INFORMATION_SCHEMA.SCHEMATA
@@ -123,7 +143,8 @@ impl CatalogProvider for MssqlSession {
     }
 
     async fn list_tables(&self, database: &str, namespace: &str) -> DbResult<Vec<TableInfo>> {
-        let mut client = self.client.lock().await;
+        let mut guard = self.lock_catalog_client().await?;
+        let client = guard.as_mut().expect("catalog client initialized");
         let q_db = DatabaseEngine::Mssql.quote_identifier(database);
         let sql = format!(
             "SELECT TABLE_NAME, TABLE_TYPE
@@ -162,7 +183,8 @@ impl CatalogProvider for MssqlSession {
     }
 
     async fn list_routines(&self, database: &str, namespace: &str) -> DbResult<Vec<RoutineInfo>> {
-        let mut client = self.client.lock().await;
+        let mut guard = self.lock_catalog_client().await?;
+        let client = guard.as_mut().expect("catalog client initialized");
         let q_db = DatabaseEngine::Mssql.quote_identifier(database);
         let sql = format!(
             "SELECT ROUTINE_NAME, ROUTINE_TYPE, DATA_TYPE
@@ -207,7 +229,8 @@ impl CatalogProvider for MssqlSession {
         namespace: &str,
         table: &str,
     ) -> DbResult<TableDetails> {
-        let mut client = self.client.lock().await;
+        let mut guard = self.lock_catalog_client().await?;
+        let client = guard.as_mut().expect("catalog client initialized");
         let q_db = DatabaseEngine::Mssql.quote_identifier(database);
 
         let col_sql = format!(
@@ -650,6 +673,25 @@ impl MssqlProvider {
         tds.application_name("dbmng");
         tds
     }
+    async fn open_client(
+        config: &ConnectionConfig,
+        credentials: &ConnectionCredentials,
+    ) -> DbResult<MssqlClient> {
+        let tds_cfg = Self::build_config(config, credentials);
+        let addr = tds_cfg.get_addr();
+        let tcp = tokio::time::timeout(
+            Duration::from_secs(config.connect_timeout_secs.max(1)),
+            TcpStream::connect(&addr),
+        )
+        .await
+        .map_err(|_| DbError::Timeout(format!("Timed out connecting to SQL Server at {addr}")))?
+        .map_err(|e| DbError::ConnectionFailed(e.to_string()))?;
+        let _ = tcp.set_nodelay(true);
+
+        Client::connect(tds_cfg, tcp.compat_write())
+            .await
+            .map_err(map_tds_err)
+    }
 }
 
 #[async_trait]
@@ -688,22 +730,12 @@ impl DatabaseProvider for MssqlProvider {
         config: &ConnectionConfig,
         credentials: &ConnectionCredentials,
     ) -> DbResult<Arc<dyn DatabaseSession>> {
-        let tds_cfg = Self::build_config(config, credentials);
-        let addr = tds_cfg.get_addr();
-        let tcp = tokio::time::timeout(
-            Duration::from_secs(config.connect_timeout_secs.max(1)),
-            TcpStream::connect(&addr),
-        )
-        .await
-        .map_err(|_| DbError::Timeout(format!("Timed out connecting to SQL Server at {addr}")))?
-        .map_err(|e| DbError::ConnectionFailed(e.to_string()))?;
-        let _ = tcp.set_nodelay(true);
-
-        let client = Client::connect(tds_cfg, tcp.compat_write())
-            .await
-            .map_err(map_tds_err)?;
+        let client = Self::open_client(config, credentials).await?;
         Ok(Arc::new(MssqlSession {
             client: Arc::new(Mutex::new(client)),
+            catalog_client: Arc::new(Mutex::new(None)),
+            config: config.clone(),
+            credentials: credentials.clone(),
             tx_state: Arc::new(RwLock::new(TransactionState::Idle)),
         }))
     }
