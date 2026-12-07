@@ -484,18 +484,22 @@ impl DbmngWorkspace {
         let palette_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Search tables, connections, commands...")
         });
-        let sub_palette_input = cx.subscribe(&palette_input, |this, input, event, cx| match event {
-            InputEvent::Change => {
-                this.palette_query = input.read(cx).value().to_string();
-                this.palette_selected_idx = 0;
-                cx.notify();
-            }
-            InputEvent::PressEnter { .. } => {
-                this.palette_open = false;
-                cx.notify();
-            }
-            _ => {}
-        });
+        let sub_palette_input =
+            cx.subscribe_in(&palette_input, window, |this, input, event, window, cx| {
+                match event {
+                    InputEvent::Change => {
+                        this.palette_query = input.read(cx).value().to_string();
+                        this.palette_selected_idx = 0;
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } => {
+                        this.palette_open = false;
+                        this.restore_workspace_focus(window, cx);
+                        cx.notify();
+                    }
+                    _ => {}
+                }
+            });
 
         let save_name_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Query name..."));
@@ -1453,7 +1457,7 @@ impl DbmngWorkspace {
             )
         });
 
-        let sub = cx.subscribe(&modal, |this, _, event, cx| match event {
+        let sub = cx.subscribe_in(&modal, window, |this, _, event, window, cx| match event {
             ConnectionModalEvent::Saved {
                 config,
                 password,
@@ -1477,6 +1481,7 @@ impl DbmngWorkspace {
                 this.status_message = Some(format!("Saved connection '{}'", config.name));
                 this.connection_modal = None;
                 this._modal_sub = None;
+                this.restore_workspace_focus(window, cx);
                 if connect_now {
                     this.connect_or_activate(conn_id, cx);
                 }
@@ -1485,6 +1490,7 @@ impl DbmngWorkspace {
             ConnectionModalEvent::Cancelled => {
                 this.connection_modal = None;
                 this._modal_sub = None;
+                this.restore_workspace_focus(window, cx);
                 cx.notify();
             }
         });
@@ -3302,6 +3308,17 @@ impl DbmngWorkspace {
         .detach();
     }
 
+    /// Restore keyboard focus to the active SQL editor (or workspace root) after
+    /// closing a modal or overlay so shortcuts like Cmd/Ctrl+K keep working.
+    fn restore_workspace_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.get(self.active_tab_idx) {
+            let editor_focus = tab.editor.read(cx).focus_handle(cx);
+            window.focus(&editor_focus, cx);
+        } else {
+            window.focus(&self.focus_handle, cx);
+        }
+    }
+
     fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette_open = !self.palette_open;
         if self.palette_open {
@@ -3310,6 +3327,8 @@ impl DbmngWorkspace {
                 .update(cx, |input, cx| input.set_value("", window, cx));
             let focus = self.palette_input.read(cx).focus_handle(cx);
             window.focus(&focus, cx);
+        } else {
+            self.restore_workspace_focus(window, cx);
         }
         cx.notify();
     }
@@ -3500,6 +3519,7 @@ impl DbmngWorkspace {
         cx: &mut Context<Self>,
     ) {
         self.palette_open = false;
+        let opens_modal = matches!(action, PaletteAction::NewConnection);
         match action {
             PaletteAction::Connect(id) => self.connect_or_activate(id, cx),
             PaletteAction::BrowseTable {
@@ -3540,6 +3560,9 @@ impl DbmngWorkspace {
                 self.explain_statement_at_cursor(analyze, cx);
             }
             PaletteAction::ExportResult(fmt) => self.export_result(fmt, cx),
+        }
+        if !opens_modal {
+            self.restore_workspace_focus(window, cx);
         }
     }
 
@@ -3705,8 +3728,9 @@ impl DbmngWorkspace {
             .justify_center()
             .items_start()
             .pt(px(64.0))
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_click(cx.listener(|this, _, window, cx| {
                 this.palette_open = false;
+                this.restore_workspace_focus(window, cx);
                 cx.notify();
             }))
             .child(
@@ -8431,8 +8455,9 @@ impl DbmngWorkspace {
             .flex()
             .items_center()
             .justify_center()
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_click(cx.listener(|this, _, window, cx| {
                 this.save_dialog_tab = None;
+                this.restore_workspace_focus(window, cx);
                 cx.notify();
             }))
             .child(
@@ -8559,8 +8584,9 @@ impl DbmngWorkspace {
             .flex()
             .items_center()
             .justify_center()
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_click(cx.listener(|this, _, window, cx| {
                 this.pending_close_tab = None;
+                this.restore_workspace_focus(window, cx);
                 cx.notify();
             }))
             .child(
@@ -8673,8 +8699,9 @@ impl DbmngWorkspace {
             .flex()
             .items_center()
             .justify_center()
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_click(cx.listener(|this, _, window, cx| {
                 this.pending_destructive_exec = None;
+                this.restore_workspace_focus(window, cx);
                 cx.notify();
             }))
             .child(
@@ -8771,10 +8798,11 @@ impl DbmngWorkspace {
                                     .text_size(px(12.0))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(gpui::white())
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_click(cx.listener(|this, _, window, cx| {
                                         if let Some((stmts, _)) =
                                             this.pending_destructive_exec.take()
                                         {
+                                            this.restore_workspace_focus(window, cx);
                                             this.execute_script_confirmed(stmts, cx);
                                         }
                                     }))
@@ -8936,20 +8964,25 @@ impl Render for DbmngWorkspace {
             .on_action(cx.listener(|this, _: &ExplainStatement, _, cx| {
                 this.explain_statement_at_cursor(false, cx);
             }))
-            .on_action(cx.listener(|this, _: &CancelQuery, _, cx| {
+            .on_action(cx.listener(|this, _: &CancelQuery, window, cx| {
                 if this.save_dialog_tab.is_some() {
                     this.save_dialog_tab = None;
+                    this.restore_workspace_focus(window, cx);
                     cx.notify();
                 } else if this.pending_destructive_exec.is_some() {
                     this.pending_destructive_exec = None;
+                    this.restore_workspace_focus(window, cx);
+                    cx.notify();
                 } else if this.pending_close_tab.is_some() {
                     this.pending_close_tab = None;
+                    this.restore_workspace_focus(window, cx);
                     cx.notify();
                 } else if this.tab_conn_menu_open {
                     this.tab_conn_menu_open = false;
                     cx.notify();
                 } else if this.namespace_menu_open {
                     this.namespace_menu_open = false;
+                    cx.notify();
                 } else if this.export_menu_open {
                     this.export_menu_open = false;
                     cx.notify();
@@ -8958,10 +8991,12 @@ impl Render for DbmngWorkspace {
                     cx.notify();
                 } else if this.palette_open {
                     this.palette_open = false;
+                    this.restore_workspace_focus(window, cx);
                     cx.notify();
                 } else if this.connection_modal.is_some() {
                     this.connection_modal = None;
                     this._modal_sub = None;
+                    this.restore_workspace_focus(window, cx);
                     cx.notify();
                 } else {
                     this.cancel_active_query(cx);
@@ -8976,18 +9011,24 @@ impl Render for DbmngWorkspace {
                 // if only a single empty clean tab remains, close the app window.
                 if this.save_dialog_tab.is_some() {
                     this.save_dialog_tab = None;
+                    this.restore_workspace_focus(window, cx);
                     cx.notify();
                 } else if this.pending_destructive_exec.is_some() {
                     this.pending_destructive_exec = None;
+                    this.restore_workspace_focus(window, cx);
+                    cx.notify();
                 } else if this.pending_close_tab.is_some() {
                     this.pending_close_tab = None;
+                    this.restore_workspace_focus(window, cx);
                     cx.notify();
                 } else if this.connection_modal.is_some() {
                     this.connection_modal = None;
                     this._modal_sub = None;
+                    this.restore_workspace_focus(window, cx);
                     cx.notify();
                 } else if this.palette_open {
                     this.palette_open = false;
+                    this.restore_workspace_focus(window, cx);
                     cx.notify();
                 } else if this.tabs.len() <= 1
                     && this
