@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.2.5](https://github.com/ferdzo/dbmng/compare/v0.2.4...v0.2.5) (2026-12-07)
+
+
+### Features
+
+* **providers:** add MongoDB provider (official mongodb Rust driver) ([c897334](https://github.com/ferdzo/dbmng/commit/c89733446c1816d38e522bbbf6f56a3a977d5a4d))
+* **providers:** add Oracle Database provider (official pure-Rust oracledb driver) ([555ef65](https://github.com/ferdzo/dbmng/commit/555ef65735259c87596c6eb2b20d6715c9038bbe))
+* **providers:** add pure-Rust MongoDB provider backed by official mongodb driver ([2a8fcf3](https://github.com/ferdzo/dbmng/commit/2a8fcf3c56923b93a5082906d14a5dc801e121ce))
+* **providers:** add pure-Rust Oracle Database provider backed by official oracledb driver ([ce4ee23](https://github.com/ferdzo/dbmng/commit/ce4ee232fbf58a5ea6b52734d57040e08f286ef2))
+
+
+### Bug Fixes
+
+* **oracle:** use plain description without implementation details ([558a5c6](https://github.com/ferdzo/dbmng/commit/558a5c6e539be89ed39826033e2fd7bc0a527d1d))
+* **ui,theme:** make table_active and selection translucent so table cell overlay doesn't cover text ([58ca8bd](https://github.com/ferdzo/dbmng/commit/58ca8bd376ef1d3e9306db547fe71ac6cb392673))
+* **ui,theme:** use Theme::update so gpui-component tokens and base theme reconcile Graphite colors ([de5eabb](https://github.com/ferdzo/dbmng/commit/de5eabb3bbab9e90ff788ea03101b536024064f6))
+* **ui:** improve theme contrast, grid column widths, and Value Viewer ([e26b2ca](https://github.com/ferdzo/dbmng/commit/e26b2cad8e8049e8dc9fd37a4123a7cfd4537f6e))
+* **ui:** improve theme hover/selection contrast, grid column widths, and Value Viewer ([95d7e2f](https://github.com/ferdzo/dbmng/commit/95d7e2f2dd4ac4f1927d60b8da803603397ba14d))
+
+
+### Performance
+
+* **mysql,mssql:** isolate catalog introspection on dedicated lazy connections ([83db0ee](https://github.com/ferdzo/dbmng/commit/83db0ee20f6d9ab641503f6572cab7141b4f3be3))
+* **mysql,mssql:** isolate catalog introspection on dedicated lazy connections ([a08e338](https://github.com/ferdzo/dbmng/commit/a08e33814b6fe9312f6e0c568f6cd27a7c5484f1))
+* **oracle:** eliminate 4-way ALL_CONSTRAINTS join, ALL_OBJECTS scan, and DBMS_METADATA.GET_DDL ([1716913](https://github.com/ferdzo/dbmng/commit/1716913f57e5a1ae3b344def0abf4ffb38a44ed7))
+* **oracle:** isolate catalog introspection on a dedicated lazy connection so user queries never block ([8f52751](https://github.com/ferdzo/dbmng/commit/8f52751e20630a70270161e6ccab838fc2b9801a))
+
 ## [0.2.4](https://github.com/ferdzo/dbmng/compare/v0.2.3...v0.2.4) (2026-12-07)
 
 
