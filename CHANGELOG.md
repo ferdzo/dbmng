@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.1](https://github.com/ferdzo/dbmng/compare/v0.2.0...v0.2.1) (2026-12-07)
+
+
+### Features
+
+* **app:** detach GUI launch from terminal by default ([47eb3f8](https://github.com/ferdzo/dbmng/commit/47eb3f8540efcf16723ae4b657941d5977e060d3))
+* **app:** detach GUI launch from terminal by default with --foreground opt-in ([eb75183](https://github.com/ferdzo/dbmng/commit/eb751837a45bce84b43b0964caf8778de9391bcf))
+
 ## [0.2.0](https://github.com/ferdzo/dbmng/compare/v0.1.14...v0.2.0) (2026-12-07)
 
 
