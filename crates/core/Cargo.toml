@@ -1,0 +1,23 @@
+[package]
+name = "dbmng-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dbmng-database.workspace = true
+dbmng-postgres.workspace = true
+dbmng-mysql.workspace = true
+dbmng-mariadb.workspace = true
+dbmng-sqlite.workspace = true
+dbmng-cockroachdb.workspace = true
+dbmng-tidb.workspace = true
+dbmng-clickhouse.workspace = true
+dbmng-mssql.workspace = true
+dbmng-sql-engine.workspace = true
+dbmng-storage.workspace = true
+
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true

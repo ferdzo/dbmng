@@ -1,4 +1,5 @@
 mod assets;
+mod cli;
 mod completion;
 mod connection_modal;
 mod result_table;
@@ -6,9 +7,10 @@ mod runtime;
 mod theme;
 mod workspace;
 
-use std::sync::{Arc, Mutex};
+use std::process::ExitCode;
+use std::sync::Arc;
 
-use dbmng_storage::{default_data_dir, CredentialStore, LocalStore};
+use dbmng_core::DbmngCore;
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 use tracing_subscriber::EnvFilter;
@@ -17,18 +19,27 @@ use crate::assets::DbmngAssets;
 use crate::runtime::AppRuntime;
 use crate::workspace::{bind_workspace_keys, register_app_menus, DbmngWorkspace};
 
-fn main() {
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+
+    // Headless CLI dispatch BEFORE initializing GPUI or requiring any graphical session.
+    if let Some(code) = cli::try_run_cli(&args) {
+        return code;
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
         )
         .init();
 
-    let runtime = Arc::new(AppRuntime::new().expect("Failed to initialize Tokio runtime"));
-    let store = Arc::new(Mutex::new(
-        LocalStore::open_default().expect("Failed to open local SQLite store"),
-    ));
-    let credentials = Arc::new(CredentialStore::new(default_data_dir()));
+    let core = Arc::new(DbmngCore::open_default().expect("Failed to initialize dbmng core"));
+    let store = Arc::clone(core.store());
+    let credentials = Arc::clone(core.credentials());
+    let runtime = Arc::new(
+        AppRuntime::new(Arc::clone(&core)).expect("Failed to initialize Tokio runtime"),
+    );
+    let runtime_for_shutdown = Arc::clone(&runtime);
 
     gpui_kit::application()
         .with_assets(DbmngAssets)
@@ -61,4 +72,7 @@ fn main() {
             })
             .expect("Failed to open dbmng window");
         });
+
+    runtime_for_shutdown.shutdown();
+    ExitCode::SUCCESS
 }

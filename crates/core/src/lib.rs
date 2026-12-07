@@ -1,0 +1,273 @@
+//! Headless application core for dbmng.
+//!
+//! Owns provider registration, profile/credential resolution, live sessions,
+//! query execution with bounded streaming backpressure, cancellation, history
+//! recording, and graceful shutdown. Zero UI/GPUI dependencies.
+
+mod catalog;
+mod error;
+mod execution;
+mod file_runner;
+mod profiles;
+mod providers;
+mod sessions;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, RwLock};
+
+use dbmng_database::{ProviderRegistry, QueryCanceller};
+use dbmng_storage::{
+    default_data_dir, CredentialStore, LocalStore, QueryHistoryEntry, SavedQuery,
+};
+use uuid::Uuid;
+
+pub use error::{CoreError, CoreResult};
+pub use execution::{ExecutionEvent, ExecutionOptions, ExecutionStream};
+pub use profiles::ConnectionRef;
+pub use providers::build_provider_registry;
+use sessions::ManagedSession;
+
+pub type SessionId = Uuid;
+pub type ExecutionId = Uuid;
+
+pub(crate) struct ActiveExecution {
+    pub cancel_flag: Arc<std::sync::atomic::AtomicBool>,
+    pub canceller: Arc<Mutex<Option<Arc<dyn QueryCanceller>>>>,
+}
+
+/// Shared headless application core used by desktop UI, CLI, and MCP.
+pub struct DbmngCore {
+    pub(crate) registry: Arc<ProviderRegistry>,
+    pub(crate) store: Arc<Mutex<LocalStore>>,
+    pub(crate) credentials: Arc<CredentialStore>,
+    pub(crate) sessions: Arc<RwLock<HashMap<SessionId, Arc<ManagedSession>>>>,
+    pub(crate) active_executions: Arc<Mutex<HashMap<ExecutionId, Arc<ActiveExecution>>>>,
+}
+
+impl DbmngCore {
+    /// Open using the default OS data directory (`~/.local/share/dbmng`).
+    pub fn open_default() -> CoreResult<Self> {
+        Self::open(default_data_dir())
+    }
+
+    /// Open using an explicit data directory.
+    pub fn open(data_dir: PathBuf) -> CoreResult<Self> {
+        let store = LocalStore::open(&data_dir.join("dbmng.db"))?;
+        let credentials = CredentialStore::new(data_dir);
+        Ok(Self::from_parts(
+            Arc::new(Mutex::new(store)),
+            Arc::new(credentials),
+        ))
+    }
+
+    /// Open with an in-memory SQLite store and temp-file credentials (for tests).
+    pub fn open_in_memory() -> CoreResult<Self> {
+        let store = LocalStore::open_in_memory()?;
+        let tmp_creds =
+            std::env::temp_dir().join(format!("dbmng-test-creds-{}.json", Uuid::new_v4()));
+        let credentials = CredentialStore::file_only(tmp_creds);
+        Ok(Self::from_parts(
+            Arc::new(Mutex::new(store)),
+            Arc::new(credentials),
+        ))
+    }
+
+    /// Construct from existing `LocalStore` and `CredentialStore` handles.
+    pub fn from_parts(store: Arc<Mutex<LocalStore>>, credentials: Arc<CredentialStore>) -> Self {
+        Self {
+            registry: Arc::new(build_provider_registry()),
+            store,
+            credentials,
+            sessions: Arc::new(RwLock::new(HashMap::new())),
+            active_executions: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    pub fn registry(&self) -> &Arc<ProviderRegistry> {
+        &self.registry
+    }
+
+    pub fn store(&self) -> &Arc<Mutex<LocalStore>> {
+        &self.store
+    }
+
+    pub fn credentials(&self) -> &Arc<CredentialStore> {
+        &self.credentials
+    }
+
+    pub fn list_saved_queries(&self) -> CoreResult<Vec<SavedQuery>> {
+        let guard = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(guard.list_saved_queries()?)
+    }
+
+    pub fn list_history(&self, limit: usize) -> CoreResult<Vec<QueryHistoryEntry>> {
+        let guard = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(guard.list_history(limit)?)
+    }
+
+    /// Cancel all in-flight executions and close all live sessions cleanly.
+    pub async fn shutdown(&self) {
+        let exec_ids: Vec<ExecutionId> = {
+            let map = self
+                .active_executions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            map.keys().copied().collect()
+        };
+        for id in exec_ids {
+            let _ = self.cancel(id).await;
+        }
+
+        let sessions: Vec<Arc<ManagedSession>> = {
+            let mut map = self.sessions.write().unwrap_or_else(|e| e.into_inner());
+            map.drain().map(|(_, s)| s).collect()
+        };
+        for managed in sessions {
+            let _ = managed.session.close().await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dbmng_database::{ConnectionConfig, DatabaseEngine, DbValue, QueryEvent, QueryOptions};
+
+    #[tokio::test]
+    async fn headless_sqlite_query_streams_rows_and_records_history() {
+        let core = DbmngCore::open_in_memory().expect("in-memory core");
+        let session = core
+            .open_session(ConnectionRef::parse(":memory:"), None)
+            .await
+            .expect("open sqlite :memory:");
+
+        let mut stream = core
+            .execute_sql(
+                session,
+                "CREATE TABLE items (id INTEGER, name TEXT);
+                 INSERT INTO items VALUES (1, 'alpha'), (2, 'beta');
+                 SELECT id, name FROM items ORDER BY id;",
+                QueryOptions::default(),
+            )
+            .await
+            .expect("execute sql");
+
+        let mut select_rows = Vec::new();
+        let mut statements_started = 0usize;
+        let mut script_completed = false;
+
+        while let Some(ev) = stream.events.recv().await {
+            match ev {
+                ExecutionEvent::StatementStarted { .. } => statements_started += 1,
+                ExecutionEvent::Query(QueryEvent::RowsBatch(batch)) => {
+                    select_rows.extend(batch);
+                }
+                ExecutionEvent::ScriptCompleted {
+                    total_statements, ..
+                } => {
+                    assert_eq!(total_statements, 3);
+                    script_completed = true;
+                }
+                _ => {}
+            }
+        }
+
+        assert_eq!(statements_started, 3);
+        assert!(script_completed);
+        assert_eq!(select_rows.len(), 2);
+        assert_eq!(select_rows[0][1], DbValue::Text("alpha".into()));
+        assert_eq!(select_rows[1][1], DbValue::Text("beta".into()));
+
+        let history = core.list_history(10).expect("list history");
+        assert_eq!(history.len(), 3);
+        assert!(history.iter().all(|h| h.success));
+
+        core.shutdown().await;
+        assert!(core.session_handle(session).is_err());
+    }
+
+    #[tokio::test]
+    async fn resolve_saved_profile_by_name_case_insensitive() {
+        let core = DbmngCore::open_in_memory().expect("in-memory core");
+        let cfg = ConnectionConfig::new(
+            "Local Dev",
+            DatabaseEngine::Sqlite,
+            "",
+            0,
+            "",
+            Some(":memory:".to_string()),
+        );
+        core.save_connection(&cfg, None).expect("save");
+
+        let resolved = core
+            .resolve_connection(ConnectionRef::parse("local dev"))
+            .expect("resolve by name");
+        assert_eq!(resolved.id, cfg.id);
+    }
+
+    #[tokio::test]
+    async fn read_only_mode_blocks_writes_and_allows_selects() {
+        let core = DbmngCore::open_in_memory().expect("in-memory core");
+        let session = core
+            .open_session(ConnectionRef::parse(":memory:"), None)
+            .await
+            .expect("open sqlite :memory:");
+
+        let ro = ExecutionOptions {
+            query: QueryOptions::default(),
+            read_only: true,
+        };
+
+        assert!(core
+            .execute_sql_with_options(session, "SELECT 1", ro.clone())
+            .await
+            .is_ok());
+
+        let err = core
+            .execute_sql_with_options(session, "CREATE TABLE nope (id INT)", ro)
+            .await
+            .err()
+            .expect("should block DDL in read-only mode");
+        assert!(matches!(err, CoreError::ReadOnlyViolation(_)));
+    }
+
+    #[tokio::test]
+    async fn catalog_and_file_runner_work_end_to_end() {
+        let core = DbmngCore::open_in_memory().expect("in-memory core");
+        let session = core
+            .open_session(ConnectionRef::parse(":memory:"), None)
+            .await
+            .expect("open sqlite :memory:");
+
+        let sql_path = std::env::temp_dir().join(format!("dbmng-test-{}.sql", Uuid::new_v4()));
+        std::fs::write(
+            &sql_path,
+            "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL);\n\
+             INSERT INTO users VALUES (1, 'a@example.com');\n",
+        )
+        .expect("write temp sql");
+
+        let mut stream = core
+            .execute_file(session, &sql_path, ExecutionOptions::default(), true)
+            .await
+            .expect("execute file");
+        while let Some(_ev) = stream.events.recv().await {}
+        let _ = std::fs::remove_file(&sql_path);
+
+        let tables = core
+            .list_tables(session, "main", "main", true)
+            .await
+            .expect("list tables");
+        assert!(tables.iter().any(|t| t.name == "users"));
+
+        let details = core
+            .table_details(session, "main", "main", "users", false)
+            .await
+            .expect("table details");
+        assert_eq!(details.columns.len(), 2);
+        assert!(details.columns[0].is_primary_key);
+
+        core.shutdown().await;
+    }
+}
