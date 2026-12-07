@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.2.3](https://github.com/ferdzo/dbmng/compare/v0.2.2...v0.2.3) (2026-12-07)
+
+
+### Features
+
+* **result-engine,ui:** add JSON, JSONL, and SQL INSERT exports with native Save dialog ([d6ec76d](https://github.com/ferdzo/dbmng/commit/d6ec76d78ea32a3de39362b114b8ab2f0fec4c83))
+* **sql-engine,ui,cli:** add safe-mode warnings for destructive SQL statements ([2f04f75](https://github.com/ferdzo/dbmng/commit/2f04f7579ce3f63322b56293093bb7ecb9d0b389))
+* **sql-engine,ui:** add dialect-aware EXPLAIN and EXPLAIN ANALYZE actions ([75ad950](https://github.com/ferdzo/dbmng/commit/75ad950c8f926c77a260d07b206e075cf69c29b1))
+* **sql-engine,ui:** add SQL formatting action and Cmd/Ctrl+Shift+F shortcut ([ad16230](https://github.com/ferdzo/dbmng/commit/ad16230a97821d6a15d5e01c6cf9b08ff8b540b7))
+* **sql-engine,ui:** EXPLAIN / execution plan action (Cmd/Ctrl+Shift+E) ([c51a2f1](https://github.com/ferdzo/dbmng/commit/c51a2f17d4eec935fed3957123ef7568e513baf0))
+* **sql-engine,ui:** SQL formatting action and shortcut (Cmd/Ctrl+Shift+F) ([b3a1219](https://github.com/ferdzo/dbmng/commit/b3a1219d67dd34b78e8f284afe3e65fc860e7501))
+
 ## [0.2.2](https://github.com/ferdzo/dbmng/compare/v0.2.1...v0.2.2) (2026-12-07)
 
 
