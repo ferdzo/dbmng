@@ -1,6 +1,6 @@
 # Graphite — dbmng design system
 
-Version 0.2.0 · Proposed design baseline
+Version 0.4.0 · Graphite Flat
 
 Graphite is a quiet, compact visual language for dbmng, a native Rust/GPUI database IDE. Precision over decoration. The SQL and data are the primary content, not the interface. Take inspiration from Zed and DataGrip without copying them. This specification, the token files and `reference.html` are the source of truth for design work. The HTML is an illustrative interactive browser reference, not an application implementation.
 
@@ -21,7 +21,7 @@ Use `tokens/graphite-dark.json` and `tokens/graphite-light.json`. Both have the 
 - Title bar: app name, File / Edit / View / Database / Query / Help menus, command palette access and native window controls as appropriate. On platforms with native menus, avoid duplicating them.
 - Activity bar: explorer, saved queries, history, settings. Activities replace sidebar content, not workspace tabs. Only expose implemented functionality.
 - Sidebar: unified connection/object tree. Filter field and add connection action in header; expand connections into database/schema/table hierarchy. Lazy loading, refresh, contextual menus. No always-visible edit/delete actions per row. Use indentation, chevrons, icons, and status indicators.
-- Workspace: generic document tabs for SQL editors and table inspectors where supported. Active tab has subtle accent line, matching content surface. Dirty indicator and close action. Resizable sidebar and editor/results split. Use 4px panel separation and 6px panel radius; retain a wider splitter hit target. Panels can collapse without discarding data.
+- Workspace: generic document tabs for SQL editors and table inspectors where supported. Active tab has a 2px bottom accent line on the editor surface. Dirty indicator and close action. Resizable sidebar and editor/results split with square panels, continuous surfaces, and single-pixel separators (no panel gaps or rounded panel cards). Panels can collapse without discarding data.
 - Editor toolbar: Run, Stop, and supported actions; explicit connection and namespace per tab. No global run action detached from editor context. Unimplemented actions are omitted. SQL diagnostics inline or in Messages, not a permanent full-width banner.
 - Results: result/message tabs, compact filter/export toolbar, typed column headers, virtualization, query statistics. No extra card wrapping. Status bar: connection, transaction state and editor position as supported.
 - Disconnected state: same shell, meaningful empty prompts; do not populate fake results. Loading/error states must preserve layout and allow recovery.
@@ -85,3 +85,13 @@ Replace engine-specific buttons with a single New Connection entry point (sideba
 - Active query connection selection is a separate searchable popover of saved profiles, with engine logo, name, state, and environment if configured. It must not silently switch an existing session with an active transaction. Namespace selector is separate. No selection is derived implicitly from explorer focus.
 
 The 0.2.0 HTML includes interactive illustrative menus, tab closing and provider selection, not real file I/O, connection testing or database operations. Any unavailable functionality in the native application must be implemented before exposing its command, or omitted until supported.
+
+## UI Restraint Rules
+
+Every visual element, badge, border, and line of copy must serve a clear functional purpose (orient the user, communicate state, or guide an action):
+
+- **No perpetual normal-state badges:** Show status pills only for non-default or exceptional states (`Disconnected`, `Connecting…`, `Isolated`, `Error`, `Running`). Omit `Connected` or `Shared` pills when in the normal steady state.
+- **No context leakage in copy:** User-facing strings describe the user's task, never internal architecture, storage mechanics, or engineering rationale (no *"so the UI stays fast"*, *"stored in OS keyring"*, etc.).
+- **No redundant explainer sentences:** Do not place a sentence beneath buttons that repeats what the buttons already say.
+- **No emojis or decorative gradients:** Use pure neutral Graphite grays (monochrome accent in both dark and light modes) and consistent Lucide / official Devicon / Simple Icons monochrome SVGs.
+- **Plain, literal voice:** Use direct nouns and verbs; never marketing filler.

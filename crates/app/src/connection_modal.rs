@@ -166,7 +166,7 @@ impl ConnectionModal {
             port_input: make_input(port, "5432", false, window, cx),
             database_input: make_input(database, "Optional", false, window, cx),
             username_input: make_input(user, "Username", false, window, cx),
-            password_input: make_input(pwd, "Stored in OS keyring", true, window, cx),
+            password_input: make_input(pwd, "Password", true, window, cx),
             ca_cert_input: make_input(ca, "Optional CA certificate PEM path", false, window, cx),
             test_status: None,
             detected_databases: Vec::new(),
@@ -558,12 +558,11 @@ impl Render for ConnectionModal {
                     .id("connection-modal-dialog")
                     .w(if is_editing { px(480.0) } else { px(700.0) })
                     .max_w(relative(0.94))
-                    .bg(p.panel)
+                    .bg(p.overlay)
                     .border_1()
-                    .border_color(p.border_default)
-                    .rounded(px(6.0))
+                    .border_color(p.border_strong)
+                    .rounded(px(3.0))
                     .overflow_hidden()
-                    .shadow_lg()
                     .flex()
                     .flex_col()
                     .on_click(|_, _, cx| cx.stop_propagation())
@@ -623,9 +622,9 @@ impl Render for ConnectionModal {
                                         .w(px(236.0))
                                         .flex_shrink_0()
                                         .p_3()
-                                        .bg(p.editor)
+                                        .bg(p.panel)
                                         .border_r_1()
-                                        .border_color(p.border_subtle)
+                                        .border_color(p.border_default)
                                         .flex()
                                         .flex_col()
                                         .gap_2()
@@ -671,7 +670,7 @@ impl Render for ConnectionModal {
                                                             .flex_shrink_0()
                                                             .px_2()
                                                             .py(px(7.0))
-                                                            .rounded(px(4.0))
+                                                            .rounded(px(2.0))
                                                             .border_l_2()
                                                             .border_color(if is_sel {
                                                                 p.accent
@@ -898,14 +897,6 @@ impl Render for ConnectionModal {
                                                     ),
                                             )
                                             .child(
-                                                div()
-                                                    .text_size(px(11.5))
-                                                    .text_color(p.fg_muted)
-                                                    .child(
-                                                        "Select an existing .db / .sqlite file, create a new one, or use :memory: for a temporary in-memory database.",
-                                                    ),
-                                            )
-                                            .child(
                                                 div().pt_1().child(
                                                     Button::new("file-ro-toggle")
                                                         .small()
@@ -1079,14 +1070,6 @@ impl Render for ConnectionModal {
                                                 ))
                                             },
                                         )
-                                        .child(
-                                            div()
-                                                .text_size(px(11.0))
-                                                .text_color(p.fg_muted)
-                                                .child(
-                                                    "Passwords are stored separately in the OS keyring and never logged.",
-                                                ),
-                                        )
                                     })
                                     // Test connection status banner
                                     .when_some(self.test_status.clone(), |el, status| match status {
@@ -1094,7 +1077,7 @@ impl Render for ConnectionModal {
                                             div()
                                                 .w_full()
                                                 .p_2()
-                                                .rounded(px(4.0))
+                                                .rounded(px(2.0))
                                                 .bg(p.success.opacity(0.14))
                                                 .border_1()
                                                 .border_color(p.success.opacity(0.4))
@@ -1122,7 +1105,7 @@ impl Render for ConnectionModal {
                                             div()
                                                 .w_full()
                                                 .p_2()
-                                                .rounded(px(4.0))
+                                                .rounded(px(2.0))
                                                 .bg(p.error.opacity(0.14))
                                                 .border_1()
                                                 .border_color(p.error.opacity(0.4))
@@ -1205,7 +1188,7 @@ impl Render for ConnectionModal {
                                             .focusable()
                                             .h(px(28.0))
                                             .px(px(12.0))
-                                            .rounded(px(4.0))
+                                            .rounded(px(2.0))
                                             .bg(p.accent)
                                             .hover(|s| s.bg(p.accent.opacity(0.9)))
                                             .active(|s| s.bg(p.accent.opacity(0.8)))

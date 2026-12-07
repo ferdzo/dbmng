@@ -32,7 +32,7 @@ Prebuilt binaries for **Linux (`x86_64`)**, **macOS (Apple Silicon & Intel)**, a
 
 ## Features
 
-- **Native performance, built to never freeze or crash** — GPUI desktop UI, virtualized result grids, bounded memory buffers, and crash-proof handling of huge SQL dumps.
+- **Native desktop performance** — GPUI UI, virtualized result grids, bounded row buffers, and disk-streamed execution for large SQL dumps.
 - **Multi-database explorer** — Lazy-loading tree for databases, schemas, tables, views, columns, keys, indexes, constraints, and routines, with per-database introspection and privilege-aware filtering.
 - **Table Structure Inspector & DDL** — Inspect Columns, Keys & Constraints, Indexes, and syntax-highlighted native DDL (`CREATE TABLE` / `CREATE VIEW` / indexes) with one-click **Copy DDL** and **Open in Tab**.
 - **Smart SQL editor** — Tree-sitter SQL highlighting, catalog-backed autocomplete with table-alias resolution, live syntax diagnostics, and automatic multi-line active statement highlighting.
