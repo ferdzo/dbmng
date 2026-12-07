@@ -7,6 +7,41 @@ use gpui_kit::*;
 
 use crate::theme::GraphitePalette;
 
+/// Bounded `io::Write` adapter that stops `serde_json::to_writer` as soon as
+/// `max_chars` characters have been captured, avoiding full-blob serialization on scroll frames.
+struct LimitedInlineWriter {
+    buf: String,
+    chars: usize,
+    max_chars: usize,
+    truncated: bool,
+}
+
+impl std::io::Write for LimitedInlineWriter {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        let s = String::from_utf8_lossy(data);
+        for ch in s.chars() {
+            if self.chars >= self.max_chars {
+                self.truncated = true;
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::WriteZero,
+                    "limit reached",
+                ));
+            }
+            match ch {
+                '\r' => continue,
+                '\n' => self.buf.push_str(" ↵ "),
+                c => self.buf.push(c),
+            }
+            self.chars += 1;
+        }
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Fast bounded inline formatter for result grid cells.
 /// Never clones or shapes multi-KB text/JSON blobs during scrolling.
 fn format_inline_cell(value: &DbValue, max_chars: usize) -> String {
@@ -31,6 +66,19 @@ fn format_inline_cell(value: &DbValue, max_chars: usize) -> String {
     match value {
         DbValue::Null => "NULL".to_string(),
         DbValue::Text(s) => truncate_inline(s),
+        DbValue::Json(v) => {
+            let mut w = LimitedInlineWriter {
+                buf: String::with_capacity(max_chars + 4),
+                chars: 0,
+                max_chars,
+                truncated: false,
+            };
+            let _ = serde_json::to_writer(&mut w, v);
+            if w.truncated {
+                w.buf.push('…');
+            }
+            w.buf
+        }
         DbValue::Bytes(b) => {
             let preview_bytes = b.len().min(32);
             let mut out = String::with_capacity(2 + preview_bytes * 2 + 16);

@@ -195,7 +195,14 @@ impl LocalStore {
         let mut result = Vec::new();
         for row in rows {
             let json = row?;
-            result.push(serde_json::from_str(&json)?);
+            match serde_json::from_str::<ConnectionConfig>(&json) {
+                Ok(cfg) => result.push(cfg),
+                Err(err) => {
+                    tracing::warn!(
+                        "Skipping unrecognized connection profile in dbmng.db: {err}"
+                    );
+                }
+            }
         }
         Ok(result)
     }
