@@ -56,6 +56,8 @@ COMMON OPTIONS:\n  \
   -f, --format <FMT>          Output format: table (default), csv, json, jsonl\n  \
   -n, --limit <N>             Maximum rows to stream per statement (query)\n  \
   --read-only                 Block write/DDL statements (query, run)\n  \
+  --safe                      Block destructive SQL (UPDATE/DELETE without WHERE, DROP, TRUNCATE) unless --yes\n  \
+  -y, --yes                   Confirm destructive SQL when --safe is enabled\n  \
   --transaction               Wrap file execution in BEGIN/COMMIT with rollback on error (run)\n  \
   --ddl                       Output CREATE TABLE DDL (describe)\n  \
   -h, --help                  Show this help",

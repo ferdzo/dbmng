@@ -7,17 +7,21 @@
 pub mod completion;
 pub mod dialect;
 pub mod diagnostics;
+pub mod explain;
 pub mod format;
 pub mod lexer;
 pub mod readonly;
+pub mod safety;
 pub mod statements;
 
 pub use completion::{complete, resolve_table_aliases, CompletionItem, CompletionKind, TableAlias};
 pub use dialect::{quote_identifier, quote_qualified};
 pub use diagnostics::{diagnose, DiagnosticSeverity, SqlDiagnostic};
+pub use explain::build_explain_sql;
 pub use format::format_sql;
 pub use lexer::{highlight, tokenize, HighlightKind, HighlightSpan, Token, TokenKind};
 pub use readonly::check_read_only_sql;
+pub use safety::{detect_destructive_statements, DestructiveKind, DestructiveWarning};
 pub use statements::{
     extract_complete_statements, split_statements, statement_at_cursor, IncrementalSplit,
     StatementSpan,

@@ -12,9 +12,10 @@ use dbmng_database::{
     DbError, NamespaceModel, QueryEvent, QueryOptions, SessionInfo, TableDetails, TableKind,
     TransactionState,
 };
-use dbmng_result_engine::{build_table_browse_query, ExecutionStatus, ResultBuffer};
+use dbmng_result_engine::{build_table_browse_query, ExecutionStatus, ExportFormat, ResultBuffer};
 use dbmng_sql_engine::{
-    diagnose, format_sql, quote_qualified, split_statements, statement_at_cursor, SqlDiagnostic,
+    build_explain_sql, detect_destructive_statements, diagnose, format_sql, quote_qualified,
+    split_statements, statement_at_cursor, DestructiveWarning, SqlDiagnostic,
 };
 use dbmng_storage::{
     AppPreferences, CredentialStore, LocalStore, PersistedTab, QueryHistoryEntry, SavedQuery,
@@ -49,6 +50,7 @@ gpui_kit::actions!(
     [
         RunStatement,
         RunAll,
+        ExplainStatement,
         SelectStatement,
         FormatSql,
         CancelQuery,
@@ -131,7 +133,8 @@ enum PaletteAction {
     ToggleTheme,
     ToggleSidebar,
     FormatSql,
-    ExportCsv,
+    ExplainStatement { analyze: bool },
+    ExportResult(ExportFormat),
 }
 
 #[derive(Debug, Clone)]
@@ -407,6 +410,7 @@ pub struct DbmngWorkspace {
     open_menu: Option<TopMenu>,
     tab_conn_menu_open: bool,
     namespace_menu_open: bool,
+    export_menu_open: bool,
     closed_tabs: Vec<ClosedTabSnapshot>,
     sidebar_filter_input: Entity<InputState>,
     sidebar_filter: String,
@@ -441,6 +445,7 @@ pub struct DbmngWorkspace {
     save_name_input: Entity<InputState>,
     /// Tab index awaiting dirty-close confirmation.
     pending_close_tab: Option<usize>,
+    pending_destructive_exec: Option<(Vec<String>, Vec<DestructiveWarning>)>,
     status_message: Option<String>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -526,6 +531,7 @@ impl DbmngWorkspace {
             open_menu: None,
             tab_conn_menu_open: false,
             namespace_menu_open: false,
+            export_menu_open: false,
             closed_tabs: Vec::new(),
             sidebar_filter_input,
             sidebar_filter: String::new(),
@@ -552,6 +558,7 @@ impl DbmngWorkspace {
             save_dialog_tab: None,
             save_name_input,
             pending_close_tab: None,
+            pending_destructive_exec: None,
             status_message: Some("Ready".into()),
             focus_handle,
             _subscriptions: vec![sub_sidebar_filter, sub_palette_input, sub_save_name],
@@ -2582,6 +2589,54 @@ impl DbmngWorkspace {
         self.execute_script(statements, cx);
     }
 
+    fn explain_statement_at_cursor(&mut self, analyze: bool, cx: &mut Context<Self>) {
+        let Some((_, session, _, _)) = self.active_tab_session() else {
+            self.status_message =
+                Some("Connect this tab to a database before running EXPLAIN.".into());
+            cx.notify();
+            return;
+        };
+        if !session.capabilities().supports_explain {
+            self.status_message = Some(format!(
+                "EXPLAIN is not supported for {}.",
+                session.engine().display_name()
+            ));
+            cx.notify();
+            return;
+        }
+        let Some(tab) = self.tabs.get(self.active_tab_idx) else {
+            return;
+        };
+        let engine = session.engine();
+        let (selected, full_sql, cursor) = {
+            let editor = tab.editor.read(cx);
+            (
+                editor.selected_value().trim().to_string(),
+                editor.value().to_string(),
+                editor.cursor(),
+            )
+        };
+        let target_stmt = if !selected.is_empty() {
+            split_statements(&selected, engine)
+                .into_iter()
+                .next()
+                .map(|s| s.sql)
+                .unwrap_or(selected)
+        } else if let Some(stmt) = statement_at_cursor(&full_sql, cursor, engine) {
+            stmt.sql
+        } else {
+            full_sql.trim().to_string()
+        };
+
+        match build_explain_sql(&target_stmt, engine, analyze) {
+            Ok(explain_sql) => self.execute_sql(explain_sql, cx),
+            Err(err) => {
+                self.status_message = Some(err);
+                cx.notify();
+            }
+        }
+    }
+
     fn run_all_statements(&mut self, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(self.active_tab_idx) else {
             return;
@@ -2617,6 +2672,17 @@ impl DbmngWorkspace {
     /// Execute one or more SQL statements sequentially through the managed `DbmngCore`
     /// execution stream (unifying read-only policy, history recording, and cancellation).
     fn execute_script(&mut self, statements: Vec<String>, cx: &mut Context<Self>) {
+        let engine = self.active_engine();
+        let warnings = detect_destructive_statements(&statements, engine);
+        if !warnings.is_empty() {
+            self.pending_destructive_exec = Some((statements, warnings));
+            cx.notify();
+            return;
+        }
+        self.execute_script_confirmed(statements, cx);
+    }
+
+    fn execute_script_confirmed(&mut self, statements: Vec<String>, cx: &mut Context<Self>) {
         let Some((conn_id, session_id, is_dedicated)) = self.active_tab_session_id() else {
             if self.active_tab_connection_id().is_some() {
                 self.status_message = Some(
@@ -3174,33 +3240,66 @@ impl DbmngWorkspace {
         cx.notify();
     }
 
-    fn export_csv(&mut self, cx: &mut Context<Self>) {
+    fn export_result(&mut self, format: ExportFormat, cx: &mut Context<Self>) {
+        self.export_menu_open = false;
         let Some(tab) = self.tabs.get(self.active_tab_idx) else {
             return;
         };
-        let export_res = {
-            let buf = &tab.table.read(cx).delegate().buffer;
-            if buf.columns.is_empty() {
-                None
-            } else {
-                let dir = dirs::download_dir()
-                    .or_else(dirs::home_dir)
-                    .unwrap_or_else(|| std::path::PathBuf::from("."));
-                let filename = format!("dbmng_export_{}.csv", Utc::now().format("%Y%m%d_%H%M%S"));
-                let path = dir.join(filename);
-                Some((path.clone(), buf.export_csv_to_file(&path)))
-            }
-        };
-        match export_res {
-            None => self.status_message = Some("No result rows to export.".into()),
-            Some((path, Ok(()))) => {
-                self.status_message = Some(format!("Exported CSV to {}", path.display()));
-            }
-            Some((_, Err(e))) => {
-                self.status_message = Some(format!("CSV export failed: {e}"));
-            }
+        let buffer = tab.table.read(cx).delegate().buffer.clone();
+        if buffer.columns.is_empty() {
+            self.status_message = Some("No result rows to export.".into());
+            cx.notify();
+            return;
         }
-        cx.notify();
+        let table_name = tab
+            .title
+            .trim()
+            .trim_end_matches(".sql")
+            .replace(' ', "_");
+        let engine = self.active_engine();
+        let start_dir = dirs::download_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let suggested = format!(
+            "dbmng_export_{}.{}",
+            Utc::now().format("%Y%m%d_%H%M%S"),
+            format.extension()
+        );
+
+        let rx = cx.prompt_for_new_path(&start_dir, Some(&suggested));
+        let rt = Arc::clone(&self.runtime);
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = rx.await else {
+                return;
+            };
+            let _ = this.update(cx, |ws, cx| {
+                ws.status_message = Some(format!(
+                    "Exporting {} to {}...",
+                    format.label(),
+                    path.display()
+                ));
+                cx.notify();
+            });
+
+            let write_path = path.clone();
+            let write_res = rt
+                .rt
+                .spawn_blocking(move || {
+                    buffer.export_to_file(&write_path, format, &table_name, engine)
+                })
+                .await;
+
+            let msg = match write_res {
+                Ok(Ok(())) => format!("Exported {} to {}", format.label(), path.display()),
+                Ok(Err(e)) => format!("{} export failed: {e}", format.label()),
+                Err(e) => format!("{} export task failed: {e}", format.label()),
+            };
+            let _ = this.update(cx, |ws, cx| {
+                ws.status_message = Some(msg);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3334,12 +3433,52 @@ impl DbmngWorkspace {
                 action: PaletteAction::FormatSql,
             },
             PaletteEntry {
-                label: "Export Current Result to CSV".into(),
+                label: "Explain Statement".into(),
+                detail: mod_shift_key("E"),
+                badge: "CMD",
+                engine: None,
+                conn_status: None,
+                action: PaletteAction::ExplainStatement { analyze: false },
+            },
+            PaletteEntry {
+                label: "Explain Analyze Statement".into(),
+                detail: "Run read-only EXPLAIN ANALYZE".into(),
+                badge: "CMD",
+                engine: None,
+                conn_status: None,
+                action: PaletteAction::ExplainStatement { analyze: true },
+            },
+            PaletteEntry {
+                label: "Export Result to CSV".into(),
                 detail: "Save fetched rows as CSV".into(),
                 badge: "CMD",
                 engine: None,
                 conn_status: None,
-                action: PaletteAction::ExportCsv,
+                action: PaletteAction::ExportResult(ExportFormat::Csv),
+            },
+            PaletteEntry {
+                label: "Export Result to JSON".into(),
+                detail: "Save fetched rows as JSON array".into(),
+                badge: "CMD",
+                engine: None,
+                conn_status: None,
+                action: PaletteAction::ExportResult(ExportFormat::Json),
+            },
+            PaletteEntry {
+                label: "Export Result to JSONL".into(),
+                detail: "Save fetched rows as newline-delimited JSON".into(),
+                badge: "CMD",
+                engine: None,
+                conn_status: None,
+                action: PaletteAction::ExportResult(ExportFormat::Jsonl),
+            },
+            PaletteEntry {
+                label: "Export Result as SQL INSERT".into(),
+                detail: "Save fetched rows as INSERT statements".into(),
+                badge: "CMD",
+                engine: None,
+                conn_status: None,
+                action: PaletteAction::ExportResult(ExportFormat::SqlInsert),
             },
         ]);
 
@@ -3397,7 +3536,10 @@ impl DbmngWorkspace {
                 cx.notify();
             }
             PaletteAction::FormatSql => self.format_active_sql(window, cx),
-            PaletteAction::ExportCsv => self.export_csv(cx),
+            PaletteAction::ExplainStatement { analyze } => {
+                self.explain_statement_at_cursor(analyze, cx);
+            }
+            PaletteAction::ExportResult(fmt) => self.export_result(fmt, cx),
         }
     }
 
@@ -4003,6 +4145,24 @@ impl DbmngWorkspace {
                 );
                 rows.push(
                     item(
+                        "m-explain",
+                        "Explain Statement",
+                        mod_shift_key("E"),
+                        Box::new(|ws, _, cx| ws.explain_statement_at_cursor(false, cx)),
+                    )
+                    .into_any_element(),
+                );
+                rows.push(
+                    item(
+                        "m-explain-analyze",
+                        "Explain Analyze Statement",
+                        String::new(),
+                        Box::new(|ws, _, cx| ws.explain_statement_at_cursor(true, cx)),
+                    )
+                    .into_any_element(),
+                );
+                rows.push(
+                    item(
                         "m-cancel",
                         "Cancel Running Query",
                         "Esc".into(),
@@ -4012,10 +4172,37 @@ impl DbmngWorkspace {
                 );
                 rows.push(
                     item(
-                        "m-export",
-                        "Export Result to CSV",
+                        "m-export-csv",
+                        "Export Result to CSV...",
                         String::new(),
-                        Box::new(|ws, _, cx| ws.export_csv(cx)),
+                        Box::new(|ws, _, cx| ws.export_result(ExportFormat::Csv, cx)),
+                    )
+                    .into_any_element(),
+                );
+                rows.push(
+                    item(
+                        "m-export-json",
+                        "Export Result to JSON...",
+                        String::new(),
+                        Box::new(|ws, _, cx| ws.export_result(ExportFormat::Json, cx)),
+                    )
+                    .into_any_element(),
+                );
+                rows.push(
+                    item(
+                        "m-export-jsonl",
+                        "Export Result to JSONL...",
+                        String::new(),
+                        Box::new(|ws, _, cx| ws.export_result(ExportFormat::Jsonl, cx)),
+                    )
+                    .into_any_element(),
+                );
+                rows.push(
+                    item(
+                        "m-export-sql",
+                        "Export Result as SQL INSERT...",
+                        String::new(),
+                        Box::new(|ws, _, cx| ws.export_result(ExportFormat::SqlInsert, cx)),
                     )
                     .into_any_element(),
                 );
@@ -6228,6 +6415,7 @@ impl DbmngWorkspace {
                                         .separator()
                                         .menu("Run Statement at Cursor", Box::new(RunStatement))
                                         .menu("Run All Statements", Box::new(RunAll))
+                                        .menu("Explain Statement", Box::new(ExplainStatement))
                                         .menu("Select Current Statement", Box::new(SelectStatement))
                                         .menu("Format SQL", Box::new(FormatSql))
                                         .menu("Save Query", Box::new(SaveQueryAction))
@@ -7422,14 +7610,72 @@ impl DbmngWorkspace {
                                             })),
                                     )
                                     .child(
-                                        Button::new("res-export-csv")
-                                            .ghost()
-                                            .xsmall()
-                                            .icon(IconName::Download)
-                                            .tooltip("Export Result to CSV")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.export_csv(cx);
-                                            })),
+                                        div()
+                                            .relative()
+                                            .child(
+                                                Button::new("res-export-menu")
+                                                    .ghost()
+                                                    .xsmall()
+                                                    .icon(IconName::Download)
+                                                    .label("Export")
+                                                    .tooltip("Export Result (CSV, JSON, JSONL, SQL INSERT)")
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.export_menu_open = !this.export_menu_open;
+                                                        cx.notify();
+                                                    })),
+                                            )
+                                            .when(self.export_menu_open, |el| {
+                                                el.child(
+                                                    deferred(
+                                                        anchored()
+                                                            .snap_to_window_with_margin(px(8.0))
+                                                            .child(
+                                                                div()
+                                                                    .pt(px(2.0))
+                                                                    .child(
+                                                                        div()
+                                                                            .w(px(160.0))
+                                                                            .bg(p.elevated)
+                                                                            .border_1()
+                                                                            .border_color(p.border_strong)
+                                                                            .py_1()
+                                                                            .flex()
+                                                                            .flex_col()
+                                                                            .children(
+                                                                                [
+                                                                                    ExportFormat::Csv,
+                                                                                    ExportFormat::Json,
+                                                                                    ExportFormat::Jsonl,
+                                                                                    ExportFormat::SqlInsert,
+                                                                                ]
+                                                                                .into_iter()
+                                                                                .enumerate()
+                                                                                .map(|(ix, fmt)| {
+                                                                                    div()
+                                                                                        .id(("res-export-opt", ix))
+                                                                                        .px_3()
+                                                                                        .py_1()
+                                                                                        .text_xs()
+                                                                                        .text_color(p.fg_primary)
+                                                                                        .cursor_pointer()
+                                                                                        .hover(|s| s.bg(p.hover))
+                                                                                        .on_click(cx.listener(
+                                                                                            move |this, _, _, cx| {
+                                                                                                this.export_result(fmt, cx);
+                                                                                            },
+                                                                                        ))
+                                                                                        .child(format!(
+                                                                                            "Export {}...",
+                                                                                            fmt.label()
+                                                                                        ))
+                                                                                }),
+                                                                            ),
+                                                                    ),
+                                                            ),
+                                                    )
+                                                    .with_priority(3),
+                                                )
+                                            }),
                                     )
                                     .child(
                                         Button::new("res-toggle-vv")
@@ -8408,6 +8654,137 @@ impl DbmngWorkspace {
             .into_any_element()
     }
 
+    fn render_destructive_confirm_modal(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some((_, warnings)) = self.pending_destructive_exec.as_ref() else {
+            return div().into_any_element();
+        };
+        let p = self.palette;
+        let conn_name = self
+            .active_tab_config()
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| "current connection".to_string());
+        let warnings = warnings.clone();
+
+        div()
+            .id("destructive-confirm-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(gpui::black().opacity(0.45))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.pending_destructive_exec = None;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .id("destructive-confirm-dialog")
+                    .w(px(460.0))
+                    .bg(p.elevated)
+                    .border_1()
+                    .border_color(p.border_strong)
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_size(px(14.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.warning)
+                                    .child("Confirm destructive statement"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(p.fg_secondary)
+                                    .child(format!("Target connection: {conn_name}")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .max_h(px(180.0))
+                            .overflow_y_scrollbar()
+                            .children(warnings.into_iter().enumerate().map(|(i, w)| {
+                                div()
+                                    .id(("destructive-warn", i))
+                                    .p_2()
+                                    .bg(p.panel)
+                                    .border_1()
+                                    .border_color(p.border_subtle)
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(p.fg_primary)
+                                            .child(w.summary),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(p.fg_muted)
+                                            .truncate()
+                                            .child(w.preview),
+                                    )
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                Button::new("destructive-dlg-cancel")
+                                    .ghost()
+                                    .small()
+                                    .label("Cancel")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.pending_destructive_exec = None;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("destructive-dlg-confirm")
+                                    .focusable()
+                                    .h(px(28.0))
+                                    .px(px(12.0))
+                                    .bg(p.error)
+                                    .hover(|s| s.bg(p.error.opacity(0.9)))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(gpui::white())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some((stmts, _)) =
+                                            this.pending_destructive_exec.take()
+                                        {
+                                            this.execute_script_confirmed(stmts, cx);
+                                        }
+                                    }))
+                                    .child("Execute Anyway"),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
         let active_live = self
@@ -8556,10 +8933,15 @@ impl Render for DbmngWorkspace {
             .on_action(cx.listener(|this, _: &FormatSql, window, cx| {
                 this.format_active_sql(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &ExplainStatement, _, cx| {
+                this.explain_statement_at_cursor(false, cx);
+            }))
             .on_action(cx.listener(|this, _: &CancelQuery, _, cx| {
                 if this.save_dialog_tab.is_some() {
                     this.save_dialog_tab = None;
                     cx.notify();
+                } else if this.pending_destructive_exec.is_some() {
+                    this.pending_destructive_exec = None;
                 } else if this.pending_close_tab.is_some() {
                     this.pending_close_tab = None;
                     cx.notify();
@@ -8568,6 +8950,8 @@ impl Render for DbmngWorkspace {
                     cx.notify();
                 } else if this.namespace_menu_open {
                     this.namespace_menu_open = false;
+                } else if this.export_menu_open {
+                    this.export_menu_open = false;
                     cx.notify();
                 } else if this.open_menu.is_some() {
                     this.open_menu = None;
@@ -8593,6 +8977,8 @@ impl Render for DbmngWorkspace {
                 if this.save_dialog_tab.is_some() {
                     this.save_dialog_tab = None;
                     cx.notify();
+                } else if this.pending_destructive_exec.is_some() {
+                    this.pending_destructive_exec = None;
                 } else if this.pending_close_tab.is_some() {
                     this.pending_close_tab = None;
                     cx.notify();
@@ -8746,6 +9132,9 @@ impl Render for DbmngWorkspace {
             .when(self.pending_close_tab.is_some(), |el| {
                 el.child(self.render_close_confirm_modal(cx))
             })
+            .when(self.pending_destructive_exec.is_some(), |el| {
+                el.child(self.render_destructive_confirm_modal(cx))
+            })
             .when_some(self.connection_modal.clone(), |el, modal| el.child(modal)),
         )
     }
@@ -8765,6 +9154,8 @@ pub fn bind_workspace_keys(cx: &mut App) {
             KeyBinding::new("cmd-shift-l", SelectStatement, context),
             KeyBinding::new("ctrl-shift-f", FormatSql, context),
             KeyBinding::new("cmd-shift-f", FormatSql, context),
+            KeyBinding::new("ctrl-shift-e", ExplainStatement, context),
+            KeyBinding::new("cmd-shift-e", ExplainStatement, context),
             KeyBinding::new("ctrl-t", NewTab, context),
             KeyBinding::new("cmd-t", NewTab, context),
             KeyBinding::new("ctrl-w", CloseTab, context),
@@ -8827,6 +9218,7 @@ pub fn register_app_menus(cx: &mut App) {
         Menu::new("Query").items([
             MenuItem::action("Run Statement at Cursor", RunStatement),
             MenuItem::action("Run All Statements", RunAll),
+            MenuItem::action("Explain Statement", ExplainStatement),
             MenuItem::action("Select Current Statement", SelectStatement),
             MenuItem::action("Format SQL", FormatSql),
             MenuItem::separator(),

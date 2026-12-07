@@ -4,10 +4,11 @@
 //! indexed sorting and filtering, pagination, NULL/type-aware formatting,
 //! clipboard serialization, table browsing query generation, and CSV export.
 
+mod export;
+
+pub use export::{db_value_to_json, ExportFormat};
+
 use std::cmp::Ordering;
-use std::fs::File;
-use std::io::Write;
-use std::path::Path;
 
 use dbmng_database::{ColumnMeta, DatabaseEngine, DbError, DbValue, QueryEvent};
 use serde::{Deserialize, Serialize};
@@ -300,48 +301,9 @@ impl ResultBuffer {
         let mut obj = serde_json::Map::with_capacity(self.columns.len());
         for (idx, col) in self.columns.iter().enumerate() {
             let val = row.get(idx).unwrap_or(&DbValue::Null);
-            let json_val = match val {
-                DbValue::Null => serde_json::Value::Null,
-                DbValue::Bool(b) => serde_json::Value::Bool(*b),
-                DbValue::Int16(n) => serde_json::Value::from(*n),
-                DbValue::Int32(n) => serde_json::Value::from(*n),
-                DbValue::Int64(n) => serde_json::Value::from(*n),
-                DbValue::UInt64(n) => serde_json::Value::from(*n),
-                DbValue::Float32(f) => serde_json::Value::from(*f),
-                DbValue::Float64(f) => serde_json::Value::from(*f),
-                DbValue::Json(v) => v.clone(),
-                other => serde_json::Value::String(other.to_display_string()),
-            };
-            obj.insert(col.name.clone(), json_val);
+            obj.insert(col.name.clone(), db_value_to_json(val));
         }
         serde_json::to_string_pretty(&serde_json::Value::Object(obj)).ok()
-    }
-
-    /// Export all currently visible (filtered & sorted) rows to a CSV writer.
-    pub fn export_csv<W: Write>(&self, writer: W) -> Result<(), ResultEngineError> {
-        let mut wtr = csv::Writer::from_writer(writer);
-        let headers: Vec<&str> = self.columns.iter().map(|c| c.name.as_str()).collect();
-        wtr.write_record(&headers)?;
-
-        for &raw_idx in &self.visible_indices {
-            if let Some(row) = self.rows.get(raw_idx) {
-                let record: Vec<String> = row
-                    .iter()
-                    .map(|v| match v {
-                        DbValue::Null => String::new(),
-                        other => other.to_display_string(),
-                    })
-                    .collect();
-                wtr.write_record(&record)?;
-            }
-        }
-        wtr.flush()?;
-        Ok(())
-    }
-
-    pub fn export_csv_to_file(&self, path: &Path) -> Result<(), ResultEngineError> {
-        let file = File::create(path)?;
-        self.export_csv(file)
     }
 }
 
