@@ -3,7 +3,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use dbmng_core::{ConnectionRef, DbmngCore, ExecutionEvent};
+use dbmng_core::{ConnectionRef, DbmngCore, ExecutionEvent, ExecutionOptions};
 use dbmng_database::{ColumnMeta, QueryEvent, QueryOptions};
 use serde_json::Value;
 
@@ -16,6 +16,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let mut database: Option<String> = None;
     let mut format = OutputFormat::Table;
     let mut limit: Option<usize> = None;
+    let mut read_only = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -75,6 +76,10 @@ pub fn run(args: &[String]) -> ExitCode {
                     }
                 }
                 i += 2;
+            }
+            "--read-only" => {
+                read_only = true;
+                i += 1;
             }
             other if other.starts_with('-') => {
                 eprintln!("error: unknown option '{other}'");
@@ -146,12 +151,18 @@ pub fn run(args: &[String]) -> ExitCode {
             }
         };
 
-        let opts = QueryOptions {
-            max_rows: limit,
-            ..QueryOptions::default()
+        let opts = ExecutionOptions {
+            query: QueryOptions {
+                max_rows: limit,
+                ..QueryOptions::default()
+            },
+            read_only,
         };
 
-        let mut stream = match core.execute_sql(session_id, &sql_text, opts).await {
+        let mut stream = match core
+            .execute_sql_with_options(session_id, &sql_text, opts)
+            .await
+        {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("error: {e}");

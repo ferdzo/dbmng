@@ -4,8 +4,10 @@
 //! query execution with bounded streaming backpressure, cancellation, history
 //! recording, and graceful shutdown. Zero UI/GPUI dependencies.
 
+mod catalog;
 mod error;
 mod execution;
+mod file_runner;
 mod profiles;
 mod providers;
 mod sessions;
@@ -21,7 +23,7 @@ use dbmng_storage::{
 use uuid::Uuid;
 
 pub use error::{CoreError, CoreResult};
-pub use execution::{ExecutionEvent, ExecutionStream};
+pub use execution::{ExecutionEvent, ExecutionOptions, ExecutionStream};
 pub use profiles::ConnectionRef;
 pub use providers::build_provider_registry;
 use sessions::ManagedSession;
@@ -202,5 +204,70 @@ mod tests {
             .resolve_connection(ConnectionRef::parse("local dev"))
             .expect("resolve by name");
         assert_eq!(resolved.id, cfg.id);
+    }
+
+    #[tokio::test]
+    async fn read_only_mode_blocks_writes_and_allows_selects() {
+        let core = DbmngCore::open_in_memory().expect("in-memory core");
+        let session = core
+            .open_session(ConnectionRef::parse(":memory:"), None)
+            .await
+            .expect("open sqlite :memory:");
+
+        let ro = ExecutionOptions {
+            query: QueryOptions::default(),
+            read_only: true,
+        };
+
+        assert!(core
+            .execute_sql_with_options(session, "SELECT 1", ro.clone())
+            .await
+            .is_ok());
+
+        let err = core
+            .execute_sql_with_options(session, "CREATE TABLE nope (id INT)", ro)
+            .await
+            .err()
+            .expect("should block DDL in read-only mode");
+        assert!(matches!(err, CoreError::ReadOnlyViolation(_)));
+    }
+
+    #[tokio::test]
+    async fn catalog_and_file_runner_work_end_to_end() {
+        let core = DbmngCore::open_in_memory().expect("in-memory core");
+        let session = core
+            .open_session(ConnectionRef::parse(":memory:"), None)
+            .await
+            .expect("open sqlite :memory:");
+
+        let sql_path = std::env::temp_dir().join(format!("dbmng-test-{}.sql", Uuid::new_v4()));
+        std::fs::write(
+            &sql_path,
+            "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL);\n\
+             INSERT INTO users VALUES (1, 'a@example.com');\n",
+        )
+        .expect("write temp sql");
+
+        let mut stream = core
+            .execute_file(session, &sql_path, ExecutionOptions::default(), true)
+            .await
+            .expect("execute file");
+        while let Some(_ev) = stream.events.recv().await {}
+        let _ = std::fs::remove_file(&sql_path);
+
+        let tables = core
+            .list_tables(session, "main", "main", true)
+            .await
+            .expect("list tables");
+        assert!(tables.iter().any(|t| t.name == "users"));
+
+        let details = core
+            .table_details(session, "main", "main", "users", false)
+            .await
+            .expect("table details");
+        assert_eq!(details.columns.len(), 2);
+        assert!(details.columns[0].is_primary_key);
+
+        core.shutdown().await;
     }
 }

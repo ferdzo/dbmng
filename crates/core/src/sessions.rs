@@ -1,7 +1,7 @@
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use dbmng_database::{
-    ConnectionConfig, ConnectionCredentials, DatabaseSession, DbResult, SessionInfo,
+    CatalogCache, ConnectionConfig, ConnectionCredentials, DatabaseSession, DbResult, SessionInfo,
 };
 use uuid::Uuid;
 
@@ -10,6 +10,7 @@ use crate::{ConnectionRef, CoreError, CoreResult, DbmngCore, SessionId};
 pub(crate) struct ManagedSession {
     pub config: ConnectionConfig,
     pub session: Arc<dyn DatabaseSession>,
+    pub catalog: RwLock<CatalogCache>,
 }
 
 impl DbmngCore {
@@ -38,7 +39,12 @@ impl DbmngCore {
         let provider = self.registry.get(config.engine)?;
         let session = provider.connect(&config, &credentials).await?;
         let session_id = Uuid::new_v4();
-        let managed = Arc::new(ManagedSession { config, session });
+        let namespace_model = session.capabilities().namespace_model;
+        let managed = Arc::new(ManagedSession {
+            config,
+            session,
+            catalog: RwLock::new(CatalogCache::new(namespace_model)),
+        });
         let mut map = self.sessions.write().unwrap_or_else(|e| e.into_inner());
         map.insert(session_id, managed);
         Ok(session_id)
