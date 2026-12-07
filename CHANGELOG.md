@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.1.14](https://github.com/ferdzo/dbmng/compare/v0.1.13...v0.1.14) (2026-12-07)
+
+
+### Features
+
+* **providers:** add pure-Rust Redis & Valkey support and NoSQL abstractions ([d58126b](https://github.com/ferdzo/dbmng/commit/d58126b10b62aea2d28b825dea545df46c226357))
+* **providers:** add pure-Rust Redis & Valkey support and NoSQL abstractions ([e2923bb](https://github.com/ferdzo/dbmng/commit/e2923bbf21b9750e1bc84d770f32e6d7fb6f3915))
+* **redis:** DataGrip-style key grid on SCAN and prefix folder double-click ([f60f403](https://github.com/ferdzo/dbmng/commit/f60f403caddee082ad8e8dda2a0a5d422c17e378))
+* **ui:** add New Query Console to database context menu ([7d623f5](https://github.com/ferdzo/dbmng/commit/7d623f51c60775c42f6832fd24fd90e8469b9035))
+
+
+### Bug Fixes
+
+* **redis,ui:** scan sparse Redis DBs fully and add New Query Console to DB context menu ([29a42d6](https://github.com/ferdzo/dbmng/commit/29a42d67f2edb2fbe77bbbd4e834bf8e939b94e3))
+* **redis,ui:** type-aware key browsing, clear non-SQL diagnostics, hide Begin Tx ([af1439b](https://github.com/ferdzo/dbmng/commit/af1439b76233319193b0e168e5822ffb05835200))
+
+
+### Performance
+
+* **grid:** cap inline cell text to 200 chars and drop per-cell hitboxes/tooltips ([cac8ab3](https://github.com/ferdzo/dbmng/commit/cac8ab3dbb5ecb5e4b81e759b18ade64332405cd))
+* **redis:** group keys by prefix, drop connection mutex, skip SQL column prefetch ([ee44fdc](https://github.com/ferdzo/dbmng/commit/ee44fdcce26a62b71124e4b335a8c275dbd9a701))
+
 ## [0.1.13](https://github.com/ferdzo/dbmng/compare/v0.1.12...v0.1.13) (2026-12-07)
 
 
