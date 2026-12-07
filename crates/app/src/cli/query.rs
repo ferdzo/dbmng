@@ -1,14 +1,14 @@
-use std::io::{self, IsTerminal, Read, Write};
+use std::io::{self, BufWriter, IsTerminal, Read, Write};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Duration;
 
-use dbmng_core::{ConnectionRef, DbmngCore, ExecutionEvent, ExecutionOptions};
+use dbmng_core::{ExecutionEvent, ExecutionOptions};
 use dbmng_database::{ColumnMeta, QueryEvent, QueryOptions};
 use serde_json::Value;
 
 use super::format::{format_cli_value, format_csv_value, print_table, row_to_json, OutputFormat};
 use super::print_help;
+use super::util::{next_arg, with_session};
 
 pub fn run(args: &[String]) -> ExitCode {
     let mut connection: Option<String> = None;
@@ -26,35 +26,31 @@ pub fn run(args: &[String]) -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             "-c" | "--connection" => {
-                let Some(val) = args.get(i + 1) else {
-                    eprintln!("error: --connection requires a value");
+                let Ok(v) = next_arg(args, i, "--connection") else {
                     return ExitCode::from(2);
                 };
-                connection = Some(val.clone());
+                connection = Some(v.to_string());
                 i += 2;
             }
             "-s" | "--sql" => {
-                let Some(val) = args.get(i + 1) else {
-                    eprintln!("error: --sql requires a value");
+                let Ok(v) = next_arg(args, i, "--sql") else {
                     return ExitCode::from(2);
                 };
-                sql = Some(val.clone());
+                sql = Some(v.to_string());
                 i += 2;
             }
             "-d" | "--database" => {
-                let Some(val) = args.get(i + 1) else {
-                    eprintln!("error: --database requires a value");
+                let Ok(v) = next_arg(args, i, "--database") else {
                     return ExitCode::from(2);
                 };
-                database = Some(val.clone());
+                database = Some(v.to_string());
                 i += 2;
             }
             "-f" | "--format" => {
-                let Some(val) = args.get(i + 1) else {
-                    eprintln!("error: --format requires a value");
+                let Ok(v) = next_arg(args, i, "--format") else {
                     return ExitCode::from(2);
                 };
-                match OutputFormat::parse(val) {
+                match OutputFormat::parse(v) {
                     Ok(f) => format = f,
                     Err(e) => {
                         eprintln!("error: {e}");
@@ -64,14 +60,13 @@ pub fn run(args: &[String]) -> ExitCode {
                 i += 2;
             }
             "-n" | "--limit" => {
-                let Some(val) = args.get(i + 1) else {
-                    eprintln!("error: --limit requires a number");
+                let Ok(v) = next_arg(args, i, "--limit") else {
                     return ExitCode::from(2);
                 };
-                match val.parse::<usize>() {
+                match v.parse::<usize>() {
                     Ok(n) => limit = Some(n),
                     Err(_) => {
-                        eprintln!("error: invalid --limit '{val}'");
+                        eprintln!("error: invalid --limit '{v}'");
                         return ExitCode::from(2);
                     }
                 }
@@ -85,14 +80,13 @@ pub fn run(args: &[String]) -> ExitCode {
                 eprintln!("error: unknown option '{other}'");
                 return ExitCode::from(2);
             }
-            positional => {
-                if sql.is_none() {
-                    sql = Some(positional.to_string());
-                    i += 1;
-                } else {
-                    eprintln!("error: unexpected positional argument '{positional}'");
-                    return ExitCode::from(2);
-                }
+            positional if sql.is_none() => {
+                sql = Some(positional.to_string());
+                i += 1;
+            }
+            other => {
+                eprintln!("error: unexpected positional argument '{other}'");
+                return ExitCode::from(2);
             }
         }
     }
@@ -118,39 +112,7 @@ pub fn run(args: &[String]) -> ExitCode {
         }
     };
 
-    let rt = match tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .thread_name("dbmng-cli")
-        .enable_all()
-        .build()
-    {
-        Ok(rt) => rt,
-        Err(e) => {
-            eprintln!("error: failed to initialize async runtime: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-
-    rt.block_on(async move {
-        let core = match DbmngCore::open_default() {
-            Ok(c) => Arc::new(c),
-            Err(e) => {
-                eprintln!("error: failed to open local store: {e}");
-                return ExitCode::FAILURE;
-            }
-        };
-
-        let session_id = match core
-            .open_session(ConnectionRef::parse(&conn_target), database.as_deref())
-            .await
-        {
-            Ok(id) => id,
-            Err(e) => {
-                eprintln!("error: {e}");
-                return ExitCode::FAILURE;
-            }
-        };
-
+    with_session(&conn_target, database.as_deref(), move |core, session_id| async move {
         let opts = ExecutionOptions {
             query: QueryOptions {
                 max_rows: limit,
@@ -166,7 +128,6 @@ pub fn run(args: &[String]) -> ExitCode {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("error: {e}");
-                core.shutdown().await;
                 return ExitCode::FAILURE;
             }
         };
@@ -223,19 +184,16 @@ pub fn run(args: &[String]) -> ExitCode {
                         }
                     }
                     OutputFormat::Jsonl => {
-                        let mut stdout = io::stdout().lock();
+                        let mut out = BufWriter::new(io::stdout().lock());
                         for row in batch {
                             let obj = row_to_json(&columns, &row);
-                            if writeln!(
-                                stdout,
-                                "{}",
-                                serde_json::to_string(&obj).unwrap_or_default()
-                            )
-                            .is_err()
+                            if serde_json::to_writer(&mut out, &obj).is_err()
+                                || out.write_all(b"\n").is_err()
                             {
                                 break;
                             }
                         }
+                        let _ = out.flush();
                     }
                     OutputFormat::Json => {
                         for row in batch {
@@ -247,7 +205,6 @@ pub fn run(args: &[String]) -> ExitCode {
                     eprintln!("error: {err}");
                     exit_code = ExitCode::FAILURE;
                 }
-                ExecutionEvent::Query(QueryEvent::Complete { .. }) => {}
                 ExecutionEvent::StatementFinished {
                     duration_ms,
                     rows,
@@ -286,12 +243,11 @@ pub fn run(args: &[String]) -> ExitCode {
                         exit_code = ExitCode::FAILURE;
                     }
                 }
-                ExecutionEvent::ScriptCompleted { .. } => {}
+                _ => {}
             }
         }
 
         ctrl_c_task.abort();
-        let _ = tokio::time::timeout(Duration::from_secs(2), core.shutdown()).await;
         exit_code
     })
 }

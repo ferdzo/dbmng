@@ -7,7 +7,7 @@ use crate::SessionId;
 #[derive(Debug, Error)]
 pub enum CoreError {
     #[error("Database error: {0}")]
-    Database(#[from] DbError),
+    Database(Box<DbError>),
     #[error("Storage error: {0}")]
     Storage(#[from] StorageError),
     #[error("Connection not found: {0}")]
@@ -22,6 +22,12 @@ pub enum CoreError {
     ReadOnlyViolation(String),
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
+}
+
+impl From<DbError> for CoreError {
+    fn from(err: DbError) -> Self {
+        Self::Database(Box::new(err))
+    }
 }
 
 pub type CoreResult<T> = Result<T, CoreError>;

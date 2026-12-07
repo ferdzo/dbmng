@@ -4,6 +4,7 @@ mod format;
 mod query;
 mod run;
 mod tables;
+mod util;
 
 use std::process::ExitCode;
 

@@ -135,11 +135,16 @@ impl ResultBuffer {
             }
             QueryEvent::RowsBatch(batch) => {
                 let mut added_any = false;
+                let needle = (!self.filter_text.is_empty())
+                    .then(|| self.filter_text.to_ascii_lowercase());
                 for row in batch {
                     self.total_rows_seen += 1;
                     if self.rows.len() < self.max_buffered_rows {
                         let idx = self.rows.len();
-                        let matches_filter = self.row_matches_filter(&row);
+                        let matches_filter = match needle.as_deref() {
+                            Some(n) => row_matches_needle(&row, n),
+                            None => true,
+                        };
                         self.rows.push(row);
                         if matches_filter {
                             self.visible_indices.push(idx);
@@ -240,20 +245,16 @@ impl ResultBuffer {
         self.rebuild_visible_indices();
     }
 
-    fn row_matches_filter(&self, row: &[DbValue]) -> bool {
-        if self.filter_text.is_empty() {
-            return true;
-        }
-        let needle = self.filter_text.to_ascii_lowercase();
-        row.iter()
-            .any(|v| v.to_display_string().to_ascii_lowercase().contains(&needle))
-    }
-
     fn rebuild_visible_indices(&mut self) {
         self.visible_indices.clear();
-        for (idx, row) in self.rows.iter().enumerate() {
-            if self.row_matches_filter(row) {
-                self.visible_indices.push(idx);
+        if self.filter_text.is_empty() {
+            self.visible_indices.extend(0..self.rows.len());
+        } else {
+            let needle = self.filter_text.to_ascii_lowercase();
+            for (idx, row) in self.rows.iter().enumerate() {
+                if row_matches_needle(row, &needle) {
+                    self.visible_indices.push(idx);
+                }
             }
         }
         if self.sort_column.is_some() {
@@ -367,6 +368,30 @@ fn compare_db_values(a: &DbValue, b: &DbValue) -> Ordering {
         (DbValue::DateTimeTz(x), DbValue::DateTimeTz(y)) => x.cmp(y),
         _ => a.to_display_string().cmp(&b.to_display_string()),
     }
+}
+
+/// Zero-allocation case-insensitive ASCII substring search (assumes `needle_lower` is already lowercased).
+fn contains_ascii_ignore_case(haystack: &str, needle_lower: &str) -> bool {
+    let h = haystack.as_bytes();
+    let n = needle_lower.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    if n.len() > h.len() {
+        return false;
+    }
+    h.windows(n.len())
+        .any(|w| w.iter().zip(n).all(|(&a, &b)| a.to_ascii_lowercase() == b))
+}
+
+fn row_matches_needle(row: &[DbValue], needle_lower: &str) -> bool {
+    row.iter().any(|v| match v {
+        DbValue::Null => contains_ascii_ignore_case("null", needle_lower),
+        DbValue::Text(s) => contains_ascii_ignore_case(s, needle_lower),
+        DbValue::Bool(true) => contains_ascii_ignore_case("true", needle_lower),
+        DbValue::Bool(false) => contains_ascii_ignore_case("false", needle_lower),
+        other => contains_ascii_ignore_case(&other.to_display_string(), needle_lower),
+    })
 }
 
 /// Build a safe, dialect-aware SQL query for table data browsing with pagination,

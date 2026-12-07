@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use dbmng_database::QueryEvent;
+use dbmng_database::{DatabaseSession, DbError, QueryEvent};
 use dbmng_sql_engine::{check_read_only_sql, split_statements};
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -28,14 +28,38 @@ impl DbmngCore {
         transactional: bool,
     ) -> CoreResult<ExecutionStream> {
         let managed = self.managed_session(session_id)?;
-        // Verify file can be opened synchronously so callers get immediate error feedback.
+        let effective_read_only = options.read_only || managed.config.read_only;
+        self.execute_file_on_session(
+            Arc::clone(&managed.session),
+            Some(managed.config.id),
+            path,
+            ExecutionOptions {
+                query: options.query,
+                read_only: effective_read_only,
+            },
+            transactional,
+            None,
+        )
+    }
+
+    /// Stream-execute a SQL file directly on an existing `DatabaseSession` handle
+    /// (shared by both `execute_file` and the desktop workspace's large-file runner).
+    pub fn execute_file_on_session(
+        &self,
+        session: Arc<dyn DatabaseSession>,
+        conn_id: Option<Uuid>,
+        path: &Path,
+        options: ExecutionOptions,
+        transactional: bool,
+        external_cancel: Option<Arc<AtomicBool>>,
+    ) -> CoreResult<ExecutionStream> {
         let file = File::open(path)?;
 
         let execution_id = Uuid::new_v4();
         let cap = options.query.channel_capacity.max(8);
         let (tx, rx) = mpsc::channel(cap);
 
-        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let cancel_flag = external_cancel.unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
         let canceller_slot = Arc::new(Mutex::new(None));
         let active_entry = Arc::new(ActiveExecution {
             cancel_flag: Arc::clone(&cancel_flag),
@@ -52,18 +76,17 @@ impl DbmngCore {
 
         let active_executions = Arc::clone(&self.active_executions);
         let store = Arc::clone(&self.store);
-        let engine = managed.config.engine;
-        let conn_id = Some(managed.config.id);
+        let engine = session.engine();
 
         tokio::spawn(async move {
             let script_started = Instant::now();
             let mut reader = BufReader::with_capacity(64 * 1024, file);
             let mut buffer = String::new();
-            let mut line = String::new();
+            let mut line = Vec::new();
             let mut stmt_index = 0usize;
             let mut failed = false;
 
-            if transactional && let Err(err) = managed.session.begin_transaction().await {
+            if transactional && let Err(err) = session.begin_transaction().await {
                 let _ = tx.send(ExecutionEvent::Query(QueryEvent::Error(err))).await;
                 let mut map = active_executions.lock().unwrap_or_else(|e| e.into_inner());
                 map.remove(&execution_id);
@@ -77,13 +100,13 @@ impl DbmngCore {
                 }
 
                 line.clear();
-                let bytes_read = match reader.read_line(&mut line) {
+                let bytes_read = match reader.read_until(b'\n', &mut line) {
                     Ok(n) => n,
                     Err(e) => {
                         let _ = tx
-                            .send(ExecutionEvent::Query(QueryEvent::Error(
-                                dbmng_database::DbError::Internal(format!("File read error: {e}")),
-                            )))
+                            .send(ExecutionEvent::Query(QueryEvent::Error(DbError::Internal(
+                                format!("File read error: {e}"),
+                            ))))
                             .await;
                         failed = true;
                         break;
@@ -91,18 +114,16 @@ impl DbmngCore {
                 };
 
                 let eof = bytes_read == 0;
+                let text = String::from_utf8_lossy(&line);
                 if !eof {
-                    buffer.push_str(&line);
+                    buffer.push_str(&text);
                 }
 
-                // Only split when we see a semicolon, reach EOF, or buffer grows large.
-                if !eof && !line.contains(';') && buffer.len() < 128 * 1024 {
+                if !eof && !text.contains(';') && buffer.len() < 128 * 1024 {
                     continue;
                 }
 
                 let spans = split_statements(&buffer, engine);
-                // If not EOF, hold back the last span unless the buffer ends with a semicolon
-                // (it may be an incomplete multi-line statement).
                 let trimmed_buf = buffer.trim_end();
                 let complete_count = if eof || trimmed_buf.ends_with(';') {
                     spans.len()
@@ -122,18 +143,16 @@ impl DbmngCore {
                         && let Err(reason) = check_read_only_sql(stmt_sql, engine)
                     {
                         let _ = tx
-                            .send(ExecutionEvent::Query(QueryEvent::Error(
-                                dbmng_database::DbError::Internal(
-                                    CoreError::ReadOnlyViolation(reason).to_string(),
-                                ),
-                            )))
+                            .send(ExecutionEvent::Query(QueryEvent::Error(DbError::Internal(
+                                CoreError::ReadOnlyViolation(reason).to_string(),
+                            ))))
                             .await;
                         failed = true;
                         break;
                     }
 
                     let ok = crate::execution::run_single_statement(
-                        &managed,
+                        session.as_ref(),
                         stmt_index,
                         stmt_sql,
                         &options.query,
@@ -167,8 +186,8 @@ impl DbmngCore {
 
             if transactional {
                 if failed || cancel_flag.load(Ordering::SeqCst) {
-                    let _ = managed.session.rollback_transaction().await;
-                } else if let Err(err) = managed.session.commit_transaction().await {
+                    let _ = session.rollback_transaction().await;
+                } else if let Err(err) = session.commit_transaction().await {
                     let _ = tx.send(ExecutionEvent::Query(QueryEvent::Error(err))).await;
                 }
             }
