@@ -194,11 +194,7 @@ pub fn apply_graphite_theme(
         colors.input = p.border_default;
         colors.ring = p.border_focus;
         colors.caret = p.accent;
-        colors.selection = if p.is_dark {
-            rgb(0x444444).into()
-        } else {
-            rgb(0xC6C6C6).into()
-        };
+        colors.selection = p.fg_primary.opacity(if p.is_dark { 0.24 } else { 0.18 });
 
         colors.primary = p.accent;
         colors.primary_foreground = p.fg_inverse;
@@ -245,7 +241,9 @@ pub fn apply_graphite_theme(
         colors.table_head_foreground = p.fg_primary;
         colors.table_row_border = p.grid_line;
         colors.table_hover = p.hover;
-        colors.table_active = p.grid_selected;
+        // Table cell selection is rendered as an absolute overlay on top of cell text
+        // in gpui-component, so `table_active` must be translucent.
+        colors.table_active = p.fg_primary.opacity(if p.is_dark { 0.14 } else { 0.10 });
         colors.table_active_border = p.border_focus;
 
         colors.title_bar = p.toolbar;
