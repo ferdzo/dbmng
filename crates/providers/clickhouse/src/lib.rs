@@ -1,214 +1,107 @@
-//! Native ClickHouse database provider over ClickHouse's HTTP/HTTPS interface
-//! using `FORMAT JSONCompact` for typed results, `system.*` catalog introspection,
-//! native `SHOW CREATE TABLE` DDL, and `KILL QUERY` cancellation.
+//! ClickHouse database provider powered by the official `clickhouse` (`clickhouse-rs`)
+//! client, with typed `RowBinary` catalog introspection, streaming
+//! `JSONCompactEachRowWithNamesAndTypes` ad-hoc execution, native `SHOW CREATE TABLE` DDL,
+//! and `KILL QUERY` cancellation.
+
+mod stream;
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use async_trait::async_trait;
+use clickhouse::{Client, Compression, Row};
 use dbmng_database::{
-    CatalogProvider, ColumnInfo, ColumnMeta, ConnectionConfig, ConnectionCredentials,
-    DatabaseCapabilities, DatabaseEngine, DatabaseInfo, DatabaseProvider, DatabaseSession, DbError,
-    DbResult, DbValue, IndexInfo, NamespaceInfo, ProviderDescriptor, QueryCanceller, QueryEvent,
-    QueryExecutionHandle, QueryOptions, RoutineInfo, RoutineKind, SessionInfo, StructuredDbError,
-    TableDetails, TableInfo, TableKind, TlsMode, TransactionState,
+    CatalogProvider, ColumnInfo, ConnectionConfig, ConnectionCredentials, DatabaseCapabilities,
+    DatabaseEngine, DatabaseInfo, DatabaseProvider, DatabaseSession, DbError, DbResult, IndexInfo,
+    NamespaceInfo, ProviderDescriptor, QueryCanceller, QueryEvent, QueryExecutionHandle,
+    QueryOptions, RoutineInfo, RoutineKind, SessionInfo, StructuredDbError, TableDetails,
+    TableInfo, TableKind, TlsMode, TransactionState,
 };
-use reqwest::Client;
 use serde::Deserialize;
 use tokio::sync::{mpsc, RwLock};
 use uuid::Uuid;
 
-#[derive(Debug, Deserialize)]
-struct JsonCompactMeta {
+use crate::stream::{should_stream_rows, stream_compact_rows};
+
+const COMPACT_STREAM_FORMAT: &str = "JSONCompactEachRowWithNamesAndTypes";
+
+#[derive(Row, Deserialize)]
+struct TableRow {
+    name: String,
+    engine: String,
+    total_rows: Option<u64>,
+}
+
+#[derive(Row, Deserialize)]
+struct ColumnRow {
     name: String,
     #[serde(rename = "type")]
     col_type: String,
+    default_expression: String,
+    is_in_primary_key: u8,
+    comment: String,
 }
 
-#[derive(Debug, Deserialize)]
-struct JsonCompactResponse {
-    #[serde(default)]
-    meta: Vec<JsonCompactMeta>,
-    #[serde(default)]
-    data: Vec<Vec<serde_json::Value>>,
-    #[serde(default)]
-    rows: Option<usize>,
+pub(crate) fn map_ch_error(err: clickhouse::error::Error) -> DbError {
+    match err {
+        clickhouse::error::Error::Network(e) => DbError::ConnectionFailed(e.to_string()),
+        clickhouse::error::Error::TimedOut => {
+            DbError::Timeout("ClickHouse request timed out".into())
+        }
+        clickhouse::error::Error::BadResponse(msg) => {
+            DbError::QueryError(StructuredDbError::new(msg.trim()))
+        }
+        other => DbError::QueryError(StructuredDbError::new(other.to_string())),
+    }
 }
 
 struct ClickHouseCanceller {
     client: Client,
-    base_url: String,
-    username: String,
-    password: Option<String>,
     query_id: String,
 }
 
 #[async_trait]
 impl QueryCanceller for ClickHouseCanceller {
     async fn cancel(&self) -> DbResult<()> {
-        let escaped = self.query_id.replace('\'', "''");
-        let kill_sql = format!("KILL QUERY WHERE query_id = '{escaped}' SYNC");
-        let mut req = self.client.post(&self.base_url).body(kill_sql);
-        if !self.username.is_empty() {
-            req = req.header("X-ClickHouse-User", &self.username);
-        }
-        if let Some(ref pwd) = self.password {
-            req = req.header("X-ClickHouse-Key", pwd);
-        }
-        let _ = req.send().await;
+        let _ = self
+            .client
+            .query("KILL QUERY WHERE query_id = ? SYNC")
+            .bind(&self.query_id)
+            .execute()
+            .await;
         Ok(())
     }
 }
 
-/// Persistent ClickHouse HTTP/HTTPS session.
+/// Persistent ClickHouse session backed by the official `clickhouse::Client`.
 pub struct ClickHouseSession {
     client: Client,
-    base_url: String,
-    config: ConnectionConfig,
-    credentials: ConnectionCredentials,
     current_db: Arc<RwLock<String>>,
 }
 
 impl ClickHouseSession {
-    async fn run_raw_sql(
-        client: &Client,
-        base_url: &str,
-        username: &str,
-        password: Option<&str>,
-        database: Option<&str>,
-        query_id: Option<&str>,
-        sql: &str,
-    ) -> DbResult<String> {
-        let mut req = client.post(base_url).body(sql.to_string());
-        if !username.is_empty() {
-            req = req.header("X-ClickHouse-User", username);
-        }
-        if let Some(pwd) = password
-            && !pwd.is_empty()
-        {
-            req = req.header("X-ClickHouse-Key", pwd);
-        }
-        if let Some(db) = database
-            && !db.is_empty()
-        {
-            req = req.header("X-ClickHouse-Database", db);
-        }
-        if let Some(qid) = query_id {
-            req = req.header("X-ClickHouse-Query-Id", qid);
-        }
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| DbError::ConnectionFailed(e.to_string()))?;
-        let status = resp.status();
-        let text = resp
-            .text()
-            .await
-            .map_err(|e| DbError::ConnectionLost(e.to_string()))?;
-        if !status.is_success() {
-            let mut err = StructuredDbError::new(text.trim());
-            err.code = Some(status.as_u16().to_string());
-            return Err(DbError::QueryError(err));
-        }
-        Ok(text)
-    }
-
-    async fn query_json_compact(&self, sql: &str) -> DbResult<JsonCompactResponse> {
+    async fn client_for_current_db(&self) -> Client {
         let db = self.current_db.read().await.clone();
-        let formatted = format!("{} FORMAT JSONCompact", sql.trim().trim_end_matches(';'));
-        let body = Self::run_raw_sql(
-            &self.client,
-            &self.base_url,
-            &self.config.username,
-            self.credentials.password.as_deref(),
-            Some(&db),
-            None,
-            &formatted,
-        )
-        .await?;
-        serde_json::from_str::<JsonCompactResponse>(&body).map_err(|e| {
-            DbError::QueryError(StructuredDbError::new(format!(
-                "Failed to parse ClickHouse JSONCompact response: {e}"
-            )))
-        })
+        self.client.clone().with_database(db)
     }
-}
-
-fn should_request_json_compact(sql: &str) -> bool {
-    let trimmed = sql.trim().trim_end_matches(';');
-    let upper = trimmed.to_ascii_uppercase();
-    if upper.contains(" FORMAT ") {
-        return false;
-    }
-    let first = upper
-        .split_whitespace()
-        .next()
-        .unwrap_or("");
-    matches!(
-        first,
-        "SELECT" | "WITH" | "SHOW" | "DESCRIBE" | "DESC" | "EXPLAIN" | "EXISTS"
-    )
-}
-
-fn decode_ch_value(val: serde_json::Value, ch_type: &str) -> DbValue {
-    match val {
-        serde_json::Value::Null => DbValue::Null,
-        serde_json::Value::Bool(b) => DbValue::Bool(b),
-        serde_json::Value::Number(n) => {
-            if let Some(i) = n.as_i64() {
-                DbValue::Int64(i)
-            } else if let Some(u) = n.as_u64() {
-                DbValue::UInt64(u)
-            } else if let Some(f) = n.as_f64() {
-                DbValue::Float64(f)
-            } else {
-                DbValue::Text(n.to_string())
-            }
-        }
-        serde_json::Value::String(s) => {
-            let lower = ch_type.to_ascii_lowercase();
-            if lower.contains("bool") {
-                if s == "true" || s == "1" {
-                    return DbValue::Bool(true);
-                } else if s == "false" || s == "0" {
-                    return DbValue::Bool(false);
-                }
-            }
-            if lower.contains("uint64")
-                && let Ok(u) = s.parse::<u64>()
-            {
-                return DbValue::UInt64(u);
-            }
-            if (lower.contains("int64") || lower.contains("int32") || lower.contains("int16") || lower.contains("int8"))
-                && !lower.contains("uint64")
-                && let Ok(i) = s.parse::<i64>()
-            {
-                return DbValue::Int64(i);
-            }
-            DbValue::Text(s)
-        }
-        other => DbValue::Json(other),
-    }
-}
-
-fn ch_quote_str(s: &str) -> String {
-    format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
 #[async_trait]
 impl CatalogProvider for ClickHouseSession {
     async fn list_databases(&self) -> DbResult<Vec<DatabaseInfo>> {
         let current = self.current_db.read().await.clone();
-        let resp = self
-            .query_json_compact("SELECT name FROM system.databases ORDER BY name")
-            .await?;
-        Ok(resp
-            .data
+        let names: Vec<String> = self
+            .client
+            .query("SELECT name FROM system.databases ORDER BY name")
+            .fetch_all()
+            .await
+            .map_err(map_ch_error)?;
+
+        Ok(names
             .into_iter()
-            .filter_map(|row| {
-                let name = row.first()?.as_str()?.to_string();
+            .map(|name| {
                 let is_current = name == current;
-                Some(DatabaseInfo { name, is_current })
+                DatabaseInfo { name, is_current }
             })
             .collect())
     }
@@ -226,66 +119,69 @@ impl CatalogProvider for ClickHouseSession {
     }
 
     async fn list_tables(&self, database: &str, namespace: &str) -> DbResult<Vec<TableInfo>> {
-        let db = if namespace.is_empty() { database } else { namespace };
-        let resp = self
-            .query_json_compact(&format!(
-                "SELECT name, engine, total_rows FROM system.tables WHERE database = {} ORDER BY name",
-                ch_quote_str(db)
-            ))
-            .await?;
-        Ok(resp
-            .data
+        let db = if namespace.is_empty() {
+            database
+        } else {
+            namespace
+        };
+        let rows: Vec<TableRow> = self
+            .client
+            .query(
+                "SELECT name, engine, total_rows \
+                 FROM system.tables \
+                 WHERE database = ? \
+                 ORDER BY name",
+            )
+            .bind(db)
+            .fetch_all()
+            .await
+            .map_err(map_ch_error)?;
+
+        Ok(rows
             .into_iter()
-            .filter_map(|row| {
-                let name = row.first()?.as_str()?.to_string();
-                let eng = row.get(1).and_then(|v| v.as_str()).unwrap_or("");
-                let kind = if eng == "MaterializedView" {
+            .map(|row| {
+                let kind = if row.engine == "MaterializedView" {
                     TableKind::MaterializedView
-                } else if eng == "View" || eng == "LiveView" {
+                } else if row.engine == "View" || row.engine == "LiveView" {
                     TableKind::View
                 } else {
                     TableKind::Table
                 };
-                let row_count = row.get(2).and_then(|v| match v {
-                    serde_json::Value::Number(n) => n.as_i64(),
-                    serde_json::Value::String(s) => s.parse::<i64>().ok(),
-                    _ => None,
-                });
-                Some(TableInfo {
+                let estimated_rows = row.total_rows.and_then(|n| i64::try_from(n).ok());
+                TableInfo {
                     database: db.to_string(),
                     namespace: db.to_string(),
-                    name,
+                    name: row.name,
                     kind,
-                    estimated_rows: row_count,
+                    estimated_rows,
                     comment: None,
-                })
+                }
             })
             .collect())
     }
 
     async fn list_routines(&self, database: &str, namespace: &str) -> DbResult<Vec<RoutineInfo>> {
-        let db = if namespace.is_empty() { database } else { namespace };
-        let resp = self
-            .query_json_compact("SELECT name FROM system.functions WHERE origin = 'SQLUserDefined' ORDER BY name")
+        let db = if namespace.is_empty() {
+            database
+        } else {
+            namespace
+        };
+        let names: Vec<String> = self
+            .client
+            .query("SELECT name FROM system.functions WHERE origin = 'SQLUserDefined' ORDER BY name")
+            .fetch_all()
             .await
-            .unwrap_or(JsonCompactResponse {
-                meta: Vec::new(),
-                data: Vec::new(),
-                rows: None,
-            });
-        Ok(resp
-            .data
+            .unwrap_or_default();
+
+        Ok(names
             .into_iter()
-            .filter_map(|row| {
-                let name = row.first()?.as_str()?.to_string();
-                Some(RoutineInfo {
-                    database: db.to_string(),
-                    namespace: db.to_string(),
-                    name,
-                    kind: RoutineKind::Function,
-                    return_type: None,
-                    arguments: None,
-                })
+            .map(|name| RoutineInfo {
+                database: db.to_string(),
+                namespace: db.to_string(),
+                name,
+                kind: RoutineKind::Function,
+                return_type: None,
+                arguments: None,
             })
             .collect())
     }
@@ -296,53 +192,47 @@ impl CatalogProvider for ClickHouseSession {
         namespace: &str,
         table: &str,
     ) -> DbResult<TableDetails> {
-        let db = if namespace.is_empty() { database } else { namespace };
-        let resp = self
-            .query_json_compact(&format!(
-                "SELECT name, type, default_expression, is_in_primary_key, comment
-                 FROM system.columns
-                 WHERE database = {} AND table = {}
+        let db = if namespace.is_empty() {
+            database
+        } else {
+            namespace
+        };
+        let rows: Vec<ColumnRow> = self
+            .client
+            .query(
+                "SELECT name, type, default_expression, is_in_primary_key, comment \
+                 FROM system.columns \
+                 WHERE database = ? AND table = ? \
                  ORDER BY position",
-                ch_quote_str(db),
-                ch_quote_str(table)
-            ))
-            .await?;
+            )
+            .bind(db)
+            .bind(table)
+            .fetch_all()
+            .await
+            .map_err(map_ch_error)?;
 
         let mut pk_cols = Vec::new();
-        let columns: Vec<ColumnInfo> = resp
-            .data
+        let columns: Vec<ColumnInfo> = rows
             .into_iter()
             .enumerate()
-            .filter_map(|(ix, row)| {
-                let name = row.first()?.as_str()?.to_string();
-                let data_type = row.get(1)?.as_str()?.to_string();
-                let nullable = data_type.starts_with("Nullable(");
-                let default_value = row
-                    .get(2)
-                    .and_then(|v| v.as_str())
-                    .filter(|s| !s.is_empty())
-                    .map(String::from);
-                let is_primary_key = row
-                    .get(3)
-                    .map(|v| v.as_u64() == Some(1) || v.as_bool() == Some(true))
-                    .unwrap_or(false);
+            .map(|(ix, row)| {
+                let nullable = row.col_type.starts_with("Nullable(");
+                let default_value = (!row.default_expression.is_empty())
+                    .then_some(row.default_expression);
+                let is_primary_key = row.is_in_primary_key != 0;
                 if is_primary_key {
-                    pk_cols.push(name.clone());
+                    pk_cols.push(row.name.clone());
                 }
-                let comment = row
-                    .get(4)
-                    .and_then(|v| v.as_str())
-                    .filter(|s| !s.is_empty())
-                    .map(String::from);
-                Some(ColumnInfo {
-                    name,
-                    data_type,
+                let comment = (!row.comment.is_empty()).then_some(row.comment);
+                ColumnInfo {
+                    name: row.name,
+                    data_type: row.col_type,
                     nullable,
                     default_value,
                     is_primary_key,
                     ordinal_position: (ix + 1) as i32,
                     comment,
-                })
+                }
             })
             .collect();
 
@@ -360,22 +250,18 @@ impl CatalogProvider for ClickHouseSession {
         let q_db = DatabaseEngine::ClickHouse.quote_identifier(db);
         let q_tbl = DatabaseEngine::ClickHouse.quote_identifier(table);
         let ddl = self
-            .query_json_compact(&format!("SHOW CREATE TABLE {q_db}.{q_tbl}"))
+            .client
+            .query_raw(&format!("SHOW CREATE TABLE {q_db}.{q_tbl}"))
+            .fetch_one::<String>()
             .await
             .ok()
-            .and_then(|r| {
-                r.data
-                    .first()
-                    .and_then(|row| row.first())
-                    .and_then(|v| v.as_str())
-                    .map(|s| {
-                        let t = s.trim();
-                        if t.ends_with(';') {
-                            t.to_string()
-                        } else {
-                            format!("{t};")
-                        }
-                    })
+            .map(|s| {
+                let t = s.trim();
+                if t.ends_with(';') {
+                    t.to_string()
+                } else {
+                    format!("{t};")
+                }
             });
 
         Ok(TableDetails {
@@ -399,34 +285,29 @@ impl DatabaseSession for ClickHouseSession {
     }
 
     async fn session_info(&self) -> DbResult<SessionInfo> {
-        let resp = self
-            .query_json_compact("SELECT version(), currentDatabase(), currentUser()")
-            .await?;
-        let row = resp.data.first();
-        let version = row
-            .and_then(|r| r.first())
-            .and_then(|v| v.as_str())
-            .unwrap_or("ClickHouse")
-            .to_string();
-        let db = row
-            .and_then(|r| r.get(1))
-            .and_then(|v| v.as_str())
-            .map(String::from);
-        let _user = row
-            .and_then(|r| r.get(2))
-            .and_then(|v| v.as_str())
-            .map(String::from);
+        let client = self.client_for_current_db().await;
+        let (version, db): (String, String) = client
+            .query("SELECT version(), currentDatabase()")
+            .fetch_one()
+            .await
+            .map_err(map_ch_error)?;
+
         Ok(SessionInfo {
             server_version: format!("ClickHouse {version}"),
-            current_database: db.clone(),
-            current_namespace: db,
+            current_database: Some(db.clone()),
+            current_namespace: Some(db),
             backend_pid: None,
             transaction_state: TransactionState::Idle,
         })
     }
 
     async fn ping(&self) -> DbResult<()> {
-        let _ = self.query_json_compact("SELECT 1").await?;
+        let _: u8 = self
+            .client
+            .query("SELECT 1")
+            .fetch_one()
+            .await
+            .map_err(map_ch_error)?;
         Ok(())
     }
 
@@ -435,118 +316,39 @@ impl DatabaseSession for ClickHouseSession {
         sql: &str,
         options: QueryOptions,
     ) -> DbResult<QueryExecutionHandle> {
-        let (tx, rx) = mpsc::channel(32);
-        let client = self.client.clone();
-        let base_url = self.base_url.clone();
-        let username = self.config.username.clone();
-        let password = self.credentials.password.clone();
-        let db = self.current_db.read().await.clone();
-        let sql_owned = sql.to_string();
+        let cap = options.channel_capacity.max(8);
+        let (tx, rx) = mpsc::channel(cap);
         let query_id = Uuid::new_v4().to_string();
         let batch_size = options.batch_size.max(1);
+        let max_rows = options.max_rows;
 
+        let base_client = self.client_for_current_db().await;
+        let exec_client = base_client
+            .clone()
+            .with_header("X-ClickHouse-Query-Id", &query_id);
         let canceller = Arc::new(ClickHouseCanceller {
-            client: client.clone(),
-            base_url: base_url.clone(),
-            username: username.clone(),
-            password: password.clone(),
-            query_id: query_id.clone(),
+            client: base_client,
+            query_id,
         });
+        let sql_owned = sql.trim().trim_end_matches(';').to_string();
 
         tokio::spawn(async move {
             let started = Instant::now();
-            let wants_json = should_request_json_compact(&sql_owned);
-            let exec_sql = if wants_json {
-                format!(
-                    "{} FORMAT JSONCompact",
-                    sql_owned.trim().trim_end_matches(';')
-                )
+            if should_stream_rows(&sql_owned) {
+                match exec_client
+                    .query_raw(&sql_owned)
+                    .fetch_bytes(COMPACT_STREAM_FORMAT)
+                {
+                    Ok(cursor) => {
+                        stream_compact_rows(cursor, batch_size, max_rows, started, &tx).await;
+                    }
+                    Err(err) => {
+                        let _ = tx.send(QueryEvent::Error(map_ch_error(err))).await;
+                    }
+                }
             } else {
-                sql_owned
-            };
-
-            match Self::run_raw_sql(
-                &client,
-                &base_url,
-                &username,
-                password.as_deref(),
-                Some(&db),
-                Some(&query_id),
-                &exec_sql,
-            )
-            .await
-            {
-                Ok(body) => {
-                    if wants_json {
-                        match serde_json::from_str::<JsonCompactResponse>(&body) {
-                            Ok(parsed) => {
-                                let cols: Vec<ColumnMeta> = parsed
-                                    .meta
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(ix, m)| ColumnMeta {
-                                        name: m.name.clone(),
-                                        native_type: m.col_type.clone(),
-                                        nullable: Some(m.col_type.starts_with("Nullable(")),
-                                        ordinal: ix,
-                                    })
-                                    .collect();
-                                let col_types: Vec<String> =
-                                    parsed.meta.iter().map(|m| m.col_type.clone()).collect();
-                                if tx.send(QueryEvent::Columns(cols)).await.is_err() {
-                                    return;
-                                }
-
-                                let total = parsed.rows.unwrap_or(parsed.data.len());
-                                let mut batch = Vec::with_capacity(batch_size.min(1024));
-                                for raw_row in parsed.data {
-                                    let row: Vec<DbValue> = raw_row
-                                        .into_iter()
-                                        .enumerate()
-                                        .map(|(i, v)| {
-                                            let ty = col_types
-                                                .get(i)
-                                                .map(String::as_str)
-                                                .unwrap_or("");
-                                            decode_ch_value(v, ty)
-                                        })
-                                        .collect();
-                                    batch.push(row);
-                                    if batch.len() >= batch_size {
-                                        let to_send = std::mem::replace(
-                                            &mut batch,
-                                            Vec::with_capacity(batch_size.min(1024)),
-                                        );
-                                        if tx.send(QueryEvent::RowsBatch(to_send)).await.is_err() {
-                                            return;
-                                        }
-                                    }
-                                }
-                                if !batch.is_empty()
-                                    && tx.send(QueryEvent::RowsBatch(batch)).await.is_err()
-                                {
-                                    return;
-                                }
-
-                                let _ = tx
-                                    .send(QueryEvent::Complete {
-                                        rows_affected: None,
-                                        total_rows_streamed: total,
-                                        duration_ms: started.elapsed().as_millis() as u64,
-                                    })
-                                    .await;
-                            }
-                            Err(e) => {
-                                let _ = tx
-                                    .send(QueryEvent::Error(DbError::QueryError(
-                                        StructuredDbError::new(format!(
-                                            "Invalid ClickHouse response: {e}"
-                                        )),
-                                    )))
-                                    .await;
-                            }
-                        }
-                    } else {
+                match exec_client.query_raw(&sql_owned).execute().await {
+                    Ok(()) => {
                         let _ = tx
                             .send(QueryEvent::Complete {
                                 rows_affected: None,
@@ -555,9 +357,9 @@ impl DatabaseSession for ClickHouseSession {
                             })
                             .await;
                     }
-                }
-                Err(e) => {
-                    let _ = tx.send(QueryEvent::Error(e)).await;
+                    Err(err) => {
+                        let _ = tx.send(QueryEvent::Error(map_ch_error(err))).await;
+                    }
                 }
             }
         });
@@ -606,21 +408,35 @@ impl ClickHouseProvider {
         Self
     }
 
-    fn build_client(config: &ConnectionConfig) -> DbResult<(Client, String)> {
+    fn build_client(
+        config: &ConnectionConfig,
+        credentials: &ConnectionCredentials,
+        initial_db: &str,
+    ) -> Client {
         let scheme = match config.tls.mode {
             TlsMode::Disable => "http",
             _ => "https",
         };
-        let mut builder = Client::builder()
-            .connect_timeout(Duration::from_secs(config.connect_timeout_secs.max(1)));
-        if matches!(config.tls.mode, TlsMode::Prefer | TlsMode::Require) {
-            builder = builder.danger_accept_invalid_certs(true);
+        let url = format!("{scheme}://{}:{}", config.host.trim(), config.port);
+
+        let mut client = Client::default()
+            .with_url(url)
+            .with_database(initial_db)
+            .with_compression(Compression::Lz4)
+            .with_product_info("dbmng", env!("CARGO_PKG_VERSION"));
+
+        if !config.username.is_empty() {
+            client = client.with_user(&config.username);
         }
-        let client = builder
-            .build()
-            .map_err(|e| DbError::ConnectionFailed(e.to_string()))?;
-        let base_url = format!("{scheme}://{}:{}/", config.host.trim(), config.port);
-        Ok((client, base_url))
+        if let Some(ref pwd) = credentials.password
+            && !pwd.is_empty()
+        {
+            client = client.with_password(pwd);
+        }
+        if config.read_only {
+            client = client.with_setting("readonly", "1");
+        }
+        client
     }
 }
 
@@ -660,7 +476,6 @@ impl DatabaseProvider for ClickHouseProvider {
         config: &ConnectionConfig,
         credentials: &ConnectionCredentials,
     ) -> DbResult<Arc<dyn DatabaseSession>> {
-        let (client, base_url) = Self::build_client(config)?;
         let initial_db = config
             .database
             .as_deref()
@@ -669,11 +484,9 @@ impl DatabaseProvider for ClickHouseProvider {
             .unwrap_or("default")
             .to_string();
 
+        let client = Self::build_client(config, credentials, &initial_db);
         let session = ClickHouseSession {
             client,
-            base_url,
-            config: config.clone(),
-            credentials: credentials.clone(),
             current_db: Arc::new(RwLock::new(initial_db)),
         };
         session.ping().await?;
@@ -684,29 +497,78 @@ impl DatabaseProvider for ClickHouseProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dbmng_database::DbValue;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
 
     #[test]
-    fn clickhouse_descriptor_and_json_compact_decoding() {
+    fn clickhouse_descriptor_metadata() {
         let provider = ClickHouseProvider::new();
         assert_eq!(provider.engine(), DatabaseEngine::ClickHouse);
         let desc = provider.descriptor();
         assert_eq!(desc.display_name, "ClickHouse");
         assert_eq!(desc.default_port, 8123);
         assert_eq!(desc.default_username, "default");
-        assert!(should_request_json_compact("SELECT 1;"));
-        assert!(!should_request_json_compact("SELECT 1 FORMAT TabSeparated"));
-        assert!(!should_request_json_compact("INSERT INTO t VALUES (1)"));
+    }
 
-        let sample = r#"{"meta":[{"name":"id","type":"Int64"},{"name":"name","type":"String"}],"data":[["42","alice"]]}"#;
-        let parsed: JsonCompactResponse = serde_json::from_str(sample).unwrap();
-        assert_eq!(parsed.meta.len(), 2);
-        assert_eq!(
-            decode_ch_value(parsed.data[0][0].clone(), "Int64"),
-            DbValue::Int64(42)
-        );
-        assert_eq!(
-            decode_ch_value(parsed.data[0][1].clone(), "String"),
-            DbValue::Text("alice".into())
-        );
+    #[tokio::test]
+    async fn streams_compact_rows_over_official_clickhouse_client() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut req_buf = [0u8; 4096];
+            let _ = sock.read(&mut req_buf).await;
+
+            let body = "[\"id\",\"name\"]\n[\"UInt64\",\"String\"]\n[\"1\",\"alpha\"]\n[\"2\",\"beta\"]\n[\"3\",\"gamma\"]\n";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let client = Client::default()
+            .with_url(format!("http://{addr}"))
+            .with_compression(Compression::None);
+        let session = ClickHouseSession {
+            client,
+            current_db: Arc::new(RwLock::new("default".to_string())),
+        };
+
+        let mut handle = session
+            .execute_query(
+                "SELECT id, name FROM t WHERE url = 'https://example.com?a=1'",
+                QueryOptions {
+                    max_rows: Some(2),
+                    batch_size: 1,
+                    ..QueryOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        let mut cols = Vec::new();
+        let mut rows = Vec::new();
+        let mut completed = false;
+        while let Some(ev) = handle.events.recv().await {
+            match ev {
+                QueryEvent::Columns(c) => cols = c,
+                QueryEvent::RowsBatch(b) => rows.extend(b),
+                QueryEvent::Complete { .. } => completed = true,
+                QueryEvent::Error(e) => panic!("unexpected error: {e}"),
+            }
+        }
+        let _ = server.await;
+
+        assert!(completed);
+        assert_eq!(cols.len(), 2);
+        assert_eq!(cols[0].name, "id");
+        assert_eq!(cols[0].native_type, "UInt64");
+        assert_eq!(rows.len(), 2, "must honor max_rows=2");
+        assert_eq!(rows[0], vec![DbValue::UInt64(1), DbValue::Text("alpha".into())]);
+        assert_eq!(rows[1], vec![DbValue::UInt64(2), DbValue::Text("beta".into())]);
     }
 }

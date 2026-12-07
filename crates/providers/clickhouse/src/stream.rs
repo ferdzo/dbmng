@@ -1,0 +1,352 @@
+use std::time::Instant;
+
+use clickhouse::query::BytesCursor;
+use dbmng_database::{ColumnMeta, DbError, DbValue, QueryEvent, StructuredDbError};
+use tokio::sync::mpsc;
+
+/// Returns `true` for read/inspection queries that produce a tabular result set
+/// and do not already specify an explicit `FORMAT ...` clause.
+pub(crate) fn should_stream_rows(sql: &str) -> bool {
+    let trimmed = sql.trim().trim_end_matches(';');
+    let upper = trimmed.to_ascii_uppercase();
+    if upper.contains(" FORMAT ") {
+        return false;
+    }
+    let first = upper.split_whitespace().next().unwrap_or("");
+    matches!(
+        first,
+        "SELECT" | "WITH" | "SHOW" | "DESCRIBE" | "DESC" | "EXPLAIN" | "EXISTS"
+    )
+}
+
+/// Convert a JSON value emitted by ClickHouse's `JSONCompactEachRowWithNamesAndTypes`
+/// format into a typed `DbValue` using the column's native ClickHouse type string.
+pub(crate) fn decode_ch_value(val: serde_json::Value, ch_type: &str) -> DbValue {
+    match val {
+        serde_json::Value::Null => DbValue::Null,
+        serde_json::Value::Bool(b) => DbValue::Bool(b),
+        serde_json::Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                DbValue::Int64(i)
+            } else if let Some(u) = n.as_u64() {
+                DbValue::UInt64(u)
+            } else if let Some(f) = n.as_f64() {
+                DbValue::Float64(f)
+            } else {
+                DbValue::Text(n.to_string())
+            }
+        }
+        serde_json::Value::String(s) => {
+            let lower = ch_type.to_ascii_lowercase();
+            if lower.contains("bool") {
+                if s == "true" || s == "1" {
+                    return DbValue::Bool(true);
+                } else if s == "false" || s == "0" {
+                    return DbValue::Bool(false);
+                }
+            }
+            if lower.contains("uint64")
+                && let Ok(u) = s.parse::<u64>()
+            {
+                return DbValue::UInt64(u);
+            }
+            if (lower.contains("int64")
+                || lower.contains("int32")
+                || lower.contains("int16")
+                || lower.contains("int8"))
+                && !lower.contains("uint64")
+                && let Ok(i) = s.parse::<i64>()
+            {
+                return DbValue::Int64(i);
+            }
+            DbValue::Text(s)
+        }
+        other => DbValue::Json(other),
+    }
+}
+
+/// Stream a `JSONCompactEachRowWithNamesAndTypes` `BytesCursor` incrementally,
+/// emitting `QueryEvent::Columns` and bounded `QueryEvent::RowsBatch` frames with
+/// backpressure and `max_rows` enforcement.
+pub(crate) async fn stream_compact_rows(
+    mut cursor: BytesCursor,
+    batch_size: usize,
+    max_rows: Option<usize>,
+    started: Instant,
+    tx: &mpsc::Sender<QueryEvent>,
+) {
+    let mut parser = CompactLineParser::new();
+    let mut col_types: Vec<String> = Vec::new();
+    let mut batch: Vec<Vec<DbValue>> = Vec::with_capacity(batch_size.min(1024));
+    let mut total_rows = 0usize;
+    let mut line_buf: Vec<u8> = Vec::with_capacity(8192);
+
+    loop {
+        match cursor.next().await {
+            Ok(Some(chunk)) => {
+                line_buf.extend_from_slice(&chunk);
+                let mut start = 0usize;
+
+                while let Some(rel_nl) = line_buf[start..].iter().position(|&b| b == b'\n') {
+                    let line = &line_buf[start..start + rel_nl];
+                    start += rel_nl + 1;
+
+                    if let Err(err) = handle_line(
+                        line,
+                        &mut parser,
+                        &mut col_types,
+                        &mut batch,
+                        &mut total_rows,
+                        batch_size,
+                        max_rows,
+                        tx,
+                    )
+                    .await
+                    {
+                        match err {
+                            LineControl::StopConsumerClosed => return,
+                            LineControl::ReachedMaxRows => {
+                                flush_and_complete(&mut batch, total_rows, started, tx).await;
+                                return;
+                            }
+                            LineControl::ParseError(msg) => {
+                                let _ = tx
+                                    .send(QueryEvent::Error(DbError::QueryError(
+                                        StructuredDbError::new(msg),
+                                    )))
+                                    .await;
+                                return;
+                            }
+                        }
+                    }
+                }
+
+                if start > 0 {
+                    line_buf.drain(..start);
+                }
+            }
+            Ok(None) => break,
+            Err(err) => {
+                let _ = tx.send(QueryEvent::Error(crate::map_ch_error(err))).await;
+                return;
+            }
+        }
+    }
+
+    // Handle a final line without a trailing newline, if any.
+    if !line_buf.is_empty() {
+        if let Err(err) = handle_line(
+            &line_buf,
+            &mut parser,
+            &mut col_types,
+            &mut batch,
+            &mut total_rows,
+            batch_size,
+            max_rows,
+            tx,
+        )
+        .await
+        {
+            match err {
+                LineControl::StopConsumerClosed => return,
+                LineControl::ReachedMaxRows => {}
+                LineControl::ParseError(msg) => {
+                    let _ = tx
+                        .send(QueryEvent::Error(DbError::QueryError(
+                            StructuredDbError::new(msg),
+                        )))
+                        .await;
+                    return;
+                }
+            }
+        }
+    }
+
+    flush_and_complete(&mut batch, total_rows, started, tx).await;
+}
+
+async fn flush_and_complete(
+    batch: &mut Vec<Vec<DbValue>>,
+    total_rows: usize,
+    started: Instant,
+    tx: &mpsc::Sender<QueryEvent>,
+) {
+    if !batch.is_empty() {
+        let to_send = std::mem::take(batch);
+        if tx.send(QueryEvent::RowsBatch(to_send)).await.is_err() {
+            return;
+        }
+    }
+    let _ = tx
+        .send(QueryEvent::Complete {
+            rows_affected: None,
+            total_rows_streamed: total_rows,
+            duration_ms: started.elapsed().as_millis() as u64,
+        })
+        .await;
+}
+
+enum LineControl {
+    StopConsumerClosed,
+    ReachedMaxRows,
+    ParseError(String),
+}
+
+enum ParserStage {
+    ExpectNames,
+    ExpectTypes(Vec<String>),
+    Rows,
+}
+
+struct CompactLineParser {
+    stage: ParserStage,
+}
+
+impl CompactLineParser {
+    fn new() -> Self {
+        Self {
+            stage: ParserStage::ExpectNames,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn handle_line(
+    raw: &[u8],
+    parser: &mut CompactLineParser,
+    col_types: &mut Vec<String>,
+    batch: &mut Vec<Vec<DbValue>>,
+    total_rows: &mut usize,
+    batch_size: usize,
+    max_rows: Option<usize>,
+    tx: &mpsc::Sender<QueryEvent>,
+) -> Result<(), LineControl> {
+    let trimmed = trim_ascii_whitespace(raw);
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+
+    match &mut parser.stage {
+        ParserStage::ExpectNames => {
+            let names: Vec<String> = serde_json::from_slice(trimmed).map_err(|e| {
+                LineControl::ParseError(format!("Failed to parse ClickHouse column names: {e}"))
+            })?;
+            parser.stage = ParserStage::ExpectTypes(names);
+            Ok(())
+        }
+        ParserStage::ExpectTypes(names) => {
+            let types: Vec<String> = serde_json::from_slice(trimmed).map_err(|e| {
+                LineControl::ParseError(format!("Failed to parse ClickHouse column types: {e}"))
+            })?;
+            let cols: Vec<ColumnMeta> = names
+                .iter()
+                .enumerate()
+                .map(|(ix, name)| {
+                    let native_type = types.get(ix).cloned().unwrap_or_default();
+                    let nullable = Some(native_type.starts_with("Nullable("));
+                    ColumnMeta {
+                        name: name.clone(),
+                        native_type,
+                        nullable,
+                        ordinal: ix,
+                    }
+                })
+                .collect();
+            *col_types = types;
+            parser.stage = ParserStage::Rows;
+            if tx.send(QueryEvent::Columns(cols)).await.is_err() {
+                return Err(LineControl::StopConsumerClosed);
+            }
+            Ok(())
+        }
+        ParserStage::Rows => {
+            if let Some(limit) = max_rows
+                && *total_rows >= limit
+            {
+                return Err(LineControl::ReachedMaxRows);
+            }
+
+            let raw_row: Vec<serde_json::Value> = serde_json::from_slice(trimmed).map_err(|e| {
+                LineControl::ParseError(format!("Failed to parse ClickHouse row: {e}"))
+            })?;
+            let row: Vec<DbValue> = raw_row
+                .into_iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    let ty = col_types.get(i).map(String::as_str).unwrap_or("");
+                    decode_ch_value(v, ty)
+                })
+                .collect();
+
+            batch.push(row);
+            *total_rows += 1;
+
+            if batch.len() >= batch_size {
+                let to_send = std::mem::replace(batch, Vec::with_capacity(batch_size.min(1024)));
+                if tx.send(QueryEvent::RowsBatch(to_send)).await.is_err() {
+                    return Err(LineControl::StopConsumerClosed);
+                }
+            }
+
+            if let Some(limit) = max_rows
+                && *total_rows >= limit
+            {
+                return Err(LineControl::ReachedMaxRows);
+            }
+            Ok(())
+        }
+    }
+}
+
+fn trim_ascii_whitespace(mut bytes: &[u8]) -> &[u8] {
+    while let Some((&first, rest)) = bytes.split_first() {
+        if first.is_ascii_whitespace() {
+            bytes = rest;
+        } else {
+            break;
+        }
+    }
+    while let Some((&last, rest)) = bytes.split_last() {
+        if last.is_ascii_whitespace() {
+            bytes = rest;
+        } else {
+            break;
+        }
+    }
+    bytes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_row_producing_queries() {
+        assert!(should_stream_rows("SELECT 1;"));
+        assert!(should_stream_rows("  with t as (select 1) select * from t"));
+        assert!(should_stream_rows("SHOW TABLES"));
+        assert!(!should_stream_rows("SELECT 1 FORMAT TabSeparated"));
+        assert!(!should_stream_rows("INSERT INTO t VALUES (1)"));
+        assert!(!should_stream_rows("CREATE TABLE t (id UInt64) ENGINE = Memory"));
+    }
+
+    #[test]
+    fn decodes_clickhouse_json_values() {
+        assert_eq!(
+            decode_ch_value(serde_json::json!("42"), "Int64"),
+            DbValue::Int64(42)
+        );
+        assert_eq!(
+            decode_ch_value(serde_json::json!("18446744073709551615"), "UInt64"),
+            DbValue::UInt64(u64::MAX)
+        );
+        assert_eq!(
+            decode_ch_value(serde_json::json!("alice"), "String"),
+            DbValue::Text("alice".into())
+        );
+        assert_eq!(
+            decode_ch_value(serde_json::Value::Null, "Nullable(String)"),
+            DbValue::Null
+        );
+    }
+}
