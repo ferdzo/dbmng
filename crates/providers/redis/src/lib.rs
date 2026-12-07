@@ -3,7 +3,7 @@
 mod commands;
 mod format;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -12,13 +12,19 @@ use dbmng_database::{
     CatalogProvider, ColumnInfo, ConnectionConfig, ConnectionCredentials, DatabaseCapabilities,
     DatabaseEngine, DatabaseInfo, DatabaseProvider, DatabaseSession, DbError, DbResult,
     NamespaceInfo, ProviderDescriptor, QueryEvent, QueryExecutionHandle, QueryOptions, RoutineInfo,
-    SessionInfo, StructuredDbError, TableDetails, TableInfo, TableKind, TransactionState,
+    SessionInfo, StructuredDbError, TableDetails, TableInfo, TableKind, TlsMode, TransactionState,
 };
+use dbmng_sql_engine::check_read_only_sql;
 use redis::aio::MultiplexedConnection;
+use redis::{
+    ClientTlsConfig, ConnectionAddr, ConnectionInfo, ProtocolVersion, RedisConnectionInfo,
+    TlsCertificates,
+};
 use tokio::sync::{mpsc, Mutex};
 
 const NAMESPACE_SCAN_BUDGET: usize = 300;
 const KEYS_PER_PREFIX_LIMIT: usize = 50;
+const SCAN_MAX_ITERATIONS: usize = 30;
 const ROOT_PREFIX_LABEL: &str = "(root)";
 
 /// Database provider supporting both Redis and Valkey over RESP.
@@ -92,32 +98,17 @@ impl DatabaseProvider for RedisProvider {
         credentials: &ConnectionCredentials,
     ) -> DbResult<Arc<dyn DatabaseSession>> {
         let db_index = parse_db_index(config.database.as_deref());
-        let url = build_redis_url(config, credentials, db_index);
-        let client =
-            redis::Client::open(url).map_err(|e| DbError::ConnectionFailed(e.to_string()))?;
-
-        let timeout = Duration::from_secs(config.connect_timeout_secs.max(3));
-        let mut conn = tokio::time::timeout(timeout, client.get_multiplexed_async_connection())
-            .await
-            .map_err(|_| {
-                DbError::Timeout(format!(
-                    "Timed out connecting to {}:{}",
-                    config.host, config.port
-                ))
-            })?
-            .map_err(|e| {
-                let msg = e.to_string();
-                if msg.contains("WRONGPASS") || msg.contains("NOAUTH") {
-                    DbError::AuthenticationFailed(msg)
-                } else {
-                    DbError::ConnectionFailed(msg)
-                }
-            })?;
-
+        let mut conn = open_db_connection(config, credentials, db_index).await?;
         let server_version = fetch_server_version(&mut conn, self.engine).await;
+
+        let mut db_conns = HashMap::new();
+        db_conns.insert(db_index, conn);
+
         Ok(Arc::new(RedisSession {
             engine: self.engine,
-            conn,
+            config: config.clone(),
+            credentials: credentials.clone(),
+            db_conns: Arc::new(Mutex::new(db_conns)),
             current_db: Arc::new(Mutex::new(db_index)),
             server_version,
         }))
@@ -126,20 +117,35 @@ impl DatabaseProvider for RedisProvider {
 
 pub struct RedisSession {
     engine: DatabaseEngine,
-    /// `MultiplexedConnection` is cheap to clone and safe for concurrent requests (zero lock contention).
-    conn: MultiplexedConnection,
+    config: ConnectionConfig,
+    credentials: ConnectionCredentials,
+    /// Dedicated multiplexed connection per logical Redis DB (`db0`, `db1`, ...).
+    /// Prevents `SELECT` races between catalog browsing and active query consoles.
+    db_conns: Arc<Mutex<HashMap<u16, MultiplexedConnection>>>,
     current_db: Arc<Mutex<u16>>,
     server_version: String,
+}
+
+impl RedisSession {
+    async fn conn_for_db(&self, db_idx: u16) -> DbResult<MultiplexedConnection> {
+        {
+            let map = self.db_conns.lock().await;
+            if let Some(conn) = map.get(&db_idx) {
+                return Ok(conn.clone());
+            }
+        }
+        let conn = open_db_connection(&self.config, &self.credentials, db_idx).await?;
+        let mut map = self.db_conns.lock().await;
+        Ok(map.entry(db_idx).or_insert(conn).clone())
+    }
 }
 
 #[async_trait]
 impl CatalogProvider for RedisSession {
     async fn list_databases(&self) -> DbResult<Vec<DatabaseInfo>> {
         let current = *self.current_db.lock().await;
-        let mut conn = self.conn.clone();
+        let mut conn = self.conn_for_db(current).await?;
 
-        // Parse `INFO keyspace` so we only list non-empty DBs (plus the active DB),
-        // avoiding 16 cluttered empty db0..db15 nodes.
         let keyspace: String = redis::cmd("INFO")
             .arg("keyspace")
             .query_async(&mut conn)
@@ -168,15 +174,13 @@ impl CatalogProvider for RedisSession {
 
     async fn list_namespaces(&self, database: &str) -> DbResult<Vec<NamespaceInfo>> {
         let db_idx = parse_db_index(Some(database));
-        let mut conn = self.conn.clone();
-        select_db(&mut conn, db_idx).await?;
+        let mut conn = self.conn_for_db(db_idx).await?;
 
-        // Fast bounded SCAN to discover `:` key-prefix namespaces (e.g. `audit:events-api-registry`).
         let mut prefixes = BTreeSet::new();
         let mut cursor: u64 = 0;
         let mut seen = 0usize;
 
-        for _ in 0..30 {
+        for _ in 0..SCAN_MAX_ITERATIONS {
             let (next_cursor, batch): (u64, Vec<String>) = redis::cmd("SCAN")
                 .arg(cursor)
                 .arg("COUNT")
@@ -208,8 +212,7 @@ impl CatalogProvider for RedisSession {
 
     async fn list_tables(&self, database: &str, namespace: &str) -> DbResult<Vec<TableInfo>> {
         let db_idx = parse_db_index(Some(database));
-        let mut conn = self.conn.clone();
-        select_db(&mut conn, db_idx).await?;
+        let mut conn = self.conn_for_db(db_idx).await?;
 
         let mut keys = Vec::with_capacity(KEYS_PER_PREFIX_LIMIT);
         let mut cursor: u64 = 0;
@@ -217,16 +220,16 @@ impl CatalogProvider for RedisSession {
         let pattern = if is_root {
             None
         } else {
-            Some(format!("{namespace}:*"))
+            Some(format!("{}:*", escape_redis_glob(namespace)))
         };
 
-        for _ in 0..5 {
+        for _ in 0..SCAN_MAX_ITERATIONS {
             let mut cmd = redis::cmd("SCAN");
             cmd.arg(cursor);
             if let Some(pat) = &pattern {
                 cmd.arg("MATCH").arg(pat);
             }
-            cmd.arg("COUNT").arg(KEYS_PER_PREFIX_LIMIT);
+            cmd.arg("COUNT").arg(200);
 
             let (next_cursor, batch): (u64, Vec<String>) = cmd
                 .query_async(&mut conn)
@@ -295,8 +298,7 @@ impl CatalogProvider for RedisSession {
         table: &str,
     ) -> DbResult<TableDetails> {
         let db_idx = parse_db_index(Some(database));
-        let mut conn = self.conn.clone();
-        select_db(&mut conn, db_idx).await?;
+        let mut conn = self.conn_for_db(db_idx).await?;
 
         // Pipeline TYPE, TTL, and OBJECT ENCODING in 1 round-trip.
         let (key_type, ttl, encoding): (String, i64, Option<String>) = redis::pipe()
@@ -431,7 +433,8 @@ impl DatabaseSession for RedisSession {
     }
 
     async fn ping(&self) -> DbResult<()> {
-        let mut conn = self.conn.clone();
+        let current = *self.current_db.lock().await;
+        let mut conn = self.conn_for_db(current).await?;
         let _: String = redis::cmd("PING")
             .query_async(&mut conn)
             .await
@@ -444,6 +447,14 @@ impl DatabaseSession for RedisSession {
         sql: &str,
         options: QueryOptions,
     ) -> DbResult<QueryExecutionHandle> {
+        if self.config.read_only
+            && let Err(reason) = check_read_only_sql(sql, self.engine)
+        {
+            return Err(DbError::QueryError(StructuredDbError::new(format!(
+                "Read-only connection blocked command: {reason}"
+            ))));
+        }
+
         let args = commands::parse_command_args(sql.trim())
             .map_err(|e| DbError::QueryError(StructuredDbError::new(e)))?;
         let Some(cmd) = commands::build_cmd(&args) else {
@@ -453,8 +464,42 @@ impl DatabaseSession for RedisSession {
         };
 
         let cmd_upper = args[0].to_ascii_uppercase();
-        let mut conn = self.conn.clone();
-        let current_db = Arc::clone(&self.current_db);
+
+        // Handle `SELECT <n>` by switching this session's active DB via its dedicated
+        // per-DB connection rather than mutating a shared socket.
+        if cmd_upper == "SELECT" {
+            let idx = args
+                .get(1)
+                .and_then(|s| s.parse::<u16>().ok())
+                .ok_or_else(|| {
+                    DbError::QueryError(StructuredDbError::new(
+                        "SELECT expects a numeric database index (e.g. SELECT 0)",
+                    ))
+                })?;
+            let _ = self.conn_for_db(idx).await?;
+            *self.current_db.lock().await = idx;
+
+            let (tx, rx) = mpsc::channel(4);
+            tokio::spawn(async move {
+                let (cols, rows) = format::resp_to_table("SELECT", &args, redis::Value::Okay);
+                let _ = tx.send(QueryEvent::Columns(cols)).await;
+                let _ = tx.send(QueryEvent::RowsBatch(rows)).await;
+                let _ = tx
+                    .send(QueryEvent::Complete {
+                        rows_affected: None,
+                        total_rows_streamed: 1,
+                        duration_ms: 0,
+                    })
+                    .await;
+            });
+            return Ok(QueryExecutionHandle {
+                events: rx,
+                canceller: None,
+            });
+        }
+
+        let active_db = *self.current_db.lock().await;
+        let mut conn = self.conn_for_db(active_db).await?;
         let (tx, rx) = mpsc::channel(options.channel_capacity.max(4));
 
         tokio::spawn(async move {
@@ -463,12 +508,6 @@ impl DatabaseSession for RedisSession {
 
             match result {
                 Ok(val) => {
-                    if cmd_upper == "SELECT"
-                        && let Some(idx) = args.get(1).and_then(|s| s.parse::<u16>().ok())
-                    {
-                        *current_db.lock().await = idx;
-                    }
-
                     let (cols, mut rows) = if cmd_upper == "SCAN" {
                         enrich_scan_result(&mut conn, val).await
                     } else {
@@ -529,19 +568,114 @@ impl DatabaseSession for RedisSession {
 
     async fn switch_namespace(&self, namespace: &str) -> DbResult<()> {
         let idx = parse_db_index(Some(namespace));
-        let mut conn = self.conn.clone();
-        select_db(&mut conn, idx).await?;
+        let _ = self.conn_for_db(idx).await?;
         *self.current_db.lock().await = idx;
         Ok(())
     }
 
     async fn close(&self) -> DbResult<()> {
+        self.db_conns.lock().await.clear();
         Ok(())
     }
 }
 
+/// Open an isolated `MultiplexedConnection` pinned to `db_index` using structured
+/// `ConnectionInfo` (no URL-string injection) and honoring `TlsMode` + custom certs.
+async fn open_db_connection(
+    config: &ConnectionConfig,
+    creds: &ConnectionCredentials,
+    db_index: u16,
+) -> DbResult<MultiplexedConnection> {
+    let host = if config.host.trim().is_empty() {
+        "127.0.0.1".to_string()
+    } else {
+        config.host.trim().to_string()
+    };
+    let port = if config.port == 0 { 6379 } else { config.port };
+    let username = (!config.username.trim().is_empty()).then(|| config.username.trim().to_string());
+    let password = creds.password.clone().filter(|p| !p.is_empty());
+
+    let addr = match config.tls.mode {
+        TlsMode::Disable => ConnectionAddr::Tcp(host.clone(), port),
+        TlsMode::Prefer | TlsMode::Require => ConnectionAddr::TcpTls {
+            host: host.clone(),
+            port,
+            insecure: true,
+            tls_params: None,
+        },
+        TlsMode::VerifyCa | TlsMode::VerifyFull => ConnectionAddr::TcpTls {
+            host: host.clone(),
+            port,
+            insecure: false,
+            tls_params: None,
+        },
+    };
+
+    let info = ConnectionInfo {
+        addr,
+        redis: RedisConnectionInfo {
+            db: db_index as i64,
+            username,
+            password,
+            protocol: ProtocolVersion::RESP2,
+        },
+    };
+
+    let has_custom_certs = config.tls.ca_cert_path.is_some()
+        || (config.tls.client_cert_path.is_some() && config.tls.client_key_path.is_some());
+
+    let client = if config.tls.mode != TlsMode::Disable && has_custom_certs {
+        let root_cert = match &config.tls.ca_cert_path {
+            Some(path) => Some(
+                std::fs::read(path)
+                    .map_err(|e| DbError::TlsError(format!("Failed to read CA cert '{path}': {e}")))?,
+            ),
+            None => None,
+        };
+        let client_tls = match (&config.tls.client_cert_path, &config.tls.client_key_path) {
+            (Some(cert_path), Some(key_path)) => Some(ClientTlsConfig {
+                client_cert: std::fs::read(cert_path).map_err(|e| {
+                    DbError::TlsError(format!("Failed to read client cert '{cert_path}': {e}"))
+                })?,
+                client_key: std::fs::read(key_path).map_err(|e| {
+                    DbError::TlsError(format!("Failed to read client key '{key_path}': {e}"))
+                })?,
+            }),
+            _ => None,
+        };
+        redis::Client::build_with_tls(info, TlsCertificates { client_tls, root_cert })
+            .map_err(|e| DbError::TlsError(e.to_string()))?
+    } else {
+        redis::Client::open(info).map_err(|e| DbError::ConnectionFailed(e.to_string()))?
+    };
+
+    let timeout = Duration::from_secs(config.connect_timeout_secs.max(3));
+    tokio::time::timeout(timeout, client.get_multiplexed_async_connection())
+        .await
+        .map_err(|_| DbError::Timeout(format!("Timed out connecting to {host}:{port}")))?
+        .map_err(|e| {
+            let msg = e.to_string();
+            if msg.contains("WRONGPASS") || msg.contains("NOAUTH") {
+                DbError::AuthenticationFailed(msg)
+            } else {
+                DbError::ConnectionFailed(msg)
+            }
+        })
+}
+
+/// Escape Redis `SCAN MATCH` glob metacharacters (`\`, `*`, `?`, `[`, `]`).
+fn escape_redis_glob(prefix: &str) -> String {
+    let mut out = String::with_capacity(prefix.len());
+    for ch in prefix.chars() {
+        if matches!(ch, '\\' | '*' | '?' | '[' | ']') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
 /// Extract a clean namespace prefix from a Redis key (everything before the last `:`).
-/// e.g. `audit:events-api-registry:222224` -> `audit:events-api-registry`; `mykey` -> `(root)`.
 fn extract_key_prefix(key: &str) -> String {
     match key.rfind(':') {
         Some(pos) if pos > 0 => key[..pos].to_string(),
@@ -550,11 +684,14 @@ fn extract_key_prefix(key: &str) -> String {
 }
 
 /// Enrich a `SCAN` result `[cursor, [keys...]]` with pipelined `TYPE` and `TTL`
-/// in a single round-trip so `SCAN` renders as a DataGrip-style key grid (`cursor | key | type | ttl`).
+/// in **one** round-trip so `SCAN` renders as a DataGrip-style key grid (`key | type | ttl | next_cursor`).
 async fn enrich_scan_result(
     conn: &mut MultiplexedConnection,
     val: redis::Value,
-) -> (Vec<dbmng_database::ColumnMeta>, Vec<Vec<dbmng_database::DbValue>>) {
+) -> (
+    Vec<dbmng_database::ColumnMeta>,
+    Vec<Vec<dbmng_database::DbValue>>,
+) {
     use dbmng_database::{ColumnMeta, DbValue};
 
     let redis::Value::Array(mut items) = val else {
@@ -584,20 +721,28 @@ async fn enrich_scan_result(
         _ => Vec::new(),
     };
 
-    let mut types = vec![String::new(); keys.len()];
-    let mut ttls = vec![-1i64; keys.len()];
+    let mut types: Vec<Option<String>> = vec![None; keys.len()];
+    let mut ttls: Vec<Option<i64>> = vec![None; keys.len()];
     if !keys.is_empty() && keys.len() <= 200 {
-        let mut type_pipe = redis::pipe();
-        let mut ttl_pipe = redis::pipe();
+        let mut pipe = redis::pipe();
         for k in &keys {
-            type_pipe.cmd("TYPE").arg(k);
-            ttl_pipe.cmd("TTL").arg(k);
+            pipe.cmd("TYPE").arg(k).cmd("TTL").arg(k);
         }
-        if let Ok(t) = type_pipe.query_async::<Vec<String>>(conn).await {
-            types = t;
-        }
-        if let Ok(t) = ttl_pipe.query_async::<Vec<i64>>(conn).await {
-            ttls = t;
+        if let Ok(results) = pipe.query_async::<Vec<redis::Value>>(conn).await {
+            for (i, pair) in results.chunks_exact(2).enumerate() {
+                if i >= keys.len() {
+                    break;
+                }
+                types[i] = match &pair[0] {
+                    redis::Value::SimpleString(s) => Some(s.clone()),
+                    redis::Value::BulkString(b) => Some(String::from_utf8_lossy(b).into_owned()),
+                    _ => None,
+                };
+                ttls[i] = match &pair[1] {
+                    redis::Value::Int(n) => Some(*n),
+                    _ => None,
+                };
+            }
         }
     }
 
@@ -632,11 +777,12 @@ async fn enrich_scan_result(
         .into_iter()
         .enumerate()
         .map(|(i, key)| {
-            let ty = types.get(i).cloned().unwrap_or_default();
-            let ttl = match ttls.get(i).copied().unwrap_or(-1) {
-                -1 => "∞".to_string(),
-                -2 => "expired".to_string(),
-                s => format!("{s}s"),
+            let ty = types[i].clone().unwrap_or_else(|| "—".to_string());
+            let ttl = match ttls[i] {
+                None => "—".to_string(),
+                Some(-1) => "∞".to_string(),
+                Some(-2) => "expired".to_string(),
+                Some(s) => format!("{s}s"),
             };
             vec![
                 DbValue::Text(key),
@@ -650,15 +796,6 @@ async fn enrich_scan_result(
     (cols, rows)
 }
 
-async fn select_db(conn: &mut MultiplexedConnection, idx: u16) -> DbResult<()> {
-    let _: () = redis::cmd("SELECT")
-        .arg(idx)
-        .query_async(conn)
-        .await
-        .map_err(|e| DbError::QueryError(StructuredDbError::new(e.to_string())))?;
-    Ok(())
-}
-
 fn parse_db_index(raw: Option<&str>) -> u16 {
     let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return 0;
@@ -668,34 +805,6 @@ fn parse_db_index(raw: Option<&str>) -> u16 {
         .unwrap_or(s)
         .parse::<u16>()
         .unwrap_or(0)
-}
-
-fn build_redis_url(
-    config: &ConnectionConfig,
-    creds: &ConnectionCredentials,
-    db_index: u16,
-) -> String {
-    let scheme = match config.tls.mode {
-        dbmng_database::TlsMode::Disable => "redis",
-        _ => "rediss",
-    };
-    let host = if config.host.trim().is_empty() {
-        "127.0.0.1"
-    } else {
-        config.host.trim()
-    };
-    let port = if config.port == 0 { 6379 } else { config.port };
-    let user = config.username.trim();
-    let pass = creds.password.as_deref().unwrap_or("");
-
-    let auth = match (!user.is_empty(), !pass.is_empty()) {
-        (true, true) => format!("{user}:{pass}@"),
-        (false, true) => format!(":{pass}@"),
-        (true, false) => format!("{user}@"),
-        (false, false) => String::new(),
-    };
-
-    format!("{scheme}://{auth}{host}:{port}/{db_index}")
 }
 
 async fn fetch_server_version(conn: &mut MultiplexedConnection, engine: DatabaseEngine) -> String {
