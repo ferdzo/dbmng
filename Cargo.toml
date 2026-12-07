@@ -14,6 +14,7 @@ members = [
     "crates/sql-engine",
     "crates/result-engine",
     "crates/storage",
+    "crates/core",
     "crates/app",
 ]
 
@@ -36,6 +37,7 @@ dbmng-mssql = { path = "crates/providers/mssql" }
 dbmng-sql-engine = { path = "crates/sql-engine" }
 dbmng-result-engine = { path = "crates/result-engine" }
 dbmng-storage = { path = "crates/storage" }
+dbmng-core = { path = "crates/core" }
 
 # Async runtime & traits
 tokio = { version = "1.45", features = ["full"] }

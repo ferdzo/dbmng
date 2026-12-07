@@ -133,6 +133,8 @@ impl LocalStore {
     fn migrate(&self) -> Result<(), StorageError> {
         self.conn.execute_batch(
             "PRAGMA journal_mode = WAL;
+             PRAGMA busy_timeout = 5000;
+             PRAGMA synchronous = NORMAL;
              CREATE TABLE IF NOT EXISTS connections (
                  id TEXT PRIMARY KEY,
                  name TEXT NOT NULL,
@@ -196,6 +198,33 @@ impl LocalStore {
             result.push(serde_json::from_str(&json)?);
         }
         Ok(result)
+    }
+
+    pub fn get_connection(&self, id: Uuid) -> Result<Option<ConnectionConfig>, StorageError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT config_json FROM connections WHERE id = ?1")?;
+        let mut rows = stmt.query(params![id.to_string()])?;
+        if let Some(row) = rows.next()? {
+            let json: String = row.get(0)?;
+            Ok(Some(serde_json::from_str(&json)?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Find saved connections matching `name` (exact match first, then case-insensitive).
+    pub fn find_connections_by_name(&self, name: &str) -> Result<Vec<ConnectionConfig>, StorageError> {
+        let all = self.list_connections()?;
+        let exact: Vec<ConnectionConfig> = all.iter().filter(|c| c.name == name).cloned().collect();
+        if !exact.is_empty() {
+            return Ok(exact);
+        }
+        let lower = name.to_ascii_lowercase();
+        Ok(all
+            .into_iter()
+            .filter(|c| c.name.to_ascii_lowercase() == lower)
+            .collect())
     }
 
     pub fn delete_connection(&self, id: Uuid) -> Result<(), StorageError> {

@@ -10,21 +10,17 @@ name = "dbmng"
 path = "src/main.rs"
 
 [dependencies]
+dbmng-core.workspace = true
 dbmng-database.workspace = true
 dbmng-postgres.workspace = true
 dbmng-mysql.workspace = true
-dbmng-mariadb.workspace = true
-dbmng-sqlite.workspace = true
-dbmng-cockroachdb.workspace = true
-dbmng-tidb.workspace = true
-dbmng-clickhouse.workspace = true
-dbmng-mssql.workspace = true
 dbmng-sql-engine.workspace = true
 dbmng-result-engine.workspace = true
 dbmng-storage.workspace = true
 
 anyhow.workspace = true
 chrono.workspace = true
+csv.workspace = true
 dirs.workspace = true
 gpui-kit.workspace = true
 lsp-types.workspace = true
