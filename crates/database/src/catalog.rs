@@ -23,6 +23,8 @@ pub enum TableKind {
     Table,
     View,
     MaterializedView,
+    Key,
+    Collection,
 }
 
 impl TableKind {
@@ -31,6 +33,8 @@ impl TableKind {
             TableKind::Table => "TABLE",
             TableKind::View => "VIEW",
             TableKind::MaterializedView => "MATVIEW",
+            TableKind::Key => "KEY",
+            TableKind::Collection => "COLLECTION",
         }
     }
 }

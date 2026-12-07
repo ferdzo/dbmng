@@ -993,6 +993,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b"
 
 [[package]]
+name = "combine"
+version = "4.6.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4356eba6976435498d05a311ee9fc486da3bc81c200d3f0d7dd9703b41913f92"
+dependencies = [
+ "bytes",
+ "futures-core",
+ "memchr",
+ "pin-project-lite",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "compression-codecs"
 version = "0.4.49"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1367,7 +1381,7 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
 name = "dbmng-app"
-version = "0.1.10"
+version = "0.1.13"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1392,7 +1406,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-clickhouse"
-version = "0.1.10"
+version = "0.1.13"
 dependencies = [
  "async-trait",
  "dbmng-database",
@@ -1405,7 +1419,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-cockroachdb"
-version = "0.1.10"
+version = "0.1.13"
 dependencies = [
  "async-trait",
  "dbmng-database",
@@ -1414,7 +1428,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-core"
-version = "0.1.10"
+version = "0.1.13"
 dependencies = [
  "dbmng-clickhouse",
  "dbmng-cockroachdb",
@@ -1423,6 +1437,7 @@ dependencies = [
  "dbmng-mssql",
  "dbmng-mysql",
  "dbmng-postgres",
+ "dbmng-redis",
  "dbmng-sql-engine",
  "dbmng-sqlite",
  "dbmng-storage",
@@ -1435,7 +1450,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-database"
-version = "0.1.10"
+version = "0.1.13"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1449,7 +1464,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-mariadb"
-version = "0.1.10"
+version = "0.1.13"
 dependencies = [
  "async-trait",
  "dbmng-database",
@@ -1458,7 +1473,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-mssql"
-version = "0.1.10"
+version = "0.1.13"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1473,7 +1488,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-mysql"
-version = "0.1.10"
+version = "0.1.13"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1488,7 +1503,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-postgres"
-version = "0.1.10"
+version = "0.1.13"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1503,12 +1518,23 @@ dependencies = [
  "tokio-postgres-rustls",
  "tracing",
  "uuid",
- "webpki-roots",
+ "webpki-roots 1.0.12",
+]
+
+[[package]]
+name = "dbmng-redis"
+version = "0.1.13"
+dependencies = [
+ "async-trait",
+ "dbmng-database",
+ "redis",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
 name = "dbmng-result-engine"
-version = "0.1.10"
+version = "0.1.13"
 dependencies = [
  "csv",
  "dbmng-database",
@@ -1520,7 +1546,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-sql-engine"
-version = "0.1.10"
+version = "0.1.13"
 dependencies = [
  "dbmng-database",
  "serde",
@@ -1529,7 +1555,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-sqlite"
-version = "0.1.10"
+version = "0.1.13"
 dependencies = [
  "async-trait",
  "dbmng-database",
@@ -1539,7 +1565,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-storage"
-version = "0.1.10"
+version = "0.1.13"
 dependencies = [
  "chrono",
  "dbmng-database",
@@ -1555,7 +1581,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-tidb"
-version = "0.1.10"
+version = "0.1.13"
 dependencies = [
  "async-trait",
  "dbmng-database",
@@ -3316,7 +3342,7 @@ dependencies = [
  "tokio",
  "tokio-rustls 0.26.6",
  "tower-service",
- "webpki-roots",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -3337,7 +3363,7 @@ dependencies = [
  "libc",
  "percent-encoding",
  "pin-project-lite",
- "socket2",
+ "socket2 0.6.5",
  "tokio",
  "tower-service",
  "tracing",
@@ -4357,14 +4383,14 @@ dependencies = [
  "rand 0.10.4",
  "rustls 0.23.48",
  "serde",
- "socket2",
+ "socket2 0.6.5",
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls 0.26.6",
  "tokio-util",
  "twox-hash",
  "url",
- "webpki-roots",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -5600,7 +5626,7 @@ dependencies = [
  "quinn-udp",
  "rustc-hash 2.1.3",
  "rustls 0.23.48",
- "socket2",
+ "socket2 0.6.5",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -5638,7 +5664,7 @@ dependencies = [
  "cfg_aliases",
  "libc",
  "once_cell",
- "socket2",
+ "socket2 0.6.5",
  "tracing",
  "windows-sys 0.61.2",
 ]
@@ -5892,6 +5918,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "redis"
+version = "0.29.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1bc42f3a12fd4408ce64d8efef67048a924e543bd35c6591c0447fda9054695f"
+dependencies = [
+ "arc-swap",
+ "bytes",
+ "combine",
+ "futures-util",
+ "itoa",
+ "num-bigint",
+ "percent-encoding",
+ "pin-project-lite",
+ "rustls 0.23.48",
+ "rustls-native-certs 0.8.5",
+ "ryu",
+ "socket2 0.5.10",
+ "tokio",
+ "tokio-rustls 0.26.6",
+ "tokio-util",
+ "url",
+ "webpki-roots 0.26.11",
+]
+
+[[package]]
 name = "redox_syscall"
 version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6011,7 +6062,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
- "webpki-roots",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -6838,6 +6889,16 @@ dependencies = [
 
 [[package]]
 name = "socket2"
+version = "0.5.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e22376abed350d73dd1cd119b57ffccad95b4e585a7cda43e286245ce23c0678"
+dependencies = [
+ "libc",
+ "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "socket2"
 version = "0.6.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
@@ -7391,7 +7452,7 @@ dependencies = [
  "parking_lot",
  "pin-project-lite",
  "signal-hook-registry",
- "socket2",
+ "socket2 0.6.5",
  "tokio-macros",
  "windows-sys 0.61.2",
 ]
@@ -7427,7 +7488,7 @@ dependencies = [
  "postgres-protocol",
  "postgres-types",
  "rand 0.10.4",
- "socket2",
+ "socket2 0.6.5",
  "tokio",
  "tokio-util",
  "whoami",
@@ -7444,7 +7505,7 @@ dependencies = [
  "tokio",
  "tokio-postgres",
  "tokio-rustls 0.26.6",
- "webpki-roots",
+ "webpki-roots 1.0.12",
  "x509-cert",
 ]
 
@@ -8230,6 +8291,15 @@ checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "webpki-roots"
+version = "0.26.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "521bc38abb08001b01866da9f51eb7c5d647a19260e00054a8c7fd5f9e57f7a9"
+dependencies = [
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -9261,7 +9331,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_repr",
- "socket2",
+ "socket2 0.6.5",
  "uds_windows",
  "uuid",
  "windows-sys 0.61.2",
@@ -9549,7 +9619,7 @@ dependencies = [
  "futures-core",
  "futures-io",
  "rustix",
- "socket2",
+ "socket2 0.6.5",
  "windows-sys 0.61.2",
 ]
 

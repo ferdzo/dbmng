@@ -7,7 +7,7 @@ pub mod error;
 pub mod traits;
 pub mod types;
 
-pub use capabilities::{DatabaseCapabilities, NamespaceModel};
+pub use capabilities::{DatabaseCapabilities, NamespaceModel, QueryLanguage};
 pub use catalog::{
     CatalogCache, ColumnInfo, ConstraintInfo, DatabaseInfo, ForeignKeyInfo, IndexInfo,
     NamespaceInfo, NamespaceKey, RoutineInfo, RoutineKind, TableDetails, TableInfo, TableKey,

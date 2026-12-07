@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use dbmng_database::DatabaseEngine;
+use dbmng_database::{DatabaseEngine, QueryLanguage};
 
 use crate::lexer::{tokenize, TokenKind};
 
@@ -11,9 +11,14 @@ pub struct StatementSpan {
     pub sql: String,
 }
 
-/// Split a SQL script into individual statements while respecting strings, comments,
-/// quoted identifiers, and PostgreSQL dollar-quoted blocks.
+/// Split a script into individual statements/commands using the engine's query language.
+/// For SQL engines, splits on `;` while respecting strings, comments, and dollar-quoted blocks.
+/// For Redis/Valkey command engines, splits newline-delimited commands skipping blank/comment lines.
 pub fn split_statements(sql: &str, engine: DatabaseEngine) -> Vec<StatementSpan> {
+    if engine.query_language() == QueryLanguage::RedisCommand {
+        return split_line_commands(sql);
+    }
+
     let tokens = tokenize(sql, engine);
     let mut statements = Vec::new();
     let mut stmt_start: Option<usize> = None;
@@ -87,4 +92,26 @@ pub fn statement_at_cursor(
 
     // 3. Cursor before the first statement -> select the first statement
     statements.into_iter().next()
+}
+
+/// Split newline-delimited commands (e.g. Redis / Valkey CLI), skipping blank lines
+/// and `#` / `--` comment lines while preserving exact byte offsets.
+fn split_line_commands(input: &str) -> Vec<StatementSpan> {
+    let mut spans = Vec::new();
+    let mut offset = 0usize;
+    for raw_line in input.split_inclusive('\n') {
+        let line_no_nl = raw_line.trim_end_matches(['\r', '\n']);
+        let leading_ws = line_no_nl.len() - line_no_nl.trim_start().len();
+        let trimmed = line_no_nl.trim();
+        if !trimmed.is_empty() && !trimmed.starts_with('#') && !trimmed.starts_with("--") {
+            let start = offset + leading_ws;
+            let end = start + trimmed.len();
+            spans.push(StatementSpan {
+                range: start..end,
+                sql: trimmed.to_string(),
+            });
+        }
+        offset += raw_line.len();
+    }
+    spans
 }

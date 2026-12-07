@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::QueryLanguage;
+
 /// Supported database engines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -13,6 +15,8 @@ pub enum DatabaseEngine {
     TiDb,
     ClickHouse,
     Mssql,
+    Redis,
+    Valkey,
 }
 
 impl DatabaseEngine {
@@ -26,6 +30,8 @@ impl DatabaseEngine {
             DatabaseEngine::TiDb => "TiDB",
             DatabaseEngine::ClickHouse => "ClickHouse",
             DatabaseEngine::Mssql => "SQL Server",
+            DatabaseEngine::Redis => "Redis",
+            DatabaseEngine::Valkey => "Valkey",
         }
     }
 
@@ -38,6 +44,14 @@ impl DatabaseEngine {
             DatabaseEngine::TiDb => 4000,
             DatabaseEngine::ClickHouse => 8123,
             DatabaseEngine::Mssql => 1433,
+            DatabaseEngine::Redis | DatabaseEngine::Valkey => 6379,
+        }
+    }
+
+    pub fn query_language(&self) -> QueryLanguage {
+        match self {
+            DatabaseEngine::Redis | DatabaseEngine::Valkey => QueryLanguage::RedisCommand,
+            _ => QueryLanguage::Sql,
         }
     }
 
@@ -47,7 +61,11 @@ impl DatabaseEngine {
 
     pub fn quote_identifier(&self, ident: &str) -> String {
         match self {
-            DatabaseEngine::Postgres | DatabaseEngine::Sqlite | DatabaseEngine::CockroachDb => {
+            DatabaseEngine::Postgres
+            | DatabaseEngine::Sqlite
+            | DatabaseEngine::CockroachDb
+            | DatabaseEngine::Redis
+            | DatabaseEngine::Valkey => {
                 format!("\"{}\"", ident.replace('"', "\"\""))
             }
             DatabaseEngine::MySql

@@ -11,6 +11,7 @@ members = [
     "crates/providers/tidb",
     "crates/providers/clickhouse",
     "crates/providers/mssql",
+    "crates/providers/redis",
     "crates/sql-engine",
     "crates/result-engine",
     "crates/storage",
@@ -34,6 +35,7 @@ dbmng-cockroachdb = { path = "crates/providers/cockroachdb" }
 dbmng-tidb = { path = "crates/providers/tidb" }
 dbmng-clickhouse = { path = "crates/providers/clickhouse" }
 dbmng-mssql = { path = "crates/providers/mssql" }
+dbmng-redis = { path = "crates/providers/redis" }
 dbmng-sql-engine = { path = "crates/sql-engine" }
 dbmng-result-engine = { path = "crates/result-engine" }
 dbmng-storage = { path = "crates/storage" }

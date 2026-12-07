@@ -2,7 +2,7 @@
 
 **A fast, native SQL IDE, headless CLI, and MCP server in one Rust binary.**
 
-No Electron. No JVM. No browser runtime. Connect to PostgreSQL, MySQL, MariaDB, SQLite, CockroachDB, TiDB, ClickHouse, and SQL Server from the desktop, your terminal, or AI coding agents (Claude, Antigravity, Codex) using one shared set of saved profiles and OS-keyring credentials.
+No Electron. No JVM. No browser runtime. Connect to PostgreSQL, MySQL, MariaDB, SQLite, CockroachDB, TiDB, ClickHouse, SQL Server, Redis, and Valkey from the desktop, your terminal, or AI coding agents (Claude, Antigravity, Codex) using one shared set of saved profiles and OS-keyring credentials.
 
 ![dbmng workspace](docs/images/workspace.png)
 
@@ -57,6 +57,8 @@ Prebuilt binaries for **Linux (`x86_64`)**, **macOS (Apple Silicon & Intel)**, a
 | **TiDB** | Distributed HTAP SQL via MySQL wire protocol (default port `4000`), TLS, transactions & DDL |
 | **ClickHouse** | Pure-Rust HTTP/HTTPS (`FORMAT JSONCompact`), `system.*` catalog, `SHOW CREATE TABLE` DDL, `KILL QUERY` cancel |
 | **SQL Server (MSSQL)** | Pure-Rust async TDS (`tiberius` + `rustls`), `sys.*` / `INFORMATION_SCHEMA` catalog, T-SQL pagination & transactions |
+| **Redis** | Pure-Rust async RESP (`redis-rs` + `rustls`), `SCAN` key explorer, key inspector (`TYPE`/`TTL`/encoding/length), tabular command console & read-only guard |
+| **Valkey** | Dedicated Valkey provider over RESP + `rustls` TLS with full key inspection, tabular command output, CLI & MCP support |
 
 ---
 

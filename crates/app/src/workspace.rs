@@ -4618,6 +4618,8 @@ impl DbmngWorkspace {
         let (icon, icon_color) = match tbl.kind {
             TableKind::Table => (IconName::Table2, p.accent),
             TableKind::View | TableKind::MaterializedView => (IconName::Eye, p.info),
+            TableKind::Key => (IconName::KeyRound, p.accent),
+            TableKind::Collection => (IconName::Folder, p.accent),
         };
 
         let group_name: SharedString = format!("tbl-row-{conn_id}-{db_name}-{ns_name}-{t_name}").into();

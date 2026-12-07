@@ -212,7 +212,9 @@ pub fn complete(
                     let kind = match tbl.kind {
                         dbmng_database::TableKind::View
                         | dbmng_database::TableKind::MaterializedView => CompletionKind::View,
-                        dbmng_database::TableKind::Table => CompletionKind::Table,
+                        dbmng_database::TableKind::Table
+                        | dbmng_database::TableKind::Key
+                        | dbmng_database::TableKind::Collection => CompletionKind::Table,
                     };
                     push_if_matches(
                         &mut items,
@@ -275,7 +277,9 @@ pub fn complete(
                     let kind = match tbl.kind {
                         dbmng_database::TableKind::View
                         | dbmng_database::TableKind::MaterializedView => CompletionKind::View,
-                        dbmng_database::TableKind::Table => CompletionKind::Table,
+                        dbmng_database::TableKind::Table
+                        | dbmng_database::TableKind::Key
+                        | dbmng_database::TableKind::Collection => CompletionKind::Table,
                     };
                     push_if_matches(
                         &mut items,
