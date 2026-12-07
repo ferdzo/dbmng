@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.12](https://github.com/ferdzo/dbmng/compare/v0.1.11...v0.1.12) (2026-12-07)
+
+
+### Bug Fixes
+
+* **ui:** bind workspace shortcuts in Editor/DataTable and focus workspace on launch ([d845e9f](https://github.com/ferdzo/dbmng/commit/d845e9f88034d1e7635076843e69c9bc9ea4ae61))
+
+
+### Performance
+
+* **cli,result-engine:** zero-alloc result filtering, current_thread CLI, buffered stdout, thin LTO ([f7d00e6](https://github.com/ferdzo/dbmng/commit/f7d00e677f61ee69d098885cfa9638a522765d37))
+
 ## [0.1.11](https://github.com/ferdzo/dbmng/compare/v0.1.10...v0.1.11) (2026-12-07)
 
 
