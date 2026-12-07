@@ -1,7 +1,7 @@
 use std::sync::{Arc, RwLock};
 
 use dbmng_database::{
-    CatalogCache, ConnectionConfig, ConnectionCredentials, DatabaseSession, DbResult, SessionInfo,
+    CatalogCache, ConnectionConfig, ConnectionCredentials, DatabaseSession, SessionInfo,
 };
 use uuid::Uuid;
 
@@ -48,16 +48,6 @@ impl DbmngCore {
         let mut map = self.sessions.write().unwrap_or_else(|e| e.into_inner());
         map.insert(session_id, managed);
         Ok(session_id)
-    }
-
-    /// Connect directly and return the raw `Arc<dyn DatabaseSession>` (transition helper for desktop).
-    pub async fn connect_raw(
-        &self,
-        config: &ConnectionConfig,
-        credentials: &ConnectionCredentials,
-    ) -> DbResult<Arc<dyn DatabaseSession>> {
-        let provider = self.registry.get(config.engine)?;
-        provider.connect(config, credentials).await
     }
 
     pub(crate) fn managed_session(&self, session_id: SessionId) -> CoreResult<Arc<ManagedSession>> {

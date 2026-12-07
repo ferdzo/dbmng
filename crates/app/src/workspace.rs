@@ -2,14 +2,14 @@ use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use chrono::Utc;
+use dbmng_core::{ExecutionEvent, ExecutionId, ExecutionOptions, SessionId};
 use dbmng_database::{
     CatalogCache, ConnectionConfig, ConnectionCredentials, DatabaseEngine, DatabaseSession,
-    NamespaceModel, QueryCanceller, QueryEvent, QueryOptions, SessionInfo, TableDetails, TableKind,
+    DbError, NamespaceModel, QueryEvent, QueryOptions, SessionInfo, TableDetails, TableKind,
     TransactionState,
 };
 use dbmng_result_engine::{build_table_browse_query, ExecutionStatus, ResultBuffer};
@@ -349,6 +349,7 @@ struct InspectedTable {
 /// temp tables, and search_path/USE state).
 struct TabSession {
     conn_id: Uuid,
+    session_id: SessionId,
     session: Arc<dyn DatabaseSession>,
     session_info: Option<SessionInfo>,
 }
@@ -363,8 +364,8 @@ struct QueryTab {
     external_change_detected: bool,
     /// Present when a huge SQL file is opened in safe preview mode `(size_bytes, reason)`.
     large_file_preview: Option<(u64, String)>,
-    /// Cancellation flag for streaming disk execution of huge SQL dumps.
-    stream_cancel: Option<Arc<AtomicBool>>,
+    /// Active managed execution ID in `DbmngCore` (query script or streaming disk file).
+    active_execution: Option<ExecutionId>,
     title: String,
     editor: Entity<EditorState>,
     dirty: bool,
@@ -373,13 +374,13 @@ struct QueryTab {
     active_result_set_idx: usize,
     results_tab: ResultsViewTab,
     diagnostics: Vec<SqlDiagnostic>,
-    canceller: Option<Arc<dyn QueryCanceller>>,
     filter_input: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
 }
 
 struct LiveConnection {
     config: ConnectionConfig,
+    session_id: SessionId,
     session: Arc<dyn DatabaseSession>,
     session_info: Option<SessionInfo>,
     catalog: CatalogCache,
@@ -642,6 +643,19 @@ impl DbmngWorkspace {
         ))
     }
 
+    /// Return the managed `DbmngCore` `SessionId` for the active tab (dedicated or shared).
+    fn active_tab_session_id(&self) -> Option<(Uuid, SessionId, bool)> {
+        let tab = self.tabs.get(self.active_tab_idx)?;
+        let conn_id = tab.connection_id?;
+        if let Some(ded) = tab.dedicated_session.as_ref()
+            && ded.conn_id == conn_id
+        {
+            return Some((conn_id, ded.session_id, true));
+        }
+        let live = self.live_connections.get(&conn_id)?;
+        Some((conn_id, live.session_id, false))
+    }
+
     fn open_dedicated_session_for_active_tab(&mut self, cx: &mut Context<Self>) {
         self.tab_conn_menu_open = false;
         let Some(tab) = self.tabs.get(self.active_tab_idx) else {
@@ -671,7 +685,7 @@ impl DbmngWorkspace {
         let rx = self.runtime.spawn_connect(cfg.clone(), creds);
         let rt = Arc::clone(&self.runtime);
         cx.spawn(async move |this, cx| match rx.await {
-            Ok(Ok(session)) => {
+            Ok(Ok((session_id, session))) => {
                 let (info_tx, info_rx) = tokio::sync::oneshot::channel();
                 let sess_clone = Arc::clone(&session);
                 rt.rt.spawn(async move {
@@ -681,10 +695,7 @@ impl DbmngWorkspace {
                 let _ = this.update(cx, |ws, cx| {
                     if let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == tab_id) {
                         if let Some(old) = tab.dedicated_session.take() {
-                            let old_sess = old.session;
-                            ws.runtime.rt.spawn(async move {
-                                let _ = old_sess.close().await;
-                            });
+                            ws.runtime.spawn_close_session(old.session_id);
                         }
                         let pid_label = session_info
                             .as_ref()
@@ -693,6 +704,7 @@ impl DbmngWorkspace {
                             .unwrap_or_default();
                         tab.dedicated_session = Some(TabSession {
                             conn_id,
+                            session_id,
                             session,
                             session_info,
                         });
@@ -736,10 +748,7 @@ impl DbmngWorkspace {
             }
         }
         if let Some(old) = tab.dedicated_session.take() {
-            let old_sess = old.session;
-            self.runtime.rt.spawn(async move {
-                let _ = old_sess.close().await;
-            });
+            self.runtime.spawn_close_session(old.session_id);
             self.status_message = Some("Switched tab back to shared connection session.".into());
             cx.notify();
         }
@@ -1077,7 +1086,7 @@ impl DbmngWorkspace {
     /// Stream-execute a large SQL dump file directly from disk with bounded O(1 statement) memory,
     /// live progress updates, stop-on-error, and cancellation support.
     fn stream_execute_sql_file(&mut self, tab_idx: usize, cx: &mut Context<Self>) {
-        let Some((conn_id, session, _, _)) = self.active_tab_session() else {
+        let Some((_, session_id, _)) = self.active_tab_session_id() else {
             self.status_message =
                 Some("Connect this tab to a database before running the SQL file.".into());
             cx.notify();
@@ -1090,8 +1099,6 @@ impl DbmngWorkspace {
             return;
         };
         let tab_id = tab.id;
-        let cancel_flag = Arc::new(AtomicBool::new(false));
-        tab.stream_cancel = Some(Arc::clone(&cancel_flag));
         tab.results_tab = ResultsViewTab::Messages;
         self.results_open = true;
         self.status_message = Some(format!("Streaming {}...", path.display()));
@@ -1100,7 +1107,7 @@ impl DbmngWorkspace {
         let rt = Arc::clone(&self.runtime);
         cx.spawn(async move |this, cx| {
             let total_bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-            let opts = dbmng_core::ExecutionOptions {
+            let opts = ExecutionOptions {
                 query: QueryOptions {
                     channel_capacity: 8,
                     batch_size: 256,
@@ -1112,31 +1119,35 @@ impl DbmngWorkspace {
             let stream_res = rt.rt.spawn({
                 let core = Arc::clone(&rt.core);
                 let path = path.clone();
-                let cancel = Arc::clone(&cancel_flag);
-                async move {
-                    core.execute_file_on_session(
-                        session,
-                        Some(conn_id),
-                        &path,
-                        opts,
-                        false,
-                        Some(cancel),
-                    )
-                }
+                async move { core.execute_file(session_id, &path, opts, false).await }
             });
 
             let mut final_msg = None;
             match stream_res.await {
                 Ok(Ok(mut stream)) => {
+                    let exec_id = stream.execution_id;
+                    let _ = this.update(cx, |ws, cx| {
+                        if let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == tab_id) {
+                            tab.active_execution = Some(exec_id);
+                        }
+                        cx.notify();
+                    });
+
                     let mut executed = 0usize;
                     while let Some(ev) = stream.events.recv().await {
                         match ev {
-                            dbmng_core::ExecutionEvent::Query(QueryEvent::Error(e)) => {
+                            ExecutionEvent::Query(QueryEvent::Error(DbError::Cancelled)) => {
+                                final_msg = Some(format!(
+                                    "Stream execution cancelled after {executed} statements."
+                                ));
+                                break;
+                            }
+                            ExecutionEvent::Query(QueryEvent::Error(e)) => {
                                 final_msg =
                                     Some(format!("Stopped at statement #{}: {e}", executed + 1));
                                 break;
                             }
-                            dbmng_core::ExecutionEvent::StatementFinished { success, .. } => {
+                            ExecutionEvent::StatementFinished { success, .. } => {
                                 if success {
                                     executed += 1;
                                     if executed.is_multiple_of(25) {
@@ -1154,16 +1165,14 @@ impl DbmngWorkspace {
                                     break;
                                 }
                             }
-                            dbmng_core::ExecutionEvent::ScriptCompleted { .. } => {
-                                final_msg = Some(if cancel_flag.load(Ordering::Relaxed) {
-                                    format!("Stream execution cancelled after {executed} statements.")
-                                } else {
-                                    format!(
+                            ExecutionEvent::ScriptCompleted { .. } => {
+                                if final_msg.is_none() {
+                                    final_msg = Some(format!(
                                         "Streamed {} successfully ({executed} statements · {:.1} MB)",
                                         path.display(),
                                         total_bytes as f64 / (1024.0 * 1024.0)
-                                    )
-                                });
+                                    ));
+                                }
                             }
                             _ => {}
                         }
@@ -1179,7 +1188,7 @@ impl DbmngWorkspace {
 
             let _ = this.update(cx, |ws, cx| {
                 if let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == tab_id) {
-                    tab.stream_cancel = None;
+                    tab.active_execution = None;
                 }
                 if let Some(msg) = final_msg {
                     ws.status_message = Some(msg);
@@ -1299,7 +1308,7 @@ impl DbmngWorkspace {
             file_mtime: None,
             external_change_detected: false,
             large_file_preview: None,
-            stream_cancel: None,
+            active_execution: None,
             title,
             editor,
             dirty: false,
@@ -1308,7 +1317,6 @@ impl DbmngWorkspace {
             active_result_set_idx: 0,
             results_tab: ResultsViewTab::Result,
             diagnostics: diags,
-            canceller: None,
             filter_input,
             _subscriptions: vec![sub_editor, sub_filter, sub_table],
         });
@@ -1343,11 +1351,14 @@ impl DbmngWorkspace {
             }
         }
         if let Some(tab) = self.tabs.get_mut(idx) {
-            if let Some(ded) = tab.dedicated_session.take() {
-                let sess = ded.session;
+            if let Some(exec_id) = tab.active_execution.take() {
+                let core = Arc::clone(&self.runtime.core);
                 self.runtime.rt.spawn(async move {
-                    let _ = sess.close().await;
+                    let _ = core.cancel(exec_id).await;
                 });
+            }
+            if let Some(ded) = tab.dedicated_session.take() {
+                self.runtime.spawn_close_session(ded.session_id);
             }
         }
         if self.tabs.len() <= 1 {
@@ -1542,7 +1553,7 @@ impl DbmngWorkspace {
         cx.spawn(async move |this, cx| {
             let connect_res = rx.await;
             match connect_res {
-                Ok(Ok(session)) => {
+                Ok(Ok((session_id, session))) => {
                     let (info_tx, info_rx) = tokio::sync::oneshot::channel();
                     let sess_clone = Arc::clone(&session);
                     rt.rt.spawn(async move {
@@ -1563,15 +1574,18 @@ impl DbmngWorkspace {
                         let mut catalog = CatalogCache::new(model);
                         catalog.set_databases(dbs);
 
-                        ws.live_connections.insert(
+                        if let Some(prev) = ws.live_connections.insert(
                             id,
                             LiveConnection {
                                 config: cfg.clone(),
+                                session_id,
                                 session: Arc::clone(&session),
                                 session_info,
                                 catalog,
                             },
-                        );
+                        ) {
+                            ws.runtime.spawn_close_session(prev.session_id);
+                        }
                         ws.active_connection_id = Some(id);
                         if let Some(tab) = ws.tabs.get_mut(ws.active_tab_idx)
                             && tab.connection_id.is_none()
@@ -1611,10 +1625,7 @@ impl DbmngWorkspace {
 
     fn disconnect_connection(&mut self, id: Uuid, cx: &mut Context<Self>) {
         if let Some(live) = self.live_connections.remove(&id) {
-            let session = live.session;
-            self.runtime.rt.spawn(async move {
-                let _ = session.close().await;
-            });
+            self.runtime.spawn_close_session(live.session_id);
             self.status_message = Some(format!("Disconnected from {}", live.config.name));
         }
         self.expanded_connections.remove(&id);
@@ -1717,7 +1728,7 @@ impl DbmngWorkspace {
         let rx = self.runtime.spawn_connect(cfg, creds);
         let rt = Arc::clone(&self.runtime);
         cx.spawn(async move |this, cx| match rx.await {
-            Ok(Ok(session)) => {
+            Ok(Ok((session_id, session))) => {
                 let (info_tx, info_rx) = tokio::sync::oneshot::channel();
                 let sess_clone = Arc::clone(&session);
                 let db_for_ns = target_db.clone();
@@ -1741,13 +1752,11 @@ impl DbmngWorkspace {
                         .find(|(_, t)| t.id == tab_id)
                     {
                         if let Some(old) = tab.dedicated_session.take() {
-                            let old_sess = old.session;
-                            ws.runtime.rt.spawn(async move {
-                                let _ = old_sess.close().await;
-                            });
+                            ws.runtime.spawn_close_session(old.session_id);
                         }
                         tab.dedicated_session = Some(TabSession {
                             conn_id,
+                            session_id,
                             session,
                             session_info,
                         });
@@ -2545,10 +2554,10 @@ impl DbmngWorkspace {
         self.execute_script(vec![sql], cx);
     }
 
-    /// Execute one or more SQL statements sequentially with per-statement result sets
-    /// and an explicit stop-on-error policy.
+    /// Execute one or more SQL statements sequentially through the managed `DbmngCore`
+    /// execution stream (unifying read-only policy, history recording, and cancellation).
     fn execute_script(&mut self, statements: Vec<String>, cx: &mut Context<Self>) {
-        let Some((conn_id, session, _, is_dedicated)) = self.active_tab_session() else {
+        let Some((conn_id, session_id, is_dedicated)) = self.active_tab_session_id() else {
             if self.active_tab_connection_id().is_some() {
                 self.status_message = Some(
                     "Selected connection is disconnected — connect it to execute SQL.".into(),
@@ -2598,131 +2607,103 @@ impl DbmngWorkspace {
         cx.notify();
 
         let rt = Arc::clone(&self.runtime);
-        let store = Arc::clone(&self.store);
         let max_rows = Some(max_buffered);
 
         cx.spawn(async move |this, cx| {
+            let opts = ExecutionOptions {
+                query: QueryOptions {
+                    channel_capacity: 32,
+                    batch_size: 256,
+                    max_rows,
+                },
+                read_only: false,
+            };
+
+            let stream_res = rt.rt.spawn({
+                let core = Arc::clone(&rt.core);
+                async move { core.execute_statements(session_id, statements, opts).await }
+            });
+
+            let mut stream = match stream_res.await {
+                Ok(Ok(s)) => s,
+                Ok(Err(e)) => {
+                    let err_msg = e.to_string();
+                    let _ = this.update(cx, |ws, cx| {
+                        if let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == tab_id) {
+                            tab.table.update(cx, |t, cx| {
+                                t.delegate_mut()
+                                    .buffer
+                                    .consume_event(QueryEvent::Error(DbError::Internal(
+                                        err_msg.clone(),
+                                    )));
+                                t.refresh(cx);
+                            });
+                            let snap = tab.table.read(cx).delegate().buffer.clone();
+                            if let Some(rs) = tab.result_sets.get_mut(0) {
+                                rs.buffer = snap;
+                            }
+                            tab.results_tab = ResultsViewTab::Messages;
+                        }
+                        ws.status_message = Some(format!("Query error: {err_msg}"));
+                        cx.notify();
+                    });
+                    return;
+                }
+                Err(_) => return,
+            };
+
+            let exec_id = stream.execution_id;
+            let _ = this.update(cx, |ws, cx| {
+                if let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    tab.active_execution = Some(exec_id);
+                }
+                cx.notify();
+            });
+
+            let mut current_stmt_idx = 0usize;
             let mut total_duration_ms = 0u64;
             let mut stopped_on_error = false;
             let mut last_rows_idx: Option<usize> = None;
 
-            for (stmt_idx, sql) in statements.into_iter().enumerate() {
-                if stmt_idx > 0 {
-                    let _ = this.update(cx, |ws, cx| {
-                        if let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == tab_id) {
-                            tab.active_result_set_idx = stmt_idx;
-                            tab.table.update(cx, |t, cx| {
-                                t.delegate_mut().buffer = ResultBuffer::new(max_buffered, page_size);
-                                t.delegate_mut().buffer.begin_execution();
-                                t.delegate_mut().rebuild_columns();
-                                t.refresh(cx);
+            while let Some(ev) = stream.events.recv().await {
+                match ev {
+                    ExecutionEvent::StatementStarted { index, .. } => {
+                        current_stmt_idx = index;
+                        if index > 0 {
+                            let _ = this.update(cx, |ws, cx| {
+                                if let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == tab_id) {
+                                    tab.active_result_set_idx = index;
+                                    tab.table.update(cx, |t, cx| {
+                                        t.delegate_mut().buffer =
+                                            ResultBuffer::new(max_buffered, page_size);
+                                        t.delegate_mut().buffer.begin_execution();
+                                        t.delegate_mut().rebuild_columns();
+                                        t.refresh(cx);
+                                    });
+                                }
+                                ws.status_message = Some(format!(
+                                    "Executing statement {}/{total_stmts}...",
+                                    index + 1
+                                ));
+                                cx.notify();
                             });
                         }
-                        ws.status_message =
-                            Some(format!("Executing statement {}/{total_stmts}...", stmt_idx + 1));
-                        cx.notify();
-                    });
-                }
-
-                let (handle_tx, handle_rx) = tokio::sync::oneshot::channel();
-                let sql_exec = sql.clone();
-                let sess_exec = Arc::clone(&session);
-                rt.rt.spawn(async move {
-                    let opts = QueryOptions {
-                        channel_capacity: 32,
-                        batch_size: 256,
-                        max_rows,
-                    };
-                    let res = sess_exec.execute_query(&sql_exec, opts).await;
-                    let _ = handle_tx.send(res);
-                });
-
-                let handle = match handle_rx.await {
-                    Ok(Ok(h)) => h,
-                    Ok(Err(e)) => {
+                    }
+                    ExecutionEvent::Query(qev) => {
+                        if let QueryEvent::Complete { duration_ms, .. } = &qev {
+                            total_duration_ms += *duration_ms;
+                        }
+                        let is_cols_or_done = matches!(
+                            qev,
+                            QueryEvent::Columns(_)
+                                | QueryEvent::Complete { .. }
+                                | QueryEvent::Error(_)
+                        );
+                        let stmt_idx = current_stmt_idx;
                         let _ = this.update(cx, |ws, cx| {
                             if let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == tab_id) {
-                                tab.table.update(cx, |t, cx| {
-                                    t.delegate_mut()
-                                        .buffer
-                                        .consume_event(QueryEvent::Error(e.clone()));
-                                    t.refresh(cx);
-                                });
-                                let snap = tab.table.read(cx).delegate().buffer.clone();
-                                if let Some(rs) = tab.result_sets.get_mut(stmt_idx) {
-                                    rs.buffer = snap;
-                                }
-                                tab.results_tab = ResultsViewTab::Messages;
-                            }
-                            ws.status_message = Some(if total_stmts > 1 {
-                                format!(
-                                    "Stopped on error at statement {}/{total_stmts}: {e}",
-                                    stmt_idx + 1
-                                )
-                            } else {
-                                format!("Query error: {e}")
-                            });
-                            cx.notify();
-                        });
-                        if let Ok(guard) = store.lock() {
-                            let _ = guard.record_history(
-                                Some(conn_id),
-                                &sql,
-                                0,
-                                None,
-                                false,
-                                Some(&e.to_string()),
-                            );
-                        }
-                        stopped_on_error = true;
-                        break;
-                    }
-                    Err(_) => {
-                        stopped_on_error = true;
-                        break;
-                    }
-                };
-
-                let mut events = handle.events;
-                let canceller = handle.canceller;
-                let _ = this.update(cx, |ws, cx| {
-                    if let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == tab_id) {
-                        tab.canceller = canceller.clone();
-                    }
-                    cx.notify();
-                });
-
-                let mut stmt_failed_or_cancelled = false;
-                while let Some(ev) = events.recv().await {
-                    let mut finished_meta: Option<(bool, u64, Option<usize>, Option<String>)> = None;
-                    match &ev {
-                        QueryEvent::Complete {
-                            total_rows_streamed,
-                            duration_ms,
-                            ..
-                        } => {
-                            total_duration_ms += *duration_ms;
-                            finished_meta =
-                                Some((true, *duration_ms, Some(*total_rows_streamed), None));
-                        }
-                        QueryEvent::Error(e) => {
-                            stmt_failed_or_cancelled = true;
-                            finished_meta = Some((false, 0, None, Some(e.to_string())));
-                        }
-                        _ => {}
-                    }
-
-                    let keep_going = this
-                        .update(cx, |ws, cx| {
-                            if let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == tab_id) {
-                                let is_cols_or_done = matches!(
-                                    ev,
-                                    QueryEvent::Columns(_)
-                                        | QueryEvent::Complete { .. }
-                                        | QueryEvent::Error(_)
-                                );
                                 let more = tab.table.update(cx, |t, cx| {
-                                    let m = t.delegate_mut().buffer.consume_event(ev);
+                                    let m = t.delegate_mut().buffer.consume_event(qev);
                                     if is_cols_or_done {
                                         t.delegate_mut().rebuild_columns();
                                     }
@@ -2730,7 +2711,6 @@ impl DbmngWorkspace {
                                     m
                                 });
                                 if !more {
-                                    tab.canceller = None;
                                     let snap = tab.table.read(cx).delegate().buffer.clone();
                                     let status = snap.status;
                                     let has_cols = !snap.columns.is_empty();
@@ -2747,7 +2727,7 @@ impl DbmngWorkspace {
                                     if status == ExecutionStatus::Failed
                                         || status == ExecutionStatus::Cancelled
                                     {
-                                        stmt_failed_or_cancelled = true;
+                                        stopped_on_error = true;
                                         tab.results_tab = ResultsViewTab::Messages;
                                     } else if total_stmts == 1
                                         && !has_cols
@@ -2779,45 +2759,33 @@ impl DbmngWorkspace {
                                     }
                                 }
                                 cx.notify();
-                                more
-                            } else {
-                                false
                             }
-                        })
-                        .unwrap_or(false);
-
-                    if let Some((ok, dur, rows, err_msg)) = finished_meta {
-                        if let Ok(guard) = store.lock() {
-                            let _ = guard.record_history(
-                                Some(conn_id),
-                                &sql,
-                                dur,
-                                rows,
-                                ok,
-                                err_msg.as_deref(),
-                            );
+                        });
+                    }
+                    ExecutionEvent::StatementFinished { success, .. } => {
+                        if !success {
+                            stopped_on_error = true;
                         }
                     }
-
-                    if !keep_going {
-                        break;
-                    }
-                }
-
-                if stmt_failed_or_cancelled {
-                    stopped_on_error = true;
-                    break;
+                    ExecutionEvent::ScriptCompleted { .. } => {}
                 }
             }
 
             // Refresh session info & history once after script finishes
-            let (info_tx, info_rx) = tokio::sync::oneshot::channel();
-            let sess_info = Arc::clone(&session);
-            rt.rt.spawn(async move {
-                let _ = info_tx.send(sess_info.session_info().await.ok());
-            });
-            let updated_info = info_rx.await.ok().flatten();
+            let updated_info = rt
+                .rt
+                .spawn({
+                    let core = Arc::clone(&rt.core);
+                    async move { core.session_info(session_id).await.ok() }
+                })
+                .await
+                .ok()
+                .flatten();
+
             let _ = this.update(cx, |ws, cx| {
+                if let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    tab.active_execution = None;
+                }
                 if let Some(info) = updated_info {
                     if is_dedicated {
                         if let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == tab_id)
@@ -2859,19 +2827,15 @@ impl DbmngWorkspace {
     }
 
     fn cancel_active_query(&mut self, cx: &mut Context<Self>) {
-        if let Some(tab) = self.tabs.get(self.active_tab_idx) {
-            if let Some(flag) = tab.stream_cancel.as_ref() {
-                flag.store(true, Ordering::Relaxed);
-                self.status_message = Some("Cancelling file stream...".into());
-                cx.notify();
-            }
-            if let Some(canceller) = tab.canceller.clone() {
-                self.status_message = Some("Cancelling query...".into());
-                cx.notify();
-                self.runtime.rt.spawn(async move {
-                    let _ = canceller.cancel().await;
-                });
-            }
+        if let Some(tab) = self.tabs.get(self.active_tab_idx)
+            && let Some(exec_id) = tab.active_execution
+        {
+            self.status_message = Some("Cancelling query...".into());
+            cx.notify();
+            let core = Arc::clone(&self.runtime.core);
+            self.runtime.rt.spawn(async move {
+                let _ = core.cancel(exec_id).await;
+            });
         }
     }
 
@@ -6042,7 +6006,7 @@ impl DbmngWorkspace {
                 active_tab.and_then(|t| t.large_file_preview.clone()),
                 |el, (size_bytes, reason)| {
                     let tab_idx = self.active_tab_idx;
-                    let is_streaming = active_tab.is_some_and(|t| t.stream_cancel.is_some());
+                    let is_streaming = active_tab.is_some_and(|t| t.active_execution.is_some());
                     el.child(
                         div()
                             .h(px(32.0))

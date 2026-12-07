@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use dbmng_database::{DatabaseSession, QueryCanceller, QueryEvent, QueryOptions};
+use dbmng_database::{DatabaseSession, DbError, QueryCanceller, QueryEvent, QueryOptions};
 use dbmng_sql_engine::{check_read_only_sql, split_statements};
 use dbmng_storage::LocalStore;
 use tokio::sync::mpsc;
@@ -77,10 +77,41 @@ impl DbmngCore {
         options: ExecutionOptions,
     ) -> CoreResult<ExecutionStream> {
         let managed = self.managed_session(session_id)?;
+        let statements: Vec<String> = split_statements(sql, managed.config.engine)
+            .into_iter()
+            .map(|s| s.sql.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        self.execute_statements_on_managed(managed, statements, options)
+    }
+
+    /// Execute pre-split statements sequentially on a managed session through the
+    /// unified core policy (read-only enforcement, history recording, and cancellation).
+    pub async fn execute_statements(
+        &self,
+        session_id: SessionId,
+        statements: Vec<String>,
+        options: ExecutionOptions,
+    ) -> CoreResult<ExecutionStream> {
+        let managed = self.managed_session(session_id)?;
+        let cleaned: Vec<String> = statements
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        self.execute_statements_on_managed(managed, cleaned, options)
+    }
+
+    fn execute_statements_on_managed(
+        &self,
+        managed: Arc<ManagedSession>,
+        statements: Vec<String>,
+        options: ExecutionOptions,
+    ) -> CoreResult<ExecutionStream> {
         let effective_read_only = options.read_only || managed.config.read_only;
-        spawn_sql_execution(
+        spawn_statements_execution(
             managed,
-            sql,
+            statements,
             ExecutionOptions {
                 query: options.query,
                 read_only: effective_read_only,
@@ -114,19 +145,14 @@ impl DbmngCore {
     }
 }
 
-pub(crate) fn spawn_sql_execution(
+pub(crate) fn spawn_statements_execution(
     managed: Arc<ManagedSession>,
-    sql: &str,
+    statements: Vec<String>,
     options: ExecutionOptions,
     store: Arc<Mutex<LocalStore>>,
     active_executions: Arc<Mutex<HashMap<ExecutionId, Arc<ActiveExecution>>>>,
 ) -> CoreResult<ExecutionStream> {
     let engine = managed.config.engine;
-    let statements: Vec<String> = split_statements(sql, engine)
-        .into_iter()
-        .map(|s| s.sql.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
 
     if statements.is_empty() {
         return Err(CoreError::InvalidInput("SQL input is empty".to_string()));
@@ -244,6 +270,12 @@ pub(crate) async fn run_single_statement(
                 if cancel_flag.load(Ordering::SeqCst) {
                     if let Some(c) = handle.canceller.as_ref() {
                         let _ = c.cancel().await;
+                    }
+                    if stmt_error.is_none() {
+                        stmt_error = Some(DbError::Cancelled.to_string());
+                        let _ = tx
+                            .send(ExecutionEvent::Query(QueryEvent::Error(DbError::Cancelled)))
+                            .await;
                     }
                     break;
                 }
