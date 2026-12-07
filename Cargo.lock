@@ -1421,7 +1421,7 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
 name = "dbmng-app"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1446,7 +1446,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-clickhouse"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "async-trait",
  "clickhouse",
@@ -1459,7 +1459,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-cockroachdb"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "async-trait",
  "dbmng-database",
@@ -1468,7 +1468,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-core"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "dbmng-clickhouse",
  "dbmng-cockroachdb",
@@ -1490,7 +1490,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-database"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1504,7 +1504,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-mariadb"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "async-trait",
  "dbmng-database",
@@ -1513,7 +1513,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-mssql"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1528,7 +1528,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-mysql"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1543,7 +1543,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-postgres"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1563,7 +1563,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-redis"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "async-trait",
  "dbmng-database",
@@ -1575,7 +1575,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-result-engine"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "csv",
  "dbmng-database",
@@ -1587,16 +1587,17 @@ dependencies = [
 
 [[package]]
 name = "dbmng-sql-engine"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "dbmng-database",
  "serde",
+ "sqlformat",
  "sqlparser",
 ]
 
 [[package]]
 name = "dbmng-sqlite"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "async-trait",
  "dbmng-database",
@@ -1606,7 +1607,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-storage"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "chrono",
  "dbmng-database",
@@ -1622,7 +1623,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-tidb"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "async-trait",
  "dbmng-database",
@@ -6964,6 +6965,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sqlformat"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5856ab52ce72f4523c27d449f42e5f17946c4690c1526293d34f6240f8758ef2"
+dependencies = [
+ "unicode_categories",
+ "winnow 1.0.5",
+]
+
+[[package]]
 name = "sqlite-wasm-rs"
 version = "0.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7916,6 +7927,12 @@ name = "unicode-width"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
+
+[[package]]
+name = "unicode_categories"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "39ec24b3121d976906ece63c9daad25b85969647682eee313cb5779fdd69e14e"
 
 [[package]]
 name = "untrusted"

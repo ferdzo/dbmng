@@ -14,7 +14,7 @@ use dbmng_database::{
 };
 use dbmng_result_engine::{build_table_browse_query, ExecutionStatus, ResultBuffer};
 use dbmng_sql_engine::{
-    diagnose, quote_qualified, split_statements, statement_at_cursor, SqlDiagnostic,
+    diagnose, format_sql, quote_qualified, split_statements, statement_at_cursor, SqlDiagnostic,
 };
 use dbmng_storage::{
     AppPreferences, CredentialStore, LocalStore, PersistedTab, QueryHistoryEntry, SavedQuery,
@@ -50,6 +50,7 @@ gpui_kit::actions!(
         RunStatement,
         RunAll,
         SelectStatement,
+        FormatSql,
         CancelQuery,
         NewTab,
         CloseTab,
@@ -129,6 +130,7 @@ enum PaletteAction {
     RefreshCatalog,
     ToggleTheme,
     ToggleSidebar,
+    FormatSql,
     ExportCsv,
 }
 
@@ -2462,6 +2464,64 @@ impl DbmngWorkspace {
         }
     }
 
+    fn format_active_sql(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(self.active_tab_idx) else {
+            return;
+        };
+        if tab.large_file_preview.is_some() {
+            self.status_message = Some("Formatting is disabled in large-file preview mode.".into());
+            cx.notify();
+            return;
+        }
+        let engine = self.active_engine();
+        if engine.query_language() != dbmng_database::QueryLanguage::Sql {
+            self.status_message = Some("SQL formatting is not applicable to this engine.".into());
+            cx.notify();
+            return;
+        }
+
+        let (full_sql, sel_range) = {
+            let editor = tab.editor.read(cx);
+            (editor.value().to_string(), editor.selected_range())
+        };
+        if full_sql.trim().is_empty() {
+            return;
+        }
+
+        let editor = tab.editor.clone();
+        if !sel_range.is_empty()
+            && sel_range.end <= full_sql.len()
+            && full_sql.is_char_boundary(sel_range.start)
+            && full_sql.is_char_boundary(sel_range.end)
+        {
+            let formatted_slice = format_sql(&full_sql[sel_range.clone()], engine);
+            if formatted_slice == full_sql[sel_range.clone()] {
+                return;
+            }
+            let mut updated =
+                String::with_capacity(full_sql.len() + formatted_slice.len());
+            updated.push_str(&full_sql[..sel_range.start]);
+            updated.push_str(&formatted_slice);
+            updated.push_str(&full_sql[sel_range.end..]);
+            let new_end = sel_range.start + formatted_slice.len();
+            editor.update(cx, |e, cx| {
+                e.set_value(updated, window, cx);
+                e.set_selected_range(sel_range.start..new_end, cx);
+            });
+            self.status_message = Some("Formatted selected SQL.".into());
+        } else {
+            let formatted = format_sql(&full_sql, engine);
+            if formatted == full_sql {
+                return;
+            }
+            editor.update(cx, |e, cx| {
+                e.set_value(formatted, window, cx);
+            });
+            self.status_message = Some("Formatted SQL.".into());
+        }
+        cx.notify();
+    }
+
     fn select_result_set(&mut self, idx: usize, cx: &mut Context<Self>) {
         // Switching to SQL execution closes any open Table Inspector so results are visible.
         self.inspected_table = None;
@@ -3266,6 +3326,14 @@ impl DbmngWorkspace {
                 action: PaletteAction::ToggleSidebar,
             },
             PaletteEntry {
+                label: "Format SQL".into(),
+                detail: mod_shift_key("F"),
+                badge: "CMD",
+                engine: None,
+                conn_status: None,
+                action: PaletteAction::FormatSql,
+            },
+            PaletteEntry {
                 label: "Export Current Result to CSV".into(),
                 detail: "Save fetched rows as CSV".into(),
                 badge: "CMD",
@@ -3328,6 +3396,7 @@ impl DbmngWorkspace {
                 self.sidebar_open = !self.sidebar_open;
                 cx.notify();
             }
+            PaletteAction::FormatSql => self.format_active_sql(window, cx),
             PaletteAction::ExportCsv => self.export_csv(cx),
         }
     }
@@ -3920,6 +3989,15 @@ impl DbmngWorkspace {
                         "Select Current Statement",
                         mod_shift_key("L"),
                         Box::new(|ws, _, cx| ws.select_current_statement(cx)),
+                    )
+                    .into_any_element(),
+                );
+                rows.push(
+                    item(
+                        "m-format-sql",
+                        "Format SQL",
+                        mod_shift_key("F"),
+                        Box::new(|ws, window, cx| ws.format_active_sql(window, cx)),
                     )
                     .into_any_element(),
                 );
@@ -6151,6 +6229,7 @@ impl DbmngWorkspace {
                                         .menu("Run Statement at Cursor", Box::new(RunStatement))
                                         .menu("Run All Statements", Box::new(RunAll))
                                         .menu("Select Current Statement", Box::new(SelectStatement))
+                                        .menu("Format SQL", Box::new(FormatSql))
                                         .menu("Save Query", Box::new(SaveQueryAction))
                                 }),
                         )
@@ -8474,6 +8553,9 @@ impl Render for DbmngWorkspace {
             .on_action(cx.listener(|this, _: &SelectStatement, _, cx| {
                 this.select_current_statement(cx);
             }))
+            .on_action(cx.listener(|this, _: &FormatSql, window, cx| {
+                this.format_active_sql(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &CancelQuery, _, cx| {
                 if this.save_dialog_tab.is_some() {
                     this.save_dialog_tab = None;
@@ -8681,6 +8763,8 @@ pub fn bind_workspace_keys(cx: &mut App) {
             KeyBinding::new("cmd-shift-enter", RunAll, context),
             KeyBinding::new("ctrl-shift-l", SelectStatement, context),
             KeyBinding::new("cmd-shift-l", SelectStatement, context),
+            KeyBinding::new("ctrl-shift-f", FormatSql, context),
+            KeyBinding::new("cmd-shift-f", FormatSql, context),
             KeyBinding::new("ctrl-t", NewTab, context),
             KeyBinding::new("cmd-t", NewTab, context),
             KeyBinding::new("ctrl-w", CloseTab, context),
@@ -8744,6 +8828,7 @@ pub fn register_app_menus(cx: &mut App) {
             MenuItem::action("Run Statement at Cursor", RunStatement),
             MenuItem::action("Run All Statements", RunAll),
             MenuItem::action("Select Current Statement", SelectStatement),
+            MenuItem::action("Format SQL", FormatSql),
             MenuItem::separator(),
             MenuItem::action("Cancel Running Query", CancelQuery),
         ]),
