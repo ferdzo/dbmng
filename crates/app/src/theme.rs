@@ -114,6 +114,7 @@ pub struct GraphitePalette {
     pub grid_alt: Hsla,
     pub grid_header: Hsla,
     pub grid_line: Hsla,
+    #[allow(dead_code)]
     pub grid_selected: Hsla,
     pub grid_null: Hsla,
     pub grid_number: Hsla,
