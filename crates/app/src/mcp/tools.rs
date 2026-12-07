@@ -1,11 +1,13 @@
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
 
 use dbmng_core::{
     ConnectionRef, DbmngCore, ExecutionEvent, ExecutionId, ExecutionOptions, SessionId,
 };
 use dbmng_database::{ColumnMeta, ConnectionConfig, DbValue, QueryEvent, QueryOptions};
 use serde_json::{json, Map, Value};
+use tokio::sync::{Mutex as AsyncMutex, Notify};
 
 use super::McpConfig;
 
@@ -14,12 +16,53 @@ const HARD_MAX_ROWS: usize = 1000;
 const INLINE_COLS_TABLE_LIMIT: usize = 15;
 const MAX_LISTED_TABLES: usize = 200;
 
-/// Stateful per-process MCP context holding lazy reusable sessions.
+/// Cancellation handle tracked per in-flight JSON-RPC request.
+pub struct InFlightRequest {
+    cancelled: AtomicBool,
+    notify: Notify,
+    execution_id: StdMutex<Option<ExecutionId>>,
+}
+
+impl InFlightRequest {
+    fn new() -> Self {
+        Self {
+            cancelled: AtomicBool::new(false),
+            notify: Notify::new(),
+            execution_id: StdMutex::new(None),
+        }
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    pub async fn cancelled(&self) {
+        let notified = self.notify.notified();
+        if self.is_cancelled() {
+            return;
+        }
+        notified.await;
+    }
+
+    fn set_execution_id(&self, id: ExecutionId) {
+        let mut slot = self.execution_id.lock().unwrap_or_else(|e| e.into_inner());
+        *slot = Some(id);
+    }
+
+    fn mark_cancelled(&self) -> Option<ExecutionId> {
+        self.cancelled.store(true, Ordering::SeqCst);
+        self.notify.notify_waiters();
+        let slot = self.execution_id.lock().unwrap_or_else(|e| e.into_inner());
+        *slot
+    }
+}
+
+/// Stateful per-process MCP context holding lazy reusable sessions and in-flight requests.
 pub struct McpContext {
     core: Arc<DbmngCore>,
     config: McpConfig,
-    sessions: HashMap<(String, Option<String>), SessionId>,
-    active_execution: Option<ExecutionId>,
+    sessions: AsyncMutex<HashMap<(String, Option<String>), SessionId>>,
+    in_flight: StdMutex<HashMap<String, Arc<InFlightRequest>>>,
 }
 
 impl McpContext {
@@ -27,21 +70,49 @@ impl McpContext {
         Self {
             core,
             config,
-            sessions: HashMap::new(),
-            active_execution: None,
+            sessions: AsyncMutex::new(HashMap::new()),
+            in_flight: StdMutex::new(HashMap::new()),
         }
     }
 
-    pub async fn cancel_active(&mut self) {
-        if let Some(exec_id) = self.active_execution.take() {
+    pub fn register_request(&self, req_id: &Value) -> Arc<InFlightRequest> {
+        let handle = Arc::new(InFlightRequest::new());
+        let mut map = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+        map.insert(req_id.to_string(), Arc::clone(&handle));
+        handle
+    }
+
+    pub fn finish_request(&self, req_id: &Value) {
+        let mut map = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+        map.remove(&req_id.to_string());
+    }
+
+    /// Cancel a specific in-flight request by JSON-RPC `requestId`, or all if `None`.
+    pub async fn cancel_request(&self, request_id: Option<&Value>) {
+        let exec_ids: Vec<ExecutionId> = {
+            let map = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+            match request_id {
+                Some(id) => map
+                    .get(&id.to_string())
+                    .and_then(|req| req.mark_cancelled())
+                    .into_iter()
+                    .collect(),
+                None => map
+                    .values()
+                    .filter_map(|req| req.mark_cancelled())
+                    .collect(),
+            }
+        };
+
+        for exec_id in exec_ids {
             let _ = self.core.cancel(exec_id).await;
         }
     }
 
-    pub async fn call_tool(&mut self, name: &str, args: &Value) -> Value {
+    pub async fn call_tool(&self, name: &str, args: &Value, request: &InFlightRequest) -> Value {
         let res = match name {
             "inspect" => self.tool_inspect(args).await,
-            "query" => self.tool_query(args).await,
+            "query" => self.tool_query(args, request).await,
             other => Err(format!("Unknown tool: {other}")),
         };
 
@@ -68,7 +139,7 @@ impl McpContext {
     }
 
     async fn get_or_open_session(
-        &mut self,
+        &self,
         conn_target: &str,
         database: Option<&str>,
     ) -> Result<SessionId, String> {
@@ -85,8 +156,11 @@ impl McpContext {
 
         let db_key = database.filter(|s| !s.is_empty()).map(str::to_string);
         let cache_key = (cfg.id.to_string(), db_key.clone());
-        if let Some(&sid) = self.sessions.get(&cache_key) {
-            return Ok(sid);
+        {
+            let sessions = self.sessions.lock().await;
+            if let Some(&sid) = sessions.get(&cache_key) {
+                return Ok(sid);
+            }
         }
 
         let sid = self
@@ -94,7 +168,8 @@ impl McpContext {
             .open_session(ConnectionRef::parse(conn_target), db_key.as_deref())
             .await
             .map_err(|e| e.to_string())?;
-        self.sessions.insert(cache_key, sid);
+        let mut sessions = self.sessions.lock().await;
+        sessions.insert(cache_key, sid);
         Ok(sid)
     }
 
@@ -103,7 +178,7 @@ impl McpContext {
     /// - `connection` + `tables` -> return `CREATE TABLE` DDL for one or more tables.
     /// - `connection` (without `tables`) -> return databases + tables (with inline column
     ///   names when <= 15 tables) in a single round-trip.
-    async fn tool_inspect(&mut self, args: &Value) -> Result<String, String> {
+    async fn tool_inspect(&self, args: &Value) -> Result<String, String> {
         let conn = args
             .get("connection")
             .and_then(Value::as_str)
@@ -239,7 +314,7 @@ impl McpContext {
     }
 
     async fn inspect_tables_ddl(
-        &mut self,
+        &self,
         conn: &str,
         database: Option<&str>,
         schema: Option<&str>,
@@ -294,7 +369,7 @@ impl McpContext {
         .map_err(|e| e.to_string())
     }
 
-    async fn tool_query(&mut self, args: &Value) -> Result<String, String> {
+    async fn tool_query(&self, args: &Value, request: &InFlightRequest) -> Result<String, String> {
         let conn = required_str(args, "connection")?;
         let sql = required_str(args, "sql")?;
         let database = args.get("database").and_then(Value::as_str);
@@ -303,6 +378,10 @@ impl McpContext {
             .and_then(Value::as_u64)
             .map(|n| (n as usize).clamp(1, HARD_MAX_ROWS))
             .unwrap_or(self.config.default_max_rows);
+
+        if request.is_cancelled() {
+            return Err("Query cancelled".to_string());
+        }
 
         let sid = self.get_or_open_session(conn, database).await?;
         let opts = ExecutionOptions {
@@ -318,30 +397,58 @@ impl McpContext {
             .execute_sql_with_options(sid, sql, opts)
             .await
             .map_err(|e| e.to_string())?;
-        self.active_execution = Some(stream.execution_id);
+        let exec_id = stream.execution_id;
+        request.set_execution_id(exec_id);
 
-        let mut columns: Vec<ColumnMeta> = Vec::new();
-        let mut rows: Vec<Value> = Vec::new();
-        let mut truncated = false;
-        let mut rows_affected = None;
-        let mut duration_ms = 0u64;
+        if request.is_cancelled() {
+            let _ = self.core.cancel(exec_id).await;
+            return Err("Query cancelled".to_string());
+        }
 
-        while let Some(ev) = stream.events.recv().await {
+        let mut statements: Vec<StatementResult> = Vec::new();
+        let mut total_duration_ms = 0u64;
+
+        loop {
+            let next_ev = tokio::select! {
+                biased;
+                _ = request.cancelled() => {
+                    let _ = self.core.cancel(exec_id).await;
+                    return Err("Query cancelled".to_string());
+                }
+                ev = stream.events.recv() => ev,
+            };
+
+            let Some(ev) = next_ev else {
+                break;
+            };
+
             match ev {
+                ExecutionEvent::StatementStarted { index, .. } => {
+                    statements.push(StatementResult::new(index));
+                }
                 ExecutionEvent::Query(QueryEvent::Columns(cols)) => {
-                    columns = cols;
+                    if statements.is_empty() {
+                        statements.push(StatementResult::new(0));
+                    }
+                    if let Some(cur) = statements.last_mut() {
+                        cur.columns = cols;
+                    }
                 }
                 ExecutionEvent::Query(QueryEvent::RowsBatch(batch)) => {
-                    for row in batch {
-                        if rows.len() < max_rows {
-                            rows.push(row_to_bounded_json(&columns, &row));
-                        } else {
-                            truncated = true;
+                    if statements.is_empty() {
+                        statements.push(StatementResult::new(0));
+                    }
+                    if let Some(cur) = statements.last_mut() {
+                        for row in batch {
+                            if cur.rows.len() < max_rows {
+                                cur.rows.push(row_to_bounded_json(&cur.columns, &row));
+                            } else {
+                                cur.truncated = true;
+                            }
                         }
                     }
                 }
                 ExecutionEvent::Query(QueryEvent::Error(err)) => {
-                    self.active_execution = None;
                     return Err(err.to_string());
                 }
                 ExecutionEvent::StatementFinished {
@@ -349,26 +456,82 @@ impl McpContext {
                     rows_affected: aff,
                     ..
                 } => {
-                    duration_ms += d;
-                    if aff.is_some() {
-                        rows_affected = aff;
+                    total_duration_ms += d;
+                    if let Some(cur) = statements.last_mut() {
+                        cur.duration_ms = d;
+                        if aff.is_some() {
+                            cur.rows_affected = aff;
+                        }
                     }
                 }
                 _ => {}
             }
         }
-        self.active_execution = None;
 
-        let col_names: Vec<&str> = columns.iter().map(|c| c.name.as_str()).collect();
-        serde_json::to_string_pretty(&json!({
-            "columns": col_names,
-            "row_count": rows.len(),
-            "truncated": truncated,
-            "rows_affected": rows_affected,
-            "duration_ms": duration_ms,
-            "rows": rows,
-        }))
-        .map_err(|e| e.to_string())
+        let payload = match statements.len() {
+            0 => json!({
+                "columns": [],
+                "row_count": 0,
+                "truncated": false,
+                "rows_affected": null,
+                "duration_ms": total_duration_ms,
+                "rows": [],
+            }),
+            1 => statements[0].to_json(false),
+            count => json!({
+                "statement_count": count,
+                "duration_ms": total_duration_ms,
+                "results": statements.iter().map(|s| s.to_json(true)).collect::<Vec<_>>(),
+            }),
+        };
+
+        serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())
+    }
+}
+
+struct StatementResult {
+    index: usize,
+    columns: Vec<ColumnMeta>,
+    rows: Vec<Value>,
+    truncated: bool,
+    rows_affected: Option<u64>,
+    duration_ms: u64,
+}
+
+impl StatementResult {
+    fn new(index: usize) -> Self {
+        Self {
+            index,
+            columns: Vec::new(),
+            rows: Vec::new(),
+            truncated: false,
+            rows_affected: None,
+            duration_ms: 0,
+        }
+    }
+
+    fn to_json(&self, include_index: bool) -> Value {
+        let col_names: Vec<&str> = self.columns.iter().map(|c| c.name.as_str()).collect();
+        if include_index {
+            json!({
+                "index": self.index,
+                "columns": col_names,
+                "row_count": self.rows.len(),
+                "truncated": self.truncated,
+                "rows_affected": self.rows_affected,
+                "duration_ms": self.duration_ms,
+                "rows": self.rows,
+            })
+        } else {
+            json!({
+                "columns": col_names,
+                "row_count": self.rows.len(),
+                "truncated": self.truncated,
+                "rows_affected": self.rows_affected,
+                "duration_ms": self.duration_ms,
+                "rows": self.rows,
+            })
+        }
     }
 }
 

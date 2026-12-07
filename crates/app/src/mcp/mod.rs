@@ -77,8 +77,8 @@ pub fn run(args: &[String]) -> ExitCode {
             }
         };
 
-        let mut ctx = McpContext::new(Arc::clone(&core), cfg);
-        let code = protocol::serve_stdio(&mut ctx).await;
+        let ctx = Arc::new(McpContext::new(Arc::clone(&core), cfg));
+        let code = protocol::serve_stdio(ctx).await;
         let _ = tokio::time::timeout(Duration::from_secs(2), core.shutdown()).await;
         code
     })
