@@ -2288,10 +2288,20 @@ impl DbmngWorkspace {
             .map(|c| c.engine)
             .unwrap_or(DatabaseEngine::Redis);
         let (title, cmd) = match prefix.as_deref() {
-            Some(p) if !p.is_empty() && p != "(root)" => (
-                format!("{p}:*"),
-                format!("SCAN 0 MATCH \"{p}:*\" COUNT 100"),
-            ),
+            Some(p) if !p.is_empty() && p != "(root)" => {
+                let mut glob = String::with_capacity(p.len() + 2);
+                for ch in p.chars() {
+                    if matches!(ch, '\\' | '*' | '?' | '[' | ']') {
+                        glob.push('\\');
+                    }
+                    glob.push(ch);
+                }
+                glob.push_str(":*");
+                (
+                    format!("{p}:*"),
+                    format!("SCAN 0 MATCH {} COUNT 100", engine.quote_identifier(&glob)),
+                )
+            }
             _ => (format!("{database} keys"), "SCAN 0 COUNT 100".to_string()),
         };
         self.add_tab(title, cmd.clone(), window, cx);
@@ -2300,7 +2310,11 @@ impl DbmngWorkspace {
             tab.diagnostics = diagnose(&cmd, engine);
         }
         self.sync_completion_state();
-        self.execute_sql(cmd, cx);
+        if self.needs_tab_db_switch(conn_id, &database) {
+            self.switch_tab_database_and_run(conn_id, database, Some(cmd), cx);
+        } else {
+            self.execute_sql(cmd, cx);
+        }
     }
 
     fn browse_table(
