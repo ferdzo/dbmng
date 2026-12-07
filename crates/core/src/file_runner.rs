@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use dbmng_database::{DatabaseSession, DbError, QueryEvent};
-use dbmng_sql_engine::{check_read_only_sql, split_statements};
+use dbmng_database::{DatabaseSession, DbError, QueryEvent, QueryLanguage};
+use dbmng_sql_engine::{check_read_only_sql, extract_complete_statements};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -119,21 +119,16 @@ impl DbmngCore {
                     buffer.push_str(&text);
                 }
 
-                if !eof && !text.contains(';') && buffer.len() < 128 * 1024 {
+                if !eof
+                    && engine.query_language() != QueryLanguage::RedisCommand
+                    && !text.contains(';')
+                {
                     continue;
                 }
 
-                let spans = split_statements(&buffer, engine);
-                let trimmed_buf = buffer.trim_end();
-                let complete_count = if eof || trimmed_buf.ends_with(';') {
-                    spans.len()
-                } else {
-                    spans.len().saturating_sub(1)
-                };
-
-                let mut consumed_end = 0usize;
-                for span in spans.iter().take(complete_count) {
-                    consumed_end = span.range.end;
+                let split = extract_complete_statements(&buffer, engine, eof);
+                let consumed_end = split.consumed_bytes;
+                for span in &split.statements {
                     let stmt_sql = span.sql.trim();
                     if stmt_sql.is_empty() {
                         continue;
@@ -207,5 +202,48 @@ impl DbmngCore {
             execution_id,
             events: rx,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ConnectionRef;
+    use dbmng_database::DbValue;
+
+    #[tokio::test]
+    async fn execute_file_handles_multiline_string_with_semicolon() {
+        let core = DbmngCore::open_in_memory().unwrap();
+        let sid = core
+            .open_session(ConnectionRef::parse(":memory:"), None)
+            .await
+            .unwrap();
+
+        let sql_path = std::env::temp_dir().join(format!("dbmng_test_{}.sql", Uuid::new_v4()));
+        std::fs::write(
+            &sql_path,
+            "CREATE TABLE t (v TEXT);\nINSERT INTO t VALUES ('first;\nsecond');\nSELECT v FROM t;\n",
+        )
+        .unwrap();
+
+        let mut stream = core
+            .execute_file(sid, &sql_path, ExecutionOptions::default(), true)
+            .await
+            .unwrap();
+
+        let mut rows: Vec<Vec<DbValue>> = Vec::new();
+        let mut errors: Vec<String> = Vec::new();
+        while let Some(ev) = stream.events.recv().await {
+            match ev {
+                ExecutionEvent::Query(QueryEvent::RowsBatch(batch)) => rows.extend(batch),
+                ExecutionEvent::Query(QueryEvent::Error(e)) => errors.push(e.to_string()),
+                _ => {}
+            }
+        }
+        let _ = std::fs::remove_file(&sql_path);
+
+        assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0][0], DbValue::Text("first;\nsecond".to_string()));
     }
 }
