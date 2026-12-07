@@ -9,7 +9,28 @@ use dbmng_database::{
     TableKind, TriggerInfo,
 };
 
-use crate::OracleSession;
+use crate::{open_oracle_conn, OracleConnectParams, OracleSession};
+
+fn with_catalog_conn<T>(
+    slot: &std::sync::Mutex<Option<oracledb::Connection>>,
+    params: &OracleConnectParams,
+    f: impl FnOnce(&oracledb::Connection) -> DbResult<T>,
+) -> DbResult<T> {
+    let mut guard = slot
+        .lock()
+        .map_err(|_| DbError::ConnectionLost("Oracle catalog lock poisoned".into()))?;
+    if guard.is_none() {
+        let c = open_oracle_conn(
+            &params.connect_str,
+            &params.user,
+            &params.password,
+            params.timeout_secs,
+        )?;
+        *guard = Some(c);
+    }
+    let conn = guard.as_ref().expect("catalog connection initialized");
+    f(conn)
+}
 
 const SYSTEM_SCHEMAS: &[&str] = &[
     "SYS",
@@ -47,38 +68,39 @@ impl CatalogProvider for OracleSession {
     }
 
     async fn list_namespaces(&self, _database: &str) -> DbResult<Vec<NamespaceInfo>> {
-        let conn = self.conn.clone();
+        let cat = self.catalog_conn.clone();
+        let params = self.catalog_params.clone();
         let db_name = self.db_name.clone();
         tokio::task::spawn_blocking(move || {
-            let guard = conn
-                .lock()
-                .map_err(|_| DbError::ConnectionLost("Oracle session lock poisoned".into()))?;
-            let sql = "SELECT USERNAME FROM ALL_USERS ORDER BY USERNAME";
-            let cursor = guard
-                .query(sql, &[])
-                .map_err(|e| DbError::QueryError(StructuredDbError::new(e.to_string())))?;
-
-            let mut out = Vec::new();
-            for row_res in cursor {
-                let row = row_res
+            with_catalog_conn(&cat, &params, |guard| {
+                let sql = "SELECT USERNAME FROM ALL_USERS ORDER BY USERNAME";
+                let cursor = guard
+                    .query(sql, &[])
                     .map_err(|e| DbError::QueryError(StructuredDbError::new(e.to_string())))?;
-                if let Ok(Some(owner)) = row.get::<Option<String>>(0) {
-                    let is_system = SYSTEM_SCHEMAS.contains(&owner.as_str());
-                    out.push(NamespaceInfo {
-                        database: db_name.clone(),
-                        name: owner,
-                        is_system,
-                    });
+
+                let mut out = Vec::new();
+                for row_res in cursor {
+                    let row = row_res
+                        .map_err(|e| DbError::QueryError(StructuredDbError::new(e.to_string())))?;
+                    if let Ok(Some(owner)) = row.get::<Option<String>>(0) {
+                        let is_system = SYSTEM_SCHEMAS.contains(&owner.as_str());
+                        out.push(NamespaceInfo {
+                            database: db_name.clone(),
+                            name: owner,
+                            is_system,
+                        });
+                    }
                 }
-            }
-            Ok(out)
+                Ok(out)
+            })
         })
         .await
         .map_err(|e| DbError::QueryError(StructuredDbError::new(e.to_string())))?
     }
 
     async fn list_tables(&self, _database: &str, namespace: &str) -> DbResult<Vec<TableInfo>> {
-        let conn = self.conn.clone();
+        let cat = self.catalog_conn.clone();
+        let params = self.catalog_params.clone();
         let db_name = self.db_name.clone();
         let owner = if namespace.trim().is_empty() {
             self.current_schema.lock().ok().map(|g| g.clone()).unwrap_or_default()
@@ -87,80 +109,79 @@ impl CatalogProvider for OracleSession {
         };
 
         tokio::task::spawn_blocking(move || {
-            let guard = conn
-                .lock()
-                .map_err(|_| DbError::ConnectionLost("Oracle session lock poisoned".into()))?;
-            let sql = "SELECT OBJECT_NAME, OBJECT_TYPE FROM ALL_OBJECTS \
-                       WHERE OWNER = :1 AND OBJECT_TYPE IN ('TABLE', 'VIEW', 'MATERIALIZED VIEW') \
-                       ORDER BY OBJECT_NAME";
-            let cursor = guard
-                .query(sql, &[&owner])
-                .map_err(|e| DbError::QueryError(StructuredDbError::new(e.to_string())))?;
-
-            let mut out = Vec::new();
-            for row_res in cursor {
-                let row = row_res
+            with_catalog_conn(&cat, &params, |guard| {
+                let sql = "SELECT OBJECT_NAME, OBJECT_TYPE FROM ALL_OBJECTS \
+                           WHERE OWNER = :1 AND OBJECT_TYPE IN ('TABLE', 'VIEW', 'MATERIALIZED VIEW') \
+                           ORDER BY OBJECT_NAME";
+                let cursor = guard
+                    .query(sql, &[&owner])
                     .map_err(|e| DbError::QueryError(StructuredDbError::new(e.to_string())))?;
-                let name = row.get::<Option<String>>(0).ok().flatten().unwrap_or_default();
-                let obj_type = row.get::<Option<String>>(1).ok().flatten().unwrap_or_default();
-                let kind = match obj_type.as_str() {
-                    "VIEW" => TableKind::View,
-                    "MATERIALIZED VIEW" => TableKind::MaterializedView,
-                    _ => TableKind::Table,
-                };
-                out.push(TableInfo {
-                    database: db_name.clone(),
-                    namespace: owner.clone(),
-                    name,
-                    kind,
-                    estimated_rows: None,
-                    comment: None,
-                });
-            }
-            Ok(out)
+
+                let mut out = Vec::new();
+                for row_res in cursor {
+                    let row = row_res
+                        .map_err(|e| DbError::QueryError(StructuredDbError::new(e.to_string())))?;
+                    let name = row.get::<Option<String>>(0).ok().flatten().unwrap_or_default();
+                    let obj_type = row.get::<Option<String>>(1).ok().flatten().unwrap_or_default();
+                    let kind = match obj_type.as_str() {
+                        "VIEW" => TableKind::View,
+                        "MATERIALIZED VIEW" => TableKind::MaterializedView,
+                        _ => TableKind::Table,
+                    };
+                    out.push(TableInfo {
+                        database: db_name.clone(),
+                        namespace: owner.clone(),
+                        name,
+                        kind,
+                        estimated_rows: None,
+                        comment: None,
+                    });
+                }
+                Ok(out)
+            })
         })
         .await
         .map_err(|e| DbError::QueryError(StructuredDbError::new(e.to_string())))?
     }
 
     async fn list_routines(&self, _database: &str, namespace: &str) -> DbResult<Vec<RoutineInfo>> {
-        let conn = self.conn.clone();
+        let cat = self.catalog_conn.clone();
+        let params = self.catalog_params.clone();
         let db_name = self.db_name.clone();
         let owner = namespace.trim().to_string();
 
         tokio::task::spawn_blocking(move || {
-            let guard = conn
-                .lock()
-                .map_err(|_| DbError::ConnectionLost("Oracle session lock poisoned".into()))?;
-            let sql = "SELECT OBJECT_NAME, OBJECT_TYPE FROM ALL_PROCEDURES \
-                       WHERE OWNER = :1 AND OBJECT_TYPE IN ('FUNCTION', 'PROCEDURE') \
-                       AND PROCEDURE_NAME IS NULL \
-                       ORDER BY OBJECT_NAME";
-            let cursor = guard
-                .query(sql, &[&owner])
-                .map_err(|e| DbError::QueryError(StructuredDbError::new(e.to_string())))?;
-
-            let mut out = Vec::new();
-            for row_res in cursor {
-                let row = row_res
+            with_catalog_conn(&cat, &params, |guard| {
+                let sql = "SELECT OBJECT_NAME, OBJECT_TYPE FROM ALL_PROCEDURES \
+                           WHERE OWNER = :1 AND OBJECT_TYPE IN ('FUNCTION', 'PROCEDURE') \
+                           AND PROCEDURE_NAME IS NULL \
+                           ORDER BY OBJECT_NAME";
+                let cursor = guard
+                    .query(sql, &[&owner])
                     .map_err(|e| DbError::QueryError(StructuredDbError::new(e.to_string())))?;
-                let name = row.get::<Option<String>>(0).ok().flatten().unwrap_or_default();
-                let kind_str = row.get::<Option<String>>(1).ok().flatten().unwrap_or_default();
-                let kind = if kind_str == "PROCEDURE" {
-                    RoutineKind::Procedure
-                } else {
-                    RoutineKind::Function
-                };
-                out.push(RoutineInfo {
-                    database: db_name.clone(),
-                    namespace: owner.clone(),
-                    name,
-                    kind,
-                    return_type: None,
-                    arguments: None,
-                });
-            }
-            Ok(out)
+
+                let mut out = Vec::new();
+                for row_res in cursor {
+                    let row = row_res
+                        .map_err(|e| DbError::QueryError(StructuredDbError::new(e.to_string())))?;
+                    let name = row.get::<Option<String>>(0).ok().flatten().unwrap_or_default();
+                    let kind_str = row.get::<Option<String>>(1).ok().flatten().unwrap_or_default();
+                    let kind = if kind_str == "PROCEDURE" {
+                        RoutineKind::Procedure
+                    } else {
+                        RoutineKind::Function
+                    };
+                    out.push(RoutineInfo {
+                        database: db_name.clone(),
+                        namespace: owner.clone(),
+                        name,
+                        kind,
+                        return_type: None,
+                        arguments: None,
+                    });
+                }
+                Ok(out)
+            })
         })
         .await
         .map_err(|e| DbError::QueryError(StructuredDbError::new(e.to_string())))?
@@ -172,7 +193,8 @@ impl CatalogProvider for OracleSession {
         namespace: &str,
         table: &str,
     ) -> DbResult<TableDetails> {
-        let conn = self.conn.clone();
+        let cat = self.catalog_conn.clone();
+        let params = self.catalog_params.clone();
         let owner = if namespace.trim().is_empty() {
             self.current_schema.lock().ok().map(|g| g.clone()).unwrap_or_default()
         } else {
@@ -181,9 +203,7 @@ impl CatalogProvider for OracleSession {
         let table_name = table.trim().to_string();
 
         tokio::task::spawn_blocking(move || {
-            let guard = conn
-                .lock()
-                .map_err(|_| DbError::ConnectionLost("Oracle session lock poisoned".into()))?;
+            with_catalog_conn(&cat, &params, |guard| {
 
             // 1. Fetch constraints once (PK + UNIQUE + CHECK + FK targets) without
             // expensive 4-way ALL_CONSTRAINTS self-joins.
@@ -400,6 +420,7 @@ impl CatalogProvider for OracleSession {
                 constraints,
                 triggers,
                 ddl: None,
+            })
             })
         })
         .await

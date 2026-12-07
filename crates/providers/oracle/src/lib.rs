@@ -76,20 +76,16 @@ impl DatabaseProvider for OracleProvider {
         let timeout_secs = config.connect_timeout_secs.max(5);
         let read_only = config.read_only;
 
+        let catalog_params = OracleConnectParams {
+            connect_str: connect_str.clone(),
+            user: user.clone(),
+            password: password.clone(),
+            timeout_secs,
+        };
+
         let (conn, server_version, db_name, current_schema) =
             tokio::task::spawn_blocking(move || -> DbResult<_> {
-                let mut ora_cfg = Config::default()
-                    .set_connect_string(&connect_str)
-                    .map_err(|e| DbError::ConnectionFailed(e.to_string()))?
-                    .set_transport_connect_timeout(Some(Duration::from_secs(timeout_secs)));
-                if !user.is_empty() {
-                    ora_cfg = ora_cfg.set_user(&user);
-                }
-                if !password.is_empty() {
-                    ora_cfg = ora_cfg.set_password(&password);
-                }
-
-                let conn = oracledb::connect(ora_cfg).map_err(map_connect_error)?;
+                let conn = open_oracle_conn(&connect_str, &user, &password, timeout_secs)?;
                 if read_only {
                     let _ = conn.execute("SET TRANSACTION READ ONLY", &[]);
                 }
@@ -120,6 +116,8 @@ impl DatabaseProvider for OracleProvider {
 
         Ok(Arc::new(OracleSession {
             conn: Arc::new(Mutex::new(conn)),
+            catalog_conn: Arc::new(Mutex::new(None)),
+            catalog_params,
             server_version,
             db_name,
             current_schema: Arc::new(Mutex::new(current_schema)),
@@ -128,8 +126,39 @@ impl DatabaseProvider for OracleProvider {
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct OracleConnectParams {
+    pub(crate) connect_str: String,
+    pub(crate) user: String,
+    pub(crate) password: String,
+    pub(crate) timeout_secs: u64,
+}
+
+pub(crate) fn open_oracle_conn(
+    connect_str: &str,
+    user: &str,
+    password: &str,
+    timeout_secs: u64,
+) -> DbResult<Connection> {
+    let mut ora_cfg = Config::default()
+        .set_connect_string(connect_str)
+        .map_err(|e| DbError::ConnectionFailed(e.to_string()))?
+        .set_transport_connect_timeout(Some(Duration::from_secs(timeout_secs)));
+    if !user.is_empty() {
+        ora_cfg = ora_cfg.set_user(user);
+    }
+    if !password.is_empty() {
+        ora_cfg = ora_cfg.set_password(password);
+    }
+    oracledb::connect(ora_cfg).map_err(map_connect_error)
+}
+
 pub struct OracleSession {
     pub(crate) conn: Arc<Mutex<Connection>>,
+    /// Dedicated lazy connection for catalog/prefetch queries so background metadata
+    /// introspection never blocks user SQL queries on `self.conn`.
+    pub(crate) catalog_conn: Arc<Mutex<Option<Connection>>>,
+    pub(crate) catalog_params: OracleConnectParams,
     server_version: String,
     pub(crate) db_name: String,
     pub(crate) current_schema: Arc<Mutex<String>>,
@@ -199,7 +228,6 @@ impl DatabaseSession for OracleSession {
         let max_rows = options.max_rows.unwrap_or(usize::MAX);
 
         tokio::task::spawn_blocking(move || {
-            let started = Instant::now();
             let guard = match conn.lock() {
                 Ok(g) => g,
                 Err(_) => {
@@ -209,6 +237,7 @@ impl DatabaseSession for OracleSession {
                     return;
                 }
             };
+            let started = Instant::now();
 
             let is_query = is_row_producing_oracle_sql(&sql_trimmed);
             if is_query {
@@ -369,9 +398,15 @@ impl DatabaseSession for OracleSession {
 
     async fn close(&self) -> DbResult<()> {
         let conn = self.conn.clone();
+        let cat = self.catalog_conn.clone();
         let _ = tokio::task::spawn_blocking(move || {
             if let Ok(mut guard) = conn.lock() {
                 let _ = guard.close();
+            }
+            if let Ok(mut cguard) = cat.lock()
+                && let Some(mut c) = cguard.take()
+            {
+                let _ = c.close();
             }
         })
         .await;
