@@ -604,6 +604,7 @@ impl DbmngWorkspace {
                 .min(workspace.tabs.len().saturating_sub(1));
         }
 
+        window.focus(&workspace.focus_handle, cx);
         workspace
     }
 
@@ -8567,10 +8568,10 @@ impl Render for DbmngWorkspace {
 }
 
 pub fn bind_workspace_keys(cx: &mut App) {
-    // Bind globally (`None`) AND inside `Some("Input")` so workspace shortcuts (especially
-    // `cmd-enter` / `ctrl-enter` and `cmd-k`) win even when focus is inside the SQL editor
-    // where `gpui-base` otherwise intercepts `cmd-enter` / `ctrl-enter`.
-    for context in [None, Some("Input")] {
+    // Bind globally (`None`) AND inside `Input` / `Editor` / `DataTable` so workspace
+    // shortcuts (e.g. `ctrl-k`, `cmd-k`, `ctrl-enter`, `cmd-enter`) win even when focus
+    // is inside the SQL editor (where `Editor` otherwise intercepts `ctrl-k` / `ctrl-enter`).
+    for context in [None, Some("Input"), Some("Editor"), Some("DataTable")] {
         cx.bind_keys([
             KeyBinding::new("ctrl-enter", RunStatement, context),
             KeyBinding::new("cmd-enter", RunStatement, context),
