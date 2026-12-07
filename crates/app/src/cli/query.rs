@@ -1,4 +1,4 @@
-use std::io::{self, IsTerminal, Read, Write};
+use std::io::{self, BufWriter, IsTerminal, Read, Write};
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -184,19 +184,16 @@ pub fn run(args: &[String]) -> ExitCode {
                         }
                     }
                     OutputFormat::Jsonl => {
-                        let mut stdout = io::stdout().lock();
+                        let mut out = BufWriter::new(io::stdout().lock());
                         for row in batch {
                             let obj = row_to_json(&columns, &row);
-                            if writeln!(
-                                stdout,
-                                "{}",
-                                serde_json::to_string(&obj).unwrap_or_default()
-                            )
-                            .is_err()
+                            if serde_json::to_writer(&mut out, &obj).is_err()
+                                || out.write_all(b"\n").is_err()
                             {
                                 break;
                             }
                         }
+                        let _ = out.flush();
                     }
                     OutputFormat::Json => {
                         for row in batch {

@@ -1,4 +1,4 @@
-use std::io::{self, Write};
+use std::io::{self, BufWriter, Write};
 
 use dbmng_database::{ColumnMeta, DbValue};
 use serde_json::{Map, Value};
@@ -83,33 +83,43 @@ pub fn print_table(headers: &[String], rows: &[Vec<String>]) {
         }
     }
 
-    let mut stdout = io::stdout().lock();
-    let format_row = |cells: &[String]| -> String {
-        cells
-            .iter()
-            .enumerate()
-            .map(|(i, c)| {
-                let w = widths.get(i).copied().unwrap_or(0);
-                let clipped = if c.chars().count() > 80 {
-                    let s: String = c.chars().take(79).collect();
-                    format!("{s}…")
-                } else {
-                    c.clone()
-                };
-                format!("{clipped:<w$}")
-            })
-            .collect::<Vec<_>>()
-            .join(" | ")
+    let mut out = BufWriter::new(io::stdout().lock());
+    let write_row = |out: &mut BufWriter<io::StdoutLock<'_>>, cells: &[String]| -> io::Result<()> {
+        for (i, c) in cells.iter().enumerate() {
+            if i > 0 {
+                out.write_all(b" | ")?;
+            }
+            let w = widths.get(i).copied().unwrap_or(0);
+            let char_len = c.chars().count();
+            if char_len > 80 {
+                for ch in c.chars().take(79) {
+                    write!(out, "{ch}")?;
+                }
+                out.write_all("…".as_bytes())?;
+            } else {
+                out.write_all(c.as_bytes())?;
+                for _ in char_len..w {
+                    out.write_all(b" ")?;
+                }
+            }
+        }
+        out.write_all(b"\n")
     };
 
-    let _ = writeln!(stdout, "{}", format_row(headers));
-    let sep: String = widths
-        .iter()
-        .map(|w| "-".repeat(*w))
-        .collect::<Vec<_>>()
-        .join("-+-");
-    let _ = writeln!(stdout, "{sep}");
-    for row in rows {
-        let _ = writeln!(stdout, "{}", format_row(row));
+    let _ = write_row(&mut out, headers);
+    for (i, &w) in widths.iter().enumerate() {
+        if i > 0 {
+            let _ = out.write_all(b"-+-");
+        }
+        for _ in 0..w {
+            let _ = out.write_all(b"-");
+        }
     }
+    let _ = out.write_all(b"\n");
+    for row in rows {
+        if write_row(&mut out, row).is_err() {
+            break;
+        }
+    }
+    let _ = out.flush();
 }

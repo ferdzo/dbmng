@@ -13,14 +13,12 @@ pub fn next_arg<'a>(args: &'a [String], i: usize, flag: &str) -> Result<&'a str,
     })
 }
 
-/// Run an async CLI command on a lightweight 2-thread Tokio runtime.
+/// Run an async CLI command on a single-threaded Tokio runtime (zero extra worker threads).
 pub fn run_async<F>(fut: F) -> ExitCode
 where
     F: Future<Output = ExitCode>,
 {
-    match tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .thread_name("dbmng-cli")
+    match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
     {
