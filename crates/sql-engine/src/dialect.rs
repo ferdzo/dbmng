@@ -12,6 +12,7 @@ pub fn sqlparser_dialect(engine: DatabaseEngine) -> Box<dyn Dialect> {
         DatabaseEngine::Sqlite => Box::new(SQLiteDialect {}),
         DatabaseEngine::ClickHouse => Box::new(ClickHouseDialect {}),
         DatabaseEngine::Mssql => Box::new(MsSqlDialect {}),
+        DatabaseEngine::Oracle => Box::new(sqlparser::dialect::AnsiDialect {}),
         DatabaseEngine::Redis | DatabaseEngine::Valkey => Box::new(PostgreSqlDialect {}),
     }
 }
@@ -49,6 +50,7 @@ pub fn is_keyword(word: &str, engine: DatabaseEngine) -> bool {
             DatabaseEngine::Sqlite => SQLITE_KEYWORDS.contains(&upper.as_str()),
             DatabaseEngine::ClickHouse => CLICKHOUSE_KEYWORDS.contains(&upper.as_str()),
             DatabaseEngine::Mssql => MSSQL_KEYWORDS.contains(&upper.as_str()),
+            DatabaseEngine::Oracle => ORACLE_KEYWORDS.contains(&upper.as_str()),
             DatabaseEngine::Redis | DatabaseEngine::Valkey => false,
         }
 }
@@ -68,6 +70,7 @@ pub fn keywords_for(engine: DatabaseEngine) -> Vec<&'static str> {
         DatabaseEngine::Sqlite => list.extend_from_slice(SQLITE_KEYWORDS),
         DatabaseEngine::ClickHouse => list.extend_from_slice(CLICKHOUSE_KEYWORDS),
         DatabaseEngine::Mssql => list.extend_from_slice(MSSQL_KEYWORDS),
+        DatabaseEngine::Oracle => list.extend_from_slice(ORACLE_KEYWORDS),
         DatabaseEngine::Redis | DatabaseEngine::Valkey => {}
     }
     list
@@ -88,6 +91,7 @@ pub fn functions_for(engine: DatabaseEngine) -> Vec<(&'static str, &'static str)
         DatabaseEngine::Sqlite => list.extend_from_slice(SQLITE_FUNCTIONS),
         DatabaseEngine::ClickHouse => list.extend_from_slice(CLICKHOUSE_FUNCTIONS),
         DatabaseEngine::Mssql => list.extend_from_slice(MSSQL_FUNCTIONS),
+        DatabaseEngine::Oracle => list.extend_from_slice(ORACLE_FUNCTIONS),
         DatabaseEngine::Redis | DatabaseEngine::Valkey => {}
     }
     list
@@ -324,4 +328,25 @@ const REDIS_COMMANDS: &[&str] = &[
     "ZADD", "ZREM", "ZRANGE", "ZREVRANGE", "ZSCORE", "ZCARD", "ZSCAN", "XADD", "XRANGE",
     "XREVRANGE", "XLEN", "INFO", "DBSIZE", "PING", "SELECT", "MEMORY", "OBJECT", "CONFIG",
     "WITHSCORES", "MATCH", "COUNT", "NX", "XX", "EX", "PX",
+];
+
+const ORACLE_KEYWORDS: &[&str] = &[
+    "DUAL", "ROWNUM", "ROWID", "SYSDATE", "SYSTIMESTAMP", "VARCHAR2", "NVARCHAR2", "NUMBER",
+    "CLOB", "NCLOB", "BLOB", "RAW", "CONNECT", "START", "PRIOR", "LEVEL", "MINUS", "MERGE",
+    "MATCHED", "FETCH", "NEXT", "ROWS", "ONLY", "DECODE", "NVL", "NVL2", "SEQUENCE", "NEXTVAL",
+    "CURRVAL", "SYNONYM", "PACKAGE", "BODY", "PRAGMA", "BULK", "COLLECT", "RETURNING",
+];
+
+const ORACLE_FUNCTIONS: &[(&str, &str)] = &[
+    ("SYSDATE", "SYSDATE -> DATE"),
+    ("SYSTIMESTAMP", "SYSTIMESTAMP -> TIMESTAMP WITH TIME ZONE"),
+    ("NVL", "NVL(expr1, expr2)"),
+    ("NVL2", "NVL2(expr1, expr2, expr3)"),
+    ("DECODE", "DECODE(expr, search, result, ...)"),
+    ("TO_CHAR", "TO_CHAR(value, format) -> VARCHAR2"),
+    ("TO_DATE", "TO_DATE(str, format) -> DATE"),
+    ("TO_TIMESTAMP", "TO_TIMESTAMP(str, format) -> TIMESTAMP"),
+    ("LISTAGG", "LISTAGG(col, delim) WITHIN GROUP (ORDER BY ...)"),
+    ("SYS_CONTEXT", "SYS_CONTEXT(namespace, parameter) -> VARCHAR2"),
+    ("REGEXP_LIKE", "REGEXP_LIKE(src, pattern) -> BOOLEAN"),
 ];

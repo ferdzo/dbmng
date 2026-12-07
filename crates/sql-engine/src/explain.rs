@@ -38,6 +38,7 @@ pub fn build_explain_sql(
         }
         DatabaseEngine::Sqlite => Ok(format!("EXPLAIN QUERY PLAN {trimmed}")),
         DatabaseEngine::ClickHouse => Ok(format!("EXPLAIN PLAN {trimmed}")),
+        DatabaseEngine::Oracle => Ok(format!("EXPLAIN PLAN FOR {trimmed}")),
         other => Err(format!(
             "EXPLAIN is not supported for {}.",
             other.display_name()

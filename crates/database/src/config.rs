@@ -17,6 +17,7 @@ pub enum DatabaseEngine {
     Mssql,
     Redis,
     Valkey,
+    Oracle,
 }
 
 impl DatabaseEngine {
@@ -32,6 +33,7 @@ impl DatabaseEngine {
             DatabaseEngine::Mssql => "SQL Server",
             DatabaseEngine::Redis => "Redis",
             DatabaseEngine::Valkey => "Valkey",
+            DatabaseEngine::Oracle => "Oracle",
         }
     }
 
@@ -45,6 +47,7 @@ impl DatabaseEngine {
             DatabaseEngine::ClickHouse => 8123,
             DatabaseEngine::Mssql => 1433,
             DatabaseEngine::Redis | DatabaseEngine::Valkey => 6379,
+            DatabaseEngine::Oracle => 1521,
         }
     }
 
@@ -61,7 +64,10 @@ impl DatabaseEngine {
 
     pub fn quote_identifier(&self, ident: &str) -> String {
         match self {
-            DatabaseEngine::Postgres | DatabaseEngine::Sqlite | DatabaseEngine::CockroachDb => {
+            DatabaseEngine::Postgres
+            | DatabaseEngine::Sqlite
+            | DatabaseEngine::CockroachDb
+            | DatabaseEngine::Oracle => {
                 format!("\"{}\"", ident.replace('"', "\"\""))
             }
             DatabaseEngine::Redis | DatabaseEngine::Valkey => {

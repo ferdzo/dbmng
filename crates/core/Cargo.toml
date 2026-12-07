@@ -15,6 +15,7 @@ dbmng-tidb.workspace = true
 dbmng-clickhouse.workspace = true
 dbmng-mssql.workspace = true
 dbmng-redis.workspace = true
+dbmng-oracle.workspace = true
 dbmng-sql-engine.workspace = true
 dbmng-storage.workspace = true
 

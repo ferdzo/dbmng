@@ -12,6 +12,7 @@ const CLICKHOUSE_SVG: &[u8] = include_bytes!("../assets/engines/clickhouse.svg")
 const MSSQL_SVG: &[u8] = include_bytes!("../assets/engines/mssql.svg");
 const REDIS_SVG: &[u8] = include_bytes!("../assets/engines/redis.svg");
 const VALKEY_SVG: &[u8] = include_bytes!("../assets/engines/valkey.svg");
+const ORACLE_SVG: &[u8] = include_bytes!("../assets/engines/oracle.svg");
 
 /// Combined asset source bundling local database engine SVGs alongside
 /// `gpui-kit`'s Lucide icon catalog (`AllAssets`).
@@ -30,6 +31,7 @@ impl AssetSource for DbmngAssets {
             "engines/mssql.svg" => Ok(Some(Cow::Borrowed(MSSQL_SVG))),
             "engines/redis.svg" => Ok(Some(Cow::Borrowed(REDIS_SVG))),
             "engines/valkey.svg" => Ok(Some(Cow::Borrowed(VALKEY_SVG))),
+            "engines/oracle.svg" => Ok(Some(Cow::Borrowed(ORACLE_SVG))),
             _ => gpui_kit::assets::AllAssets.load(path),
         }
     }
@@ -47,6 +49,7 @@ impl AssetSource for DbmngAssets {
                 "engines/mssql.svg".into(),
                 "engines/redis.svg".into(),
                 "engines/valkey.svg".into(),
+                "engines/oracle.svg".into(),
             ]);
         }
         gpui_kit::assets::AllAssets.list(path)

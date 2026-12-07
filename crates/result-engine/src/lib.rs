@@ -413,7 +413,7 @@ pub fn build_table_browse_query(
     } else if engine == DatabaseEngine::Mssql {
         sql.push_str(" ORDER BY (SELECT NULL)");
     }
-    if engine == DatabaseEngine::Mssql {
+    if matches!(engine, DatabaseEngine::Mssql | DatabaseEngine::Oracle) {
         sql.push_str(&format!(" OFFSET {offset} ROWS FETCH NEXT {limit} ROWS ONLY"));
     } else {
         sql.push_str(&format!(" LIMIT {limit} OFFSET {offset}"));
