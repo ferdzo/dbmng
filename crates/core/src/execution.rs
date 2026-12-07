@@ -9,7 +9,51 @@ use dbmng_storage::LocalStore;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use crate::{ActiveExecution, CoreError, CoreResult, ExecutionId, ManagedSession};
+use crate::{ActiveExecution, CoreError, CoreResult, DbmngCore, ExecutionId, ManagedSession, SessionId};
+
+impl DbmngCore {
+    /// Execute one or more SQL statements on `session_id`, streaming events with bounded
+    /// backpressure. Automatically cancels the server-side query if the returned
+    /// `ExecutionStream` is dropped early.
+    pub async fn execute_sql(
+        &self,
+        session_id: SessionId,
+        sql: &str,
+        options: QueryOptions,
+    ) -> CoreResult<ExecutionStream> {
+        let managed = self.managed_session(session_id)?;
+        spawn_sql_execution(
+            managed,
+            sql,
+            options,
+            Arc::clone(&self.store),
+            Arc::clone(&self.active_executions),
+        )
+    }
+
+    /// Cancel an in-flight execution by ID.
+    pub async fn cancel(&self, execution_id: ExecutionId) -> CoreResult<()> {
+        let entry = {
+            let map = self
+                .active_executions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            map.get(&execution_id).cloned()
+        };
+        if let Some(entry) = entry {
+            entry.cancel_flag.store(true, Ordering::SeqCst);
+            let canceller = entry
+                .canceller
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if let Some(c) = canceller {
+                let _ = c.cancel().await;
+            }
+        }
+        Ok(())
+    }
+}
 
 /// High-level execution events streamed from `DbmngCore::execute_sql`.
 #[derive(Debug, Clone)]
