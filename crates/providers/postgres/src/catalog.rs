@@ -1,6 +1,6 @@
 use dbmng_database::{
     ColumnInfo, ConstraintInfo, DatabaseInfo, DbResult, ForeignKeyInfo, IndexInfo, NamespaceInfo,
-    RoutineInfo, RoutineKind, TableDetails, TableInfo, TableKind,
+    RoutineInfo, RoutineKind, TableDetails, TableInfo, TableKind, TriggerInfo,
 };
 use tokio_postgres::Client;
 
@@ -327,13 +327,82 @@ pub async fn get_table_details(
 
     let ddl = fetch_postgres_view_ddl(client, namespace, table).await;
 
+    let triggers = fetch_postgres_triggers(client, namespace, table).await;
+
     Ok(TableDetails {
         columns,
         foreign_keys,
         indexes,
         constraints,
+        triggers,
         ddl,
     })
+}
+
+async fn fetch_postgres_triggers(
+    client: &Client,
+    namespace: &str,
+    table: &str,
+) -> Vec<TriggerInfo> {
+    let Ok(rows) = client
+        .query(
+            "SELECT
+                t.tgname,
+                t.tgtype::int4,
+                t.tgenabled::text,
+                pg_catalog.pg_get_triggerdef(t.oid)
+             FROM pg_catalog.pg_trigger t
+             JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = $1
+               AND c.relname = $2
+               AND NOT t.tgisinternal
+             ORDER BY t.tgname",
+            &[&namespace, &table],
+        )
+        .await
+    else {
+        return Vec::new();
+    };
+
+    rows.into_iter()
+        .map(|r| {
+            let name: String = r.get(0);
+            let tgtype: i32 = r.get(1);
+            let enabled_code: String = r.get(2);
+            let definition: Option<String> = r.get(3);
+
+            let timing = if (tgtype & 2) != 0 {
+                Some("BEFORE".to_string())
+            } else if (tgtype & 64) != 0 {
+                Some("INSTEAD OF".to_string())
+            } else {
+                Some("AFTER".to_string())
+            };
+
+            let mut events = Vec::new();
+            if (tgtype & 4) != 0 {
+                events.push("INSERT".to_string());
+            }
+            if (tgtype & 8) != 0 {
+                events.push("DELETE".to_string());
+            }
+            if (tgtype & 16) != 0 {
+                events.push("UPDATE".to_string());
+            }
+            if (tgtype & 32) != 0 {
+                events.push("TRUNCATE".to_string());
+            }
+
+            TriggerInfo {
+                name,
+                timing,
+                events,
+                enabled: enabled_code != "D",
+                definition,
+            }
+        })
+        .collect()
 }
 
 /// Only views and materialized views need a server query (`pg_get_viewdef`); regular table DDL

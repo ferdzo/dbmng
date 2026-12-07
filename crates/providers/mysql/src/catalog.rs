@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use dbmng_database::{
     ColumnInfo, ConstraintInfo, DatabaseInfo, DbResult, ForeignKeyInfo, IndexInfo, NamespaceInfo,
-    RoutineInfo, RoutineKind, TableDetails, TableInfo, TableKind,
+    RoutineInfo, RoutineKind, TableDetails, TableInfo, TableKind, TriggerInfo,
 };
 use mysql_async::prelude::Queryable;
 use mysql_async::Conn;
@@ -284,11 +284,32 @@ pub async fn get_table_details(
             }
         });
 
+    let triggers: Vec<TriggerInfo> = conn
+        .exec::<(String, String, String, String), _, _>(
+            "SELECT TRIGGER_NAME, ACTION_TIMING, EVENT_MANIPULATION, ACTION_STATEMENT
+             FROM information_schema.TRIGGERS
+             WHERE EVENT_OBJECT_SCHEMA = ? AND EVENT_OBJECT_TABLE = ?
+             ORDER BY TRIGGER_NAME",
+            (schema, table),
+        )
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(name, timing, event, stmt)| TriggerInfo {
+            name,
+            timing: Some(timing),
+            events: vec![event],
+            enabled: true,
+            definition: Some(stmt),
+        })
+        .collect();
+
     Ok(TableDetails {
         columns,
         foreign_keys,
         indexes,
         constraints,
+        triggers,
         ddl,
     })
 }

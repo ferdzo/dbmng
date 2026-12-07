@@ -10,7 +10,7 @@ use dbmng_database::{
     DatabaseCapabilities, DatabaseEngine, DatabaseInfo, DatabaseProvider, DatabaseSession, DbError,
     DbResult, DbValue, ForeignKeyInfo, IndexInfo, NamespaceInfo, ProviderDescriptor,
     QueryCanceller, QueryEvent, QueryExecutionHandle, QueryOptions, RoutineInfo, SessionInfo,
-    StructuredDbError, TableDetails, TableInfo, TableKind, TransactionState,
+    StructuredDbError, TableDetails, TableInfo, TableKind, TransactionState, TriggerInfo,
 };
 use rusqlite::{types::ValueRef, Connection, InterruptHandle, OpenFlags};
 use tokio::sync::{mpsc, RwLock};
@@ -355,11 +355,48 @@ impl CatalogProvider for SqliteSession {
                 Some(ddl_parts.join("\n\n"))
             };
 
+            let mut triggers = Vec::new();
+            if let Ok(mut stmt) = guard.prepare(&format!(
+                "SELECT name, sql FROM {quoted_db}.sqlite_master WHERE tbl_name = ?1 AND type = 'trigger' ORDER BY name"
+            )) {
+                if let Ok(mut rows) = stmt.query([&tbl]) {
+                    while let Ok(Some(row)) = rows.next() {
+                        if let Ok(name) = row.get::<_, String>(0) {
+                            let sql = row.get::<_, Option<String>>(1).ok().flatten();
+                            let upper = sql.as_deref().unwrap_or("").to_ascii_uppercase();
+                            let timing = if upper.contains("INSTEAD OF") {
+                                Some("INSTEAD OF".to_string())
+                            } else if upper.contains("BEFORE") {
+                                Some("BEFORE".to_string())
+                            } else if upper.contains("AFTER") {
+                                Some("AFTER".to_string())
+                            } else {
+                                None
+                            };
+                            let mut events = Vec::new();
+                            for ev in ["INSERT", "UPDATE", "DELETE"] {
+                                if upper.contains(ev) {
+                                    events.push(ev.to_string());
+                                }
+                            }
+                            triggers.push(TriggerInfo {
+                                name,
+                                timing,
+                                events,
+                                enabled: true,
+                                definition: sql,
+                            });
+                        }
+                    }
+                }
+            }
+
             Ok(TableDetails {
                 columns,
                 indexes,
                 foreign_keys,
                 constraints: Vec::new(),
+                triggers,
                 ddl,
             })
         })

@@ -143,11 +143,31 @@ pub fn run(args: &[String]) -> ExitCode {
                 })
                 .collect();
             print_table(&headers, &rows);
+            if !details.triggers.is_empty() {
+                println!("\nTriggers:");
+                let trig_headers = ["trigger", "timing", "events", "status"]
+                    .map(str::to_string)
+                    .to_vec();
+                let trig_rows: Vec<Vec<String>> = details
+                    .triggers
+                    .iter()
+                    .map(|t| {
+                        vec![
+                            t.name.clone(),
+                            t.timing.clone().unwrap_or_default(),
+                            t.events.join(", "),
+                            if t.enabled { "ENABLED" } else { "DISABLED" }.to_string(),
+                        ]
+                    })
+                    .collect();
+                print_table(&trig_headers, &trig_rows);
+            }
             eprintln!(
-                "{} column(s), {} index(es), {} foreign key(s)",
+                "{} column(s), {} index(es), {} foreign key(s), {} trigger(s)",
                 details.columns.len(),
                 details.indexes.len(),
-                details.foreign_keys.len()
+                details.foreign_keys.len(),
+                details.triggers.len()
             );
         }
         ExitCode::SUCCESS

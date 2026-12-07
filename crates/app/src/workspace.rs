@@ -14,8 +14,9 @@ use dbmng_database::{
 };
 use dbmng_result_engine::{build_table_browse_query, ExecutionStatus, ExportFormat, ResultBuffer};
 use dbmng_sql_engine::{
-    build_explain_sql, detect_destructive_statements, diagnose, format_sql, quote_qualified,
-    split_statements, statement_at_cursor, DestructiveWarning, SqlDiagnostic,
+    build_explain_sql, detect_destructive_statements, diagnose, extract_variables, format_sql,
+    quote_qualified, resolve_table_aliases, split_statements, statement_at_cursor,
+    substitute_variables, DestructiveWarning, SqlDiagnostic,
 };
 use dbmng_storage::{
     AppPreferences, CredentialStore, LocalStore, PersistedTab, QueryHistoryEntry, SavedQuery,
@@ -335,6 +336,7 @@ enum InspectorSection {
     Columns,
     Keys,
     Indexes,
+    Triggers,
     Ddl,
 }
 
@@ -446,6 +448,9 @@ pub struct DbmngWorkspace {
     /// Tab index awaiting dirty-close confirmation.
     pending_close_tab: Option<usize>,
     pending_destructive_exec: Option<(Vec<String>, Vec<DestructiveWarning>)>,
+    pending_var_prompt: Option<(Vec<String>, Vec<String>)>,
+    var_prompt_inputs: Vec<(String, Entity<InputState>)>,
+    last_variable_values: HashMap<String, String>,
     status_message: Option<String>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -563,6 +568,9 @@ impl DbmngWorkspace {
             save_name_input,
             pending_close_tab: None,
             pending_destructive_exec: None,
+            pending_var_prompt: None,
+            var_prompt_inputs: Vec::new(),
+            last_variable_values: HashMap::new(),
             status_message: Some("Ready".into()),
             focus_handle,
             _subscriptions: vec![sub_sidebar_filter, sub_palette_input, sub_save_name],
@@ -2679,6 +2687,25 @@ impl DbmngWorkspace {
     /// execution stream (unifying read-only policy, history recording, and cancellation).
     fn execute_script(&mut self, statements: Vec<String>, cx: &mut Context<Self>) {
         let engine = self.active_engine();
+        let mut var_names = Vec::new();
+        for stmt in &statements {
+            for name in extract_variables(stmt, engine) {
+                if !var_names.contains(&name) {
+                    var_names.push(name);
+                }
+            }
+        }
+        if !var_names.is_empty() {
+            self.pending_var_prompt = Some((statements, var_names));
+            self.var_prompt_inputs.clear();
+            cx.notify();
+            return;
+        }
+        self.execute_script_after_vars(statements, cx);
+    }
+
+    fn execute_script_after_vars(&mut self, statements: Vec<String>, cx: &mut Context<Self>) {
+        let engine = self.active_engine();
         let warnings = detect_destructive_statements(&statements, engine);
         if !warnings.is_empty() {
             self.pending_destructive_exec = Some((statements, warnings));
@@ -3244,6 +3271,109 @@ impl DbmngWorkspace {
         }
         self.status_message = Some("Deleted saved query.".into());
         cx.notify();
+    }
+
+    fn jump_to_foreign_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((conn_id, _, _, _)) = self.active_tab_session() else {
+            return;
+        };
+        let Some(tab) = self.tabs.get(self.active_tab_idx) else {
+            return;
+        };
+        let Some((row_ix, col_ix)) = tab.table.read(cx).selected_cell() else {
+            self.status_message = Some("Select a foreign-key cell first.".into());
+            cx.notify();
+            return;
+        };
+        if col_ix == 0 {
+            return;
+        }
+        let data_col = col_ix - 1;
+        let (col_name, cell_val, stmt_sql) = {
+            let tbl = tab.table.read(cx);
+            let buf = &tbl.delegate().buffer;
+            let Some(col) = buf.columns.get(data_col) else {
+                return;
+            };
+            let vis_row = buf.current_page_range().start + row_ix;
+            let Some(val) = buf.visible_row(vis_row).and_then(|r| r.get(data_col)) else {
+                return;
+            };
+            let sql = tab
+                .result_sets
+                .get(tab.active_result_set_idx)
+                .map(|rs| rs.sql.clone())
+                .unwrap_or_else(|| tab.editor.read(cx).value().to_string());
+            (col.name.clone(), val.clone(), sql)
+        };
+        if cell_val.is_null() {
+            self.status_message = Some("Selected foreign-key cell is NULL.".into());
+            cx.notify();
+            return;
+        }
+        let engine = self.active_engine();
+        let table_refs = resolve_table_aliases(&stmt_sql, engine);
+        let Some(live) = self.live_connections.get(&conn_id) else {
+            return;
+        };
+
+        let mut target: Option<(String, String, String)> = None;
+        for tr in &table_refs {
+            for fk in live.catalog.find_foreign_keys(tr.namespace.as_deref(), &tr.table) {
+                if let Some(pos) = fk
+                    .columns
+                    .iter()
+                    .position(|c| c.eq_ignore_ascii_case(&col_name))
+                    && let Some(ref_col) = fk.referenced_columns.get(pos)
+                {
+                    target = Some((
+                        fk.referenced_namespace.clone(),
+                        fk.referenced_table.clone(),
+                        ref_col.clone(),
+                    ));
+                    break;
+                }
+            }
+            if target.is_some() {
+                break;
+            }
+        }
+
+        let Some((ref_ns, ref_table, ref_col)) = target else {
+            self.status_message = Some(format!(
+                "No cached foreign key found for column '{col_name}'."
+            ));
+            cx.notify();
+            return;
+        };
+
+        let literal = match &cell_val {
+            dbmng_database::DbValue::Int16(n) => n.to_string(),
+            dbmng_database::DbValue::Int32(n) => n.to_string(),
+            dbmng_database::DbValue::Int64(n) => n.to_string(),
+            dbmng_database::DbValue::UInt64(n) => n.to_string(),
+            dbmng_database::DbValue::Float32(f) => f.to_string(),
+            dbmng_database::DbValue::Float64(f) => f.to_string(),
+            dbmng_database::DbValue::Decimal(d) => d.to_string(),
+            dbmng_database::DbValue::Bool(b) => if *b { "TRUE" } else { "FALSE" }.to_string(),
+            other => format!("'{}'", other.to_display_string().replace('\'', "''")),
+        };
+        let where_clause = format!("{} = {literal}", engine.quote_identifier(&ref_col));
+        let query = build_table_browse_query(
+            engine,
+            (!ref_ns.is_empty()).then_some(ref_ns.as_str()),
+            &ref_table,
+            100,
+            0,
+            None,
+            Some(&where_clause),
+        );
+        let tab_title = format!("{ref_table} ({ref_col}={})", cell_val.to_display_string());
+        self.add_tab(tab_title, query.clone(), window, cx);
+        if let Some(new_tab) = self.tabs.get_mut(self.active_tab_idx) {
+            new_tab.connection_id = Some(conn_id);
+        }
+        self.execute_sql(query, cx);
     }
 
     fn export_result(&mut self, format: ExportFormat, cx: &mut Context<Self>) {
@@ -6467,11 +6597,18 @@ impl DbmngWorkspace {
             .map(|c| c.name.clone())
             .unwrap_or_default();
 
-        let (col_count, key_count, idx_count) = insp
+        let (col_count, key_count, idx_count, trig_count) = insp
             .details
             .as_ref()
-            .map(|d| (d.columns.len(), d.foreign_keys.len() + d.constraints.len(), d.indexes.len()))
-            .unwrap_or((0, 0, 0));
+            .map(|d| {
+                (
+                    d.columns.len(),
+                    d.foreign_keys.len() + d.constraints.len(),
+                    d.indexes.len(),
+                    d.triggers.len(),
+                )
+            })
+            .unwrap_or((0, 0, 0, 0));
 
         let section_tab = |id: &'static str, label: String, target: InspectorSection| {
             let active = insp.section == target;
@@ -6969,6 +7106,96 @@ impl DbmngWorkspace {
                             .into_any_element()
                     }
                 }
+                InspectorSection::Triggers => {
+                    let triggers = insp
+                        .details
+                        .as_ref()
+                        .map(|d| d.triggers.clone())
+                        .unwrap_or_default();
+                    if triggers.is_empty() {
+                        div()
+                            .p_6()
+                            .text_size(px(12.0))
+                            .text_color(p.fg_muted)
+                            .child("No triggers defined on this table.")
+                            .into_any_element()
+                    } else {
+                        div()
+                            .id("insp-triggers-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scrollbar()
+                            .p_3()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .children(triggers.into_iter().enumerate().map(|(i, trig)| {
+                                let timing_events = match (&trig.timing, trig.events.is_empty()) {
+                                    (Some(t), false) => format!("{t} {}", trig.events.join(" OR ")),
+                                    (Some(t), true) => t.clone(),
+                                    (None, false) => trig.events.join(" OR "),
+                                    (None, true) => "Trigger".to_string(),
+                                };
+                                let status_label = if trig.enabled { "ENABLED" } else { "DISABLED" };
+                                let status_color = if trig.enabled { p.success } else { p.warning };
+                                div()
+                                    .id(("insp-trig-row", i))
+                                    .p_3()
+                                    .bg(p.panel)
+                                    .border_1()
+                                    .border_color(p.border_default)
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(6.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(12.0))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(p.fg_primary)
+                                                            .child(trig.name),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.0))
+                                                            .text_color(p.fg_muted)
+                                                            .child(timing_events),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(10.0))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(status_color)
+                                                    .child(status_label),
+                                            ),
+                                    )
+                                    .when_some(trig.definition, |el, def| {
+                                        el.child(
+                                            div()
+                                                .p_2()
+                                                .bg(p.editor)
+                                                .border_1()
+                                                .border_color(p.border_subtle)
+                                                .text_size(px(11.0))
+                                                .text_color(p.fg_secondary)
+                                                .child(def),
+                                        )
+                                    })
+                            }))
+                            .into_any_element()
+                    }
+                }
             }
         };
 
@@ -7029,6 +7256,11 @@ impl DbmngWorkspace {
                                 "insp-tab-idx",
                                 format!("Indexes ({idx_count})"),
                                 InspectorSection::Indexes,
+                            ))
+                            .child(section_tab(
+                                "insp-tab-triggers",
+                                format!("Triggers ({trig_count})"),
+                                InspectorSection::Triggers,
                             ))
                             .child(section_tab(
                                 "insp-tab-ddl",
@@ -7700,6 +7932,17 @@ impl DbmngWorkspace {
                                                     .with_priority(3),
                                                 )
                                             }),
+                                    )
+                                    .child(
+                                        Button::new("res-fk-jump")
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(IconName::ArrowRight)
+                                            .label("FK")
+                                            .tooltip("Jump to Referenced Foreign-Key Row")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.jump_to_foreign_key(window, cx);
+                                            })),
                                     )
                                     .child(
                                         Button::new("res-toggle-vv")
@@ -8813,6 +9056,130 @@ impl DbmngWorkspace {
             .into_any_element()
     }
 
+    fn render_var_prompt_modal(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.pending_var_prompt.is_none() || self.var_prompt_inputs.is_empty() {
+            return div().into_any_element();
+        }
+        let p = self.palette;
+        let inputs = self.var_prompt_inputs.clone();
+
+        div()
+            .id("var-prompt-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(gpui::black().opacity(0.45))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.pending_var_prompt = None;
+                this.var_prompt_inputs.clear();
+                this.restore_workspace_focus(window, cx);
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .id("var-prompt-dialog")
+                    .w(px(420.0))
+                    .bg(p.elevated)
+                    .border_1()
+                    .border_color(p.border_strong)
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.fg_primary)
+                            .child("Query Parameters"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .max_h(px(240.0))
+                            .overflow_y_scrollbar()
+                            .children(inputs.into_iter().enumerate().map(|(i, (name, input))| {
+                                div()
+                                    .id(("var-prompt-row", i))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(4.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(p.fg_secondary)
+                                            .child(name),
+                                    )
+                                    .child(Input::new(&input).small())
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                Button::new("var-prompt-cancel")
+                                    .ghost()
+                                    .small()
+                                    .label("Cancel")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.pending_var_prompt = None;
+                                        this.var_prompt_inputs.clear();
+                                        this.restore_workspace_focus(window, cx);
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("var-prompt-run")
+                                    .focusable()
+                                    .h(px(28.0))
+                                    .px(px(12.0))
+                                    .bg(p.accent)
+                                    .hover(|s| s.bg(p.accent.opacity(0.9)))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(gpui::white())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        let Some((stmts, _)) = this.pending_var_prompt.take() else {
+                                            return;
+                                        };
+                                        let mut values = HashMap::new();
+                                        for (name, input) in this.var_prompt_inputs.drain(..) {
+                                            let val = input.read(cx).value().to_string();
+                                            this.last_variable_values
+                                                .insert(name.clone(), val.clone());
+                                            values.insert(name, val);
+                                        }
+                                        let engine = this.active_engine();
+                                        let substituted: Vec<String> = stmts
+                                            .into_iter()
+                                            .map(|s| {
+                                                substitute_variables(&s, &values, engine)
+                                                    .unwrap_or(s)
+                                            })
+                                            .collect();
+                                        this.restore_workspace_focus(window, cx);
+                                        this.execute_script_after_vars(substituted, cx);
+                                    }))
+                                    .child("Run"),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
         let active_live = self
@@ -8939,7 +9306,29 @@ impl DbmngWorkspace {
 }
 
 impl Render for DbmngWorkspace {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some((_, ref names)) = self.pending_var_prompt
+            && self.var_prompt_inputs.is_empty()
+        {
+            for name in names {
+                let default_val = self
+                    .last_variable_values
+                    .get(name)
+                    .cloned()
+                    .unwrap_or_default();
+                let placeholder = format!("Value for {name}...");
+                let input = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder(placeholder)
+                        .default_value(default_val)
+                });
+                self.var_prompt_inputs.push((name.clone(), input));
+            }
+            if let Some((_, first)) = self.var_prompt_inputs.first() {
+                let fh = first.read(cx).focus_handle(cx);
+                window.focus(&fh, cx);
+            }
+        }
         let p = self.palette;
 
         window_border()
@@ -8967,6 +9356,11 @@ impl Render for DbmngWorkspace {
             .on_action(cx.listener(|this, _: &CancelQuery, window, cx| {
                 if this.save_dialog_tab.is_some() {
                     this.save_dialog_tab = None;
+                    this.restore_workspace_focus(window, cx);
+                    cx.notify();
+                } else if this.pending_var_prompt.is_some() {
+                    this.pending_var_prompt = None;
+                    this.var_prompt_inputs.clear();
                     this.restore_workspace_focus(window, cx);
                     cx.notify();
                 } else if this.pending_destructive_exec.is_some() {
@@ -9011,6 +9405,11 @@ impl Render for DbmngWorkspace {
                 // if only a single empty clean tab remains, close the app window.
                 if this.save_dialog_tab.is_some() {
                     this.save_dialog_tab = None;
+                    this.restore_workspace_focus(window, cx);
+                    cx.notify();
+                } else if this.pending_var_prompt.is_some() {
+                    this.pending_var_prompt = None;
+                    this.var_prompt_inputs.clear();
                     this.restore_workspace_focus(window, cx);
                     cx.notify();
                 } else if this.pending_destructive_exec.is_some() {
@@ -9175,6 +9574,9 @@ impl Render for DbmngWorkspace {
             })
             .when(self.pending_destructive_exec.is_some(), |el| {
                 el.child(self.render_destructive_confirm_modal(cx))
+            })
+            .when(self.pending_var_prompt.is_some(), |el| {
+                el.child(self.render_var_prompt_modal(cx))
             })
             .when_some(self.connection_modal.clone(), |el, modal| el.child(modal)),
         )

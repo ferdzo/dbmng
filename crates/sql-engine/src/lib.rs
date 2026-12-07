@@ -13,6 +13,7 @@ pub mod lexer;
 pub mod readonly;
 pub mod safety;
 pub mod statements;
+pub mod variables;
 
 pub use completion::{complete, resolve_table_aliases, CompletionItem, CompletionKind, TableAlias};
 pub use dialect::{quote_identifier, quote_qualified};
@@ -26,6 +27,7 @@ pub use statements::{
     extract_complete_statements, split_statements, statement_at_cursor, IncrementalSplit,
     StatementSpan,
 };
+pub use variables::{extract_variables, substitute_variables};
 
 #[cfg(test)]
 mod tests {
@@ -184,5 +186,40 @@ mod tests {
         assert!(spans.iter().any(|s| s.kind == HighlightKind::Number));
         assert!(spans.iter().any(|s| s.kind == HighlightKind::String));
         assert!(spans.iter().any(|s| s.kind == HighlightKind::Comment));
+    }
+
+    #[test]
+    fn suggests_fk_join_condition_after_on() {
+        let mut catalog = sample_catalog();
+        catalog.set_table_details(
+            "dbmng_dev",
+            "public",
+            "orders",
+            TableDetails {
+                columns: vec![ColumnInfo {
+                    name: "user_id".into(),
+                    data_type: "int4".into(),
+                    nullable: false,
+                    default_value: None,
+                    is_primary_key: false,
+                    ordinal_position: 1,
+                    comment: None,
+                }],
+                foreign_keys: vec![dbmng_database::ForeignKeyInfo {
+                    name: "fk_orders_users".into(),
+                    columns: vec!["user_id".into()],
+                    referenced_namespace: "public".into(),
+                    referenced_table: "users".into(),
+                    referenced_columns: vec!["id".into()],
+                    on_update: None,
+                    on_delete: None,
+                }],
+                ..Default::default()
+            },
+        );
+        let sql = "SELECT * FROM users u JOIN orders o ON ";
+        let items = complete(sql, sql.len(), DatabaseEngine::Postgres, Some(&catalog));
+        assert!(!items.is_empty());
+        assert_eq!(items[0].label, "o.user_id = u.id");
     }
 }
