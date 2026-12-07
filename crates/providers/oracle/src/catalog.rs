@@ -53,9 +53,7 @@ impl CatalogProvider for OracleSession {
             let guard = conn
                 .lock()
                 .map_err(|_| DbError::ConnectionLost("Oracle session lock poisoned".into()))?;
-            let sql = "SELECT DISTINCT OWNER FROM ALL_OBJECTS \
-                       WHERE OBJECT_TYPE IN ('TABLE', 'VIEW', 'MATERIALIZED VIEW') \
-                       ORDER BY OWNER";
+            let sql = "SELECT USERNAME FROM ALL_USERS ORDER BY USERNAME";
             let cursor = guard
                 .query(sql, &[])
                 .map_err(|e| DbError::QueryError(StructuredDbError::new(e.to_string())))?;
@@ -187,22 +185,100 @@ impl CatalogProvider for OracleSession {
                 .lock()
                 .map_err(|_| DbError::ConnectionLost("Oracle session lock poisoned".into()))?;
 
-            // 1. Primary key columns
-            let mut pk_cols = std::collections::HashSet::new();
-            let pk_sql = "SELECT cc.COLUMN_NAME \
-                          FROM ALL_CONSTRAINTS c \
-                          JOIN ALL_CONS_COLUMNS cc \
-                            ON c.OWNER = cc.OWNER AND c.CONSTRAINT_NAME = cc.CONSTRAINT_NAME \
-                          WHERE c.OWNER = :1 AND c.TABLE_NAME = :2 AND c.CONSTRAINT_TYPE = 'P'";
-            if let Ok(cur) = guard.query(pk_sql, &[&owner, &table_name]) {
+            // 1. Fetch constraints once (PK + UNIQUE + CHECK + FK targets) without
+            // expensive 4-way ALL_CONSTRAINTS self-joins.
+            let mut pk_constraint_names = std::collections::HashSet::new();
+            let mut constraints = Vec::new();
+            let mut fk_targets: Vec<(String, String, String, Option<String>)> = Vec::new();
+            let con_sql = "SELECT CONSTRAINT_NAME, CONSTRAINT_TYPE, R_OWNER, R_CONSTRAINT_NAME, DELETE_RULE \
+                           FROM ALL_CONSTRAINTS \
+                           WHERE OWNER = :1 AND TABLE_NAME = :2 \
+                             AND CONSTRAINT_TYPE IN ('P', 'U', 'R', 'C') \
+                           ORDER BY CONSTRAINT_NAME";
+            if let Ok(cur) = guard.query(con_sql, &[&owner, &table_name]) {
                 for r in cur.flatten() {
-                    if let Ok(Some(col)) = r.get::<Option<String>>(0) {
-                        pk_cols.insert(col);
+                    let cname = r.get::<Option<String>>(0).ok().flatten().unwrap_or_default();
+                    let ctype = r.get::<Option<String>>(1).ok().flatten().unwrap_or_default();
+                    let r_owner = r.get::<Option<String>>(2).ok().flatten();
+                    let r_cname = r.get::<Option<String>>(3).ok().flatten();
+                    let del_rule = r.get::<Option<String>>(4).ok().flatten();
+                    let kind = match ctype.as_str() {
+                        "P" => {
+                            pk_constraint_names.insert(cname.clone());
+                            "PRIMARY KEY"
+                        }
+                        "U" => "UNIQUE",
+                        "R" => {
+                            if let (Some(ro), Some(rc)) = (r_owner, r_cname) {
+                                fk_targets.push((cname.clone(), ro, rc, del_rule));
+                            }
+                            "FOREIGN KEY"
+                        }
+                        "C" => "CHECK",
+                        _ => continue,
+                    };
+                    constraints.push(ConstraintInfo {
+                        name: cname,
+                        kind: kind.to_string(),
+                        definition: None,
+                    });
+                }
+            }
+
+            // 2. Fetch local constraint columns once (maps both PK and FK source columns).
+            let mut pk_cols = std::collections::HashSet::new();
+            let mut local_con_cols: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            let cc_sql = "SELECT CONSTRAINT_NAME, COLUMN_NAME \
+                          FROM ALL_CONS_COLUMNS \
+                          WHERE OWNER = :1 AND TABLE_NAME = :2 \
+                          ORDER BY CONSTRAINT_NAME, POSITION";
+            if let Ok(cur) = guard.query(cc_sql, &[&owner, &table_name]) {
+                for r in cur.flatten() {
+                    let cname = r.get::<Option<String>>(0).ok().flatten().unwrap_or_default();
+                    let col = r.get::<Option<String>>(1).ok().flatten().unwrap_or_default();
+                    if pk_constraint_names.contains(&cname) {
+                        pk_cols.insert(col.clone());
+                    }
+                    local_con_cols.entry(cname).or_default().push(col);
+                }
+            }
+
+            // 3. Resolve referenced table/columns only for tables that actually have FKs.
+            let mut foreign_keys = Vec::new();
+            let ref_sql = "SELECT TABLE_NAME, COLUMN_NAME \
+                           FROM ALL_CONS_COLUMNS \
+                           WHERE OWNER = :1 AND CONSTRAINT_NAME = :2 \
+                           ORDER BY POSITION";
+            for (cname, r_owner, r_cname, on_delete) in fk_targets {
+                let Some(src_cols) = local_con_cols.get(&cname).cloned() else {
+                    continue;
+                };
+                if let Ok(cur) = guard.query(ref_sql, &[&r_owner, &r_cname]) {
+                    let mut ref_table = String::new();
+                    let mut ref_cols = Vec::new();
+                    for r in cur.flatten() {
+                        if ref_table.is_empty() {
+                            ref_table = r.get::<Option<String>>(0).ok().flatten().unwrap_or_default();
+                        }
+                        if let Ok(Some(col)) = r.get::<Option<String>>(1) {
+                            ref_cols.push(col);
+                        }
+                    }
+                    if !ref_table.is_empty() && !ref_cols.is_empty() {
+                        foreign_keys.push(ForeignKeyInfo {
+                            name: cname,
+                            columns: src_cols,
+                            referenced_namespace: r_owner,
+                            referenced_table: ref_table,
+                            referenced_columns: ref_cols,
+                            on_update: None,
+                            on_delete,
+                        });
                     }
                 }
             }
 
-            // 2. Columns
+            // 4. Columns
             let mut columns = Vec::new();
             let col_sql = "SELECT COLUMN_NAME, DATA_TYPE, DATA_LENGTH, DATA_PRECISION, DATA_SCALE, NULLABLE, COLUMN_ID \
                            FROM ALL_TAB_COLUMNS \
@@ -247,65 +323,7 @@ impl CatalogProvider for OracleSession {
                 });
             }
 
-            // 3. Constraints & Foreign Keys
-            let mut constraints = Vec::new();
-            let mut foreign_keys = Vec::new();
-            let con_sql = "SELECT CONSTRAINT_NAME, CONSTRAINT_TYPE, DELETE_RULE \
-                           FROM ALL_CONSTRAINTS \
-                           WHERE OWNER = :1 AND TABLE_NAME = :2 \
-                           ORDER BY CONSTRAINT_NAME";
-            if let Ok(cur) = guard.query(con_sql, &[&owner, &table_name]) {
-                for r in cur.flatten() {
-                    let cname = r.get::<Option<String>>(0).ok().flatten().unwrap_or_default();
-                    let ctype = r.get::<Option<String>>(1).ok().flatten().unwrap_or_default();
-                    let kind = match ctype.as_str() {
-                        "P" => "PRIMARY KEY",
-                        "U" => "UNIQUE",
-                        "R" => "FOREIGN KEY",
-                        "C" => "CHECK",
-                        _ => continue,
-                    };
-                    constraints.push(ConstraintInfo {
-                        name: cname,
-                        kind: kind.to_string(),
-                        definition: None,
-                    });
-                }
-            }
-
-            let fk_sql = "SELECT c.CONSTRAINT_NAME, cc.COLUMN_NAME, rc.OWNER, rc.TABLE_NAME, rcc.COLUMN_NAME, c.DELETE_RULE \
-                          FROM ALL_CONSTRAINTS c \
-                          JOIN ALL_CONS_COLUMNS cc ON c.OWNER = cc.OWNER AND c.CONSTRAINT_NAME = cc.CONSTRAINT_NAME \
-                          JOIN ALL_CONSTRAINTS rc ON c.R_OWNER = rc.OWNER AND c.R_CONSTRAINT_NAME = rc.CONSTRAINT_NAME \
-                          JOIN ALL_CONS_COLUMNS rcc ON rc.OWNER = rcc.OWNER AND rc.CONSTRAINT_NAME = rcc.CONSTRAINT_NAME AND cc.POSITION = rcc.POSITION \
-                          WHERE c.OWNER = :1 AND c.TABLE_NAME = :2 AND c.CONSTRAINT_TYPE = 'R' \
-                          ORDER BY c.CONSTRAINT_NAME, cc.POSITION";
-            if let Ok(cur) = guard.query(fk_sql, &[&owner, &table_name]) {
-                let mut grouped: BTreeMap<String, ForeignKeyInfo> = BTreeMap::new();
-                for r in cur.flatten() {
-                    let cname = r.get::<Option<String>>(0).ok().flatten().unwrap_or_default();
-                    let col = r.get::<Option<String>>(1).ok().flatten().unwrap_or_default();
-                    let ref_owner = r.get::<Option<String>>(2).ok().flatten().unwrap_or_default();
-                    let ref_table = r.get::<Option<String>>(3).ok().flatten().unwrap_or_default();
-                    let ref_col = r.get::<Option<String>>(4).ok().flatten().unwrap_or_default();
-                    let on_delete = r.get::<Option<String>>(5).ok().flatten();
-
-                    let entry = grouped.entry(cname.clone()).or_insert_with(|| ForeignKeyInfo {
-                        name: cname,
-                        columns: Vec::new(),
-                        referenced_namespace: ref_owner,
-                        referenced_table: ref_table,
-                        referenced_columns: Vec::new(),
-                        on_update: None,
-                        on_delete,
-                    });
-                    entry.columns.push(col);
-                    entry.referenced_columns.push(ref_col);
-                }
-                foreign_keys.extend(grouped.into_values());
-            }
-
-            // 4. Indexes
+            // 5. Indexes
             let mut indexes = Vec::new();
             let idx_sql = "SELECT i.INDEX_NAME, i.UNIQUENESS, i.INDEX_TYPE, ic.COLUMN_NAME \
                            FROM ALL_INDEXES i \
@@ -336,7 +354,7 @@ impl CatalogProvider for OracleSession {
                 indexes.extend(grouped.into_values());
             }
 
-            // 5. Triggers
+            // 6. Triggers
             let mut triggers = Vec::new();
             let trig_sql = "SELECT TRIGGER_NAME, TRIGGER_TYPE, TRIGGERING_EVENT, STATUS, TRIGGER_BODY \
                             FROM ALL_TRIGGERS \
@@ -373,24 +391,15 @@ impl CatalogProvider for OracleSession {
                 }
             }
 
-            // 6. Native DDL via DBMS_METADATA.GET_DDL (best-effort)
-            let ddl = guard
-                .query_row(
-                    "SELECT DBMS_METADATA.GET_DDL('TABLE', :1, :2) FROM DUAL",
-                    &[&table_name, &owner],
-                )
-                .ok()
-                .and_then(|r| r.get::<Option<String>>(0).ok().flatten())
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-
+            // Let `TableDetails::render_ddl` synthesize DDL instantly from structured
+            // metadata instead of invoking slow `DBMS_METADATA.GET_DDL` (~5.5s cold).
             Ok(TableDetails {
                 columns,
                 foreign_keys,
                 indexes,
                 constraints,
                 triggers,
-                ddl,
+                ddl: None,
             })
         })
         .await
