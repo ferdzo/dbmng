@@ -176,7 +176,7 @@ impl CatalogProvider for RedisSession {
         let mut cursor: u64 = 0;
         let mut seen = 0usize;
 
-        for _ in 0..3 {
+        for _ in 0..30 {
             let (next_cursor, batch): (u64, Vec<String>) = redis::cmd("SCAN")
                 .arg(cursor)
                 .arg("COUNT")
