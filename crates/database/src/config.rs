@@ -17,6 +17,7 @@ pub enum DatabaseEngine {
     Mssql,
     Redis,
     Valkey,
+    MongoDb,
 }
 
 impl DatabaseEngine {
@@ -32,6 +33,7 @@ impl DatabaseEngine {
             DatabaseEngine::Mssql => "SQL Server",
             DatabaseEngine::Redis => "Redis",
             DatabaseEngine::Valkey => "Valkey",
+            DatabaseEngine::MongoDb => "MongoDB",
         }
     }
 
@@ -45,12 +47,14 @@ impl DatabaseEngine {
             DatabaseEngine::ClickHouse => 8123,
             DatabaseEngine::Mssql => 1433,
             DatabaseEngine::Redis | DatabaseEngine::Valkey => 6379,
+            DatabaseEngine::MongoDb => 27017,
         }
     }
 
     pub fn query_language(&self) -> QueryLanguage {
         match self {
             DatabaseEngine::Redis | DatabaseEngine::Valkey => QueryLanguage::RedisCommand,
+            DatabaseEngine::MongoDb => QueryLanguage::MongoQuery,
             _ => QueryLanguage::Sql,
         }
     }
@@ -61,7 +65,10 @@ impl DatabaseEngine {
 
     pub fn quote_identifier(&self, ident: &str) -> String {
         match self {
-            DatabaseEngine::Postgres | DatabaseEngine::Sqlite | DatabaseEngine::CockroachDb => {
+            DatabaseEngine::Postgres
+            | DatabaseEngine::Sqlite
+            | DatabaseEngine::CockroachDb
+            | DatabaseEngine::MongoDb => {
                 format!("\"{}\"", ident.replace('"', "\"\""))
             }
             DatabaseEngine::Redis | DatabaseEngine::Valkey => {
