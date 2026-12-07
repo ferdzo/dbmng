@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use dbmng_core::DbmngCore;
+use dbmng_core::{CoreResult, DbmngCore, SessionId};
 use dbmng_database::{
     ConnectionConfig, ConnectionCredentials, DatabaseSession, DbResult, ProviderRegistry,
 };
@@ -44,14 +44,24 @@ impl AppRuntime {
         &self,
         config: ConnectionConfig,
         credentials: ConnectionCredentials,
-    ) -> tokio::sync::oneshot::Receiver<DbResult<Arc<dyn DatabaseSession>>> {
+    ) -> tokio::sync::oneshot::Receiver<CoreResult<(SessionId, Arc<dyn DatabaseSession>)>> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let core = Arc::clone(&self.core);
         self.rt.spawn(async move {
-            let res = core.connect_raw(&config, &credentials).await;
+            let res = match core.open_session_with_config(config, credentials).await {
+                Ok(sid) => core.session_handle(sid).map(|sess| (sid, sess)),
+                Err(e) => Err(e),
+            };
             let _ = tx.send(res);
         });
         rx
+    }
+
+    pub fn spawn_close_session(&self, session_id: SessionId) {
+        let core = Arc::clone(&self.core);
+        self.rt.spawn(async move {
+            let _ = core.close_session(session_id).await;
+        });
     }
 
     pub fn shutdown(&self) {
