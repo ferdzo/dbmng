@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.11](https://github.com/ferdzo/dbmng/compare/v0.1.10...v0.1.11) (2026-12-07)
+
+
+### Documentation
+
+* **readme:** update workspace screenshot to Graphite Flat ([6658802](https://github.com/ferdzo/dbmng/commit/66588026e6287a4ef502daa577b9385f5c0bab68))
+* **readme:** update workspace screenshot to Graphite Flat ([906d96e](https://github.com/ferdzo/dbmng/commit/906d96e233468241bacd75950b2326c9f7268dd7))
+
 ## [0.1.10](https://github.com/ferdzo/dbmng/compare/v0.1.9...v0.1.10) (2026-12-07)
 
 
