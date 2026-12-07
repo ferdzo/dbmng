@@ -14,8 +14,8 @@ use dbmng_database::{
 };
 use dbmng_result_engine::{build_table_browse_query, ExecutionStatus, ExportFormat, ResultBuffer};
 use dbmng_sql_engine::{
-    detect_destructive_statements, diagnose, format_sql, quote_qualified, split_statements,
-    statement_at_cursor, DestructiveWarning, SqlDiagnostic,
+    build_explain_sql, detect_destructive_statements, diagnose, format_sql, quote_qualified,
+    split_statements, statement_at_cursor, DestructiveWarning, SqlDiagnostic,
 };
 use dbmng_storage::{
     AppPreferences, CredentialStore, LocalStore, PersistedTab, QueryHistoryEntry, SavedQuery,
@@ -50,6 +50,7 @@ gpui_kit::actions!(
     [
         RunStatement,
         RunAll,
+        ExplainStatement,
         SelectStatement,
         FormatSql,
         CancelQuery,
@@ -132,6 +133,7 @@ enum PaletteAction {
     ToggleTheme,
     ToggleSidebar,
     FormatSql,
+    ExplainStatement { analyze: bool },
     ExportResult(ExportFormat),
 }
 
@@ -2587,6 +2589,54 @@ impl DbmngWorkspace {
         self.execute_script(statements, cx);
     }
 
+    fn explain_statement_at_cursor(&mut self, analyze: bool, cx: &mut Context<Self>) {
+        let Some((_, session, _, _)) = self.active_tab_session() else {
+            self.status_message =
+                Some("Connect this tab to a database before running EXPLAIN.".into());
+            cx.notify();
+            return;
+        };
+        if !session.capabilities().supports_explain {
+            self.status_message = Some(format!(
+                "EXPLAIN is not supported for {}.",
+                session.engine().display_name()
+            ));
+            cx.notify();
+            return;
+        }
+        let Some(tab) = self.tabs.get(self.active_tab_idx) else {
+            return;
+        };
+        let engine = session.engine();
+        let (selected, full_sql, cursor) = {
+            let editor = tab.editor.read(cx);
+            (
+                editor.selected_value().trim().to_string(),
+                editor.value().to_string(),
+                editor.cursor(),
+            )
+        };
+        let target_stmt = if !selected.is_empty() {
+            split_statements(&selected, engine)
+                .into_iter()
+                .next()
+                .map(|s| s.sql)
+                .unwrap_or(selected)
+        } else if let Some(stmt) = statement_at_cursor(&full_sql, cursor, engine) {
+            stmt.sql
+        } else {
+            full_sql.trim().to_string()
+        };
+
+        match build_explain_sql(&target_stmt, engine, analyze) {
+            Ok(explain_sql) => self.execute_sql(explain_sql, cx),
+            Err(err) => {
+                self.status_message = Some(err);
+                cx.notify();
+            }
+        }
+    }
+
     fn run_all_statements(&mut self, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(self.active_tab_idx) else {
             return;
@@ -3383,6 +3433,22 @@ impl DbmngWorkspace {
                 action: PaletteAction::FormatSql,
             },
             PaletteEntry {
+                label: "Explain Statement".into(),
+                detail: mod_shift_key("E"),
+                badge: "CMD",
+                engine: None,
+                conn_status: None,
+                action: PaletteAction::ExplainStatement { analyze: false },
+            },
+            PaletteEntry {
+                label: "Explain Analyze Statement".into(),
+                detail: "Run read-only EXPLAIN ANALYZE".into(),
+                badge: "CMD",
+                engine: None,
+                conn_status: None,
+                action: PaletteAction::ExplainStatement { analyze: true },
+            },
+            PaletteEntry {
                 label: "Export Result to CSV".into(),
                 detail: "Save fetched rows as CSV".into(),
                 badge: "CMD",
@@ -3470,6 +3536,9 @@ impl DbmngWorkspace {
                 cx.notify();
             }
             PaletteAction::FormatSql => self.format_active_sql(window, cx),
+            PaletteAction::ExplainStatement { analyze } => {
+                self.explain_statement_at_cursor(analyze, cx);
+            }
             PaletteAction::ExportResult(fmt) => self.export_result(fmt, cx),
         }
     }
@@ -4071,6 +4140,24 @@ impl DbmngWorkspace {
                         "Format SQL",
                         mod_shift_key("F"),
                         Box::new(|ws, window, cx| ws.format_active_sql(window, cx)),
+                    )
+                    .into_any_element(),
+                );
+                rows.push(
+                    item(
+                        "m-explain",
+                        "Explain Statement",
+                        mod_shift_key("E"),
+                        Box::new(|ws, _, cx| ws.explain_statement_at_cursor(false, cx)),
+                    )
+                    .into_any_element(),
+                );
+                rows.push(
+                    item(
+                        "m-explain-analyze",
+                        "Explain Analyze Statement",
+                        String::new(),
+                        Box::new(|ws, _, cx| ws.explain_statement_at_cursor(true, cx)),
                     )
                     .into_any_element(),
                 );
@@ -6328,6 +6415,7 @@ impl DbmngWorkspace {
                                         .separator()
                                         .menu("Run Statement at Cursor", Box::new(RunStatement))
                                         .menu("Run All Statements", Box::new(RunAll))
+                                        .menu("Explain Statement", Box::new(ExplainStatement))
                                         .menu("Select Current Statement", Box::new(SelectStatement))
                                         .menu("Format SQL", Box::new(FormatSql))
                                         .menu("Save Query", Box::new(SaveQueryAction))
@@ -8845,6 +8933,9 @@ impl Render for DbmngWorkspace {
             .on_action(cx.listener(|this, _: &FormatSql, window, cx| {
                 this.format_active_sql(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &ExplainStatement, _, cx| {
+                this.explain_statement_at_cursor(false, cx);
+            }))
             .on_action(cx.listener(|this, _: &CancelQuery, _, cx| {
                 if this.save_dialog_tab.is_some() {
                     this.save_dialog_tab = None;
@@ -9063,6 +9154,8 @@ pub fn bind_workspace_keys(cx: &mut App) {
             KeyBinding::new("cmd-shift-l", SelectStatement, context),
             KeyBinding::new("ctrl-shift-f", FormatSql, context),
             KeyBinding::new("cmd-shift-f", FormatSql, context),
+            KeyBinding::new("ctrl-shift-e", ExplainStatement, context),
+            KeyBinding::new("cmd-shift-e", ExplainStatement, context),
             KeyBinding::new("ctrl-t", NewTab, context),
             KeyBinding::new("cmd-t", NewTab, context),
             KeyBinding::new("ctrl-w", CloseTab, context),
@@ -9125,6 +9218,7 @@ pub fn register_app_menus(cx: &mut App) {
         Menu::new("Query").items([
             MenuItem::action("Run Statement at Cursor", RunStatement),
             MenuItem::action("Run All Statements", RunAll),
+            MenuItem::action("Explain Statement", ExplainStatement),
             MenuItem::action("Select Current Statement", SelectStatement),
             MenuItem::action("Format SQL", FormatSql),
             MenuItem::separator(),
