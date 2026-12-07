@@ -12,7 +12,7 @@ use dbmng_database::{
     DbError, NamespaceModel, QueryEvent, QueryOptions, SessionInfo, TableDetails, TableKind,
     TransactionState,
 };
-use dbmng_result_engine::{build_table_browse_query, ExecutionStatus, ResultBuffer};
+use dbmng_result_engine::{build_table_browse_query, ExecutionStatus, ExportFormat, ResultBuffer};
 use dbmng_sql_engine::{
     diagnose, format_sql, quote_qualified, split_statements, statement_at_cursor, SqlDiagnostic,
 };
@@ -131,7 +131,7 @@ enum PaletteAction {
     ToggleTheme,
     ToggleSidebar,
     FormatSql,
-    ExportCsv,
+    ExportResult(ExportFormat),
 }
 
 #[derive(Debug, Clone)]
@@ -407,6 +407,7 @@ pub struct DbmngWorkspace {
     open_menu: Option<TopMenu>,
     tab_conn_menu_open: bool,
     namespace_menu_open: bool,
+    export_menu_open: bool,
     closed_tabs: Vec<ClosedTabSnapshot>,
     sidebar_filter_input: Entity<InputState>,
     sidebar_filter: String,
@@ -526,6 +527,7 @@ impl DbmngWorkspace {
             open_menu: None,
             tab_conn_menu_open: false,
             namespace_menu_open: false,
+            export_menu_open: false,
             closed_tabs: Vec::new(),
             sidebar_filter_input,
             sidebar_filter: String::new(),
@@ -3174,33 +3176,66 @@ impl DbmngWorkspace {
         cx.notify();
     }
 
-    fn export_csv(&mut self, cx: &mut Context<Self>) {
+    fn export_result(&mut self, format: ExportFormat, cx: &mut Context<Self>) {
+        self.export_menu_open = false;
         let Some(tab) = self.tabs.get(self.active_tab_idx) else {
             return;
         };
-        let export_res = {
-            let buf = &tab.table.read(cx).delegate().buffer;
-            if buf.columns.is_empty() {
-                None
-            } else {
-                let dir = dirs::download_dir()
-                    .or_else(dirs::home_dir)
-                    .unwrap_or_else(|| std::path::PathBuf::from("."));
-                let filename = format!("dbmng_export_{}.csv", Utc::now().format("%Y%m%d_%H%M%S"));
-                let path = dir.join(filename);
-                Some((path.clone(), buf.export_csv_to_file(&path)))
-            }
-        };
-        match export_res {
-            None => self.status_message = Some("No result rows to export.".into()),
-            Some((path, Ok(()))) => {
-                self.status_message = Some(format!("Exported CSV to {}", path.display()));
-            }
-            Some((_, Err(e))) => {
-                self.status_message = Some(format!("CSV export failed: {e}"));
-            }
+        let buffer = tab.table.read(cx).delegate().buffer.clone();
+        if buffer.columns.is_empty() {
+            self.status_message = Some("No result rows to export.".into());
+            cx.notify();
+            return;
         }
-        cx.notify();
+        let table_name = tab
+            .title
+            .trim()
+            .trim_end_matches(".sql")
+            .replace(' ', "_");
+        let engine = self.active_engine();
+        let start_dir = dirs::download_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let suggested = format!(
+            "dbmng_export_{}.{}",
+            Utc::now().format("%Y%m%d_%H%M%S"),
+            format.extension()
+        );
+
+        let rx = cx.prompt_for_new_path(&start_dir, Some(&suggested));
+        let rt = Arc::clone(&self.runtime);
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = rx.await else {
+                return;
+            };
+            let _ = this.update(cx, |ws, cx| {
+                ws.status_message = Some(format!(
+                    "Exporting {} to {}...",
+                    format.label(),
+                    path.display()
+                ));
+                cx.notify();
+            });
+
+            let write_path = path.clone();
+            let write_res = rt
+                .rt
+                .spawn_blocking(move || {
+                    buffer.export_to_file(&write_path, format, &table_name, engine)
+                })
+                .await;
+
+            let msg = match write_res {
+                Ok(Ok(())) => format!("Exported {} to {}", format.label(), path.display()),
+                Ok(Err(e)) => format!("{} export failed: {e}", format.label()),
+                Err(e) => format!("{} export task failed: {e}", format.label()),
+            };
+            let _ = this.update(cx, |ws, cx| {
+                ws.status_message = Some(msg);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3334,12 +3369,36 @@ impl DbmngWorkspace {
                 action: PaletteAction::FormatSql,
             },
             PaletteEntry {
-                label: "Export Current Result to CSV".into(),
+                label: "Export Result to CSV".into(),
                 detail: "Save fetched rows as CSV".into(),
                 badge: "CMD",
                 engine: None,
                 conn_status: None,
-                action: PaletteAction::ExportCsv,
+                action: PaletteAction::ExportResult(ExportFormat::Csv),
+            },
+            PaletteEntry {
+                label: "Export Result to JSON".into(),
+                detail: "Save fetched rows as JSON array".into(),
+                badge: "CMD",
+                engine: None,
+                conn_status: None,
+                action: PaletteAction::ExportResult(ExportFormat::Json),
+            },
+            PaletteEntry {
+                label: "Export Result to JSONL".into(),
+                detail: "Save fetched rows as newline-delimited JSON".into(),
+                badge: "CMD",
+                engine: None,
+                conn_status: None,
+                action: PaletteAction::ExportResult(ExportFormat::Jsonl),
+            },
+            PaletteEntry {
+                label: "Export Result as SQL INSERT".into(),
+                detail: "Save fetched rows as INSERT statements".into(),
+                badge: "CMD",
+                engine: None,
+                conn_status: None,
+                action: PaletteAction::ExportResult(ExportFormat::SqlInsert),
             },
         ]);
 
@@ -3397,7 +3456,7 @@ impl DbmngWorkspace {
                 cx.notify();
             }
             PaletteAction::FormatSql => self.format_active_sql(window, cx),
-            PaletteAction::ExportCsv => self.export_csv(cx),
+            PaletteAction::ExportResult(fmt) => self.export_result(fmt, cx),
         }
     }
 
@@ -4012,10 +4071,37 @@ impl DbmngWorkspace {
                 );
                 rows.push(
                     item(
-                        "m-export",
-                        "Export Result to CSV",
+                        "m-export-csv",
+                        "Export Result to CSV...",
                         String::new(),
-                        Box::new(|ws, _, cx| ws.export_csv(cx)),
+                        Box::new(|ws, _, cx| ws.export_result(ExportFormat::Csv, cx)),
+                    )
+                    .into_any_element(),
+                );
+                rows.push(
+                    item(
+                        "m-export-json",
+                        "Export Result to JSON...",
+                        String::new(),
+                        Box::new(|ws, _, cx| ws.export_result(ExportFormat::Json, cx)),
+                    )
+                    .into_any_element(),
+                );
+                rows.push(
+                    item(
+                        "m-export-jsonl",
+                        "Export Result to JSONL...",
+                        String::new(),
+                        Box::new(|ws, _, cx| ws.export_result(ExportFormat::Jsonl, cx)),
+                    )
+                    .into_any_element(),
+                );
+                rows.push(
+                    item(
+                        "m-export-sql",
+                        "Export Result as SQL INSERT...",
+                        String::new(),
+                        Box::new(|ws, _, cx| ws.export_result(ExportFormat::SqlInsert, cx)),
                     )
                     .into_any_element(),
                 );
@@ -7422,14 +7508,72 @@ impl DbmngWorkspace {
                                             })),
                                     )
                                     .child(
-                                        Button::new("res-export-csv")
-                                            .ghost()
-                                            .xsmall()
-                                            .icon(IconName::Download)
-                                            .tooltip("Export Result to CSV")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.export_csv(cx);
-                                            })),
+                                        div()
+                                            .relative()
+                                            .child(
+                                                Button::new("res-export-menu")
+                                                    .ghost()
+                                                    .xsmall()
+                                                    .icon(IconName::Download)
+                                                    .label("Export")
+                                                    .tooltip("Export Result (CSV, JSON, JSONL, SQL INSERT)")
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.export_menu_open = !this.export_menu_open;
+                                                        cx.notify();
+                                                    })),
+                                            )
+                                            .when(self.export_menu_open, |el| {
+                                                el.child(
+                                                    deferred(
+                                                        anchored()
+                                                            .snap_to_window_with_margin(px(8.0))
+                                                            .child(
+                                                                div()
+                                                                    .pt(px(2.0))
+                                                                    .child(
+                                                                        div()
+                                                                            .w(px(160.0))
+                                                                            .bg(p.elevated)
+                                                                            .border_1()
+                                                                            .border_color(p.border_strong)
+                                                                            .py_1()
+                                                                            .flex()
+                                                                            .flex_col()
+                                                                            .children(
+                                                                                [
+                                                                                    ExportFormat::Csv,
+                                                                                    ExportFormat::Json,
+                                                                                    ExportFormat::Jsonl,
+                                                                                    ExportFormat::SqlInsert,
+                                                                                ]
+                                                                                .into_iter()
+                                                                                .enumerate()
+                                                                                .map(|(ix, fmt)| {
+                                                                                    div()
+                                                                                        .id(("res-export-opt", ix))
+                                                                                        .px_3()
+                                                                                        .py_1()
+                                                                                        .text_xs()
+                                                                                        .text_color(p.fg_primary)
+                                                                                        .cursor_pointer()
+                                                                                        .hover(|s| s.bg(p.hover))
+                                                                                        .on_click(cx.listener(
+                                                                                            move |this, _, _, cx| {
+                                                                                                this.export_result(fmt, cx);
+                                                                                            },
+                                                                                        ))
+                                                                                        .child(format!(
+                                                                                            "Export {}...",
+                                                                                            fmt.label()
+                                                                                        ))
+                                                                                }),
+                                                                            ),
+                                                                    ),
+                                                            ),
+                                                    )
+                                                    .with_priority(3),
+                                                )
+                                            }),
                                     )
                                     .child(
                                         Button::new("res-toggle-vv")
@@ -8568,6 +8712,8 @@ impl Render for DbmngWorkspace {
                     cx.notify();
                 } else if this.namespace_menu_open {
                     this.namespace_menu_open = false;
+                } else if this.export_menu_open {
+                    this.export_menu_open = false;
                     cx.notify();
                 } else if this.open_menu.is_some() {
                     this.open_menu = None;
