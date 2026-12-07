@@ -2283,18 +2283,44 @@ impl DbmngWorkspace {
             .find(|c| c.id == conn_id)
             .map(|c| c.engine)
             .unwrap_or_else(|| self.active_engine());
-        let sql = build_table_browse_query(
-            engine,
-            Some(&namespace),
-            &table,
-            self.preferences.page_size,
-            0,
-            None,
-            None,
-        );
+        let sql = if engine.query_language() == dbmng_database::QueryLanguage::RedisCommand {
+            let key_type = self.live_connections.get(&conn_id).and_then(|live| {
+                live.catalog
+                    .get_tables(&database, &namespace)
+                    .and_then(|ts| ts.iter().find(|t| t.name == table))
+                    .and_then(|t| t.comment.as_deref())
+                    .or_else(|| {
+                        live.catalog
+                            .get_table_details(&database, &namespace, &table)
+                            .and_then(|d| d.columns.first().map(|c| c.data_type.as_str()))
+                    })
+                    .map(str::to_string)
+            });
+            let quoted = engine.quote_identifier(&table);
+            match key_type.as_deref() {
+                Some("hash") => format!("HGETALL {quoted}"),
+                Some("list") => format!("LRANGE {quoted} 0 99"),
+                Some("set") => format!("SMEMBERS {quoted}"),
+                Some("zset") => format!("ZRANGE {quoted} 0 99 WITHSCORES"),
+                Some("stream") => format!("XRANGE {quoted} - + COUNT 100"),
+                Some("ReJSON-RL" | "json") => format!("JSON.GET {quoted}"),
+                _ => format!("GET {quoted}"),
+            }
+        } else {
+            build_table_browse_query(
+                engine,
+                Some(&namespace),
+                &table,
+                self.preferences.page_size,
+                0,
+                None,
+                None,
+            )
+        };
         self.add_tab(table, sql.clone(), window, cx);
         if let Some(tab) = self.tabs.last_mut() {
             tab.connection_id = Some(conn_id);
+            tab.diagnostics = diagnose(&sql, engine);
         }
         self.sync_completion_state();
         if self.needs_tab_db_switch(conn_id, &database) {
@@ -5609,8 +5635,11 @@ impl DbmngWorkspace {
                                         this.save_current_query(window, cx);
                                     })),
                             )
-                            // Grouped, state-aware transaction controls
-                            .when_some(active_live, |el, live| {
+                            // Grouped, state-aware transaction controls (hidden for engines without SQL transactions)
+                            .when_some(
+                                active_live
+                                    .filter(|l| l.session.capabilities().supports_transactions),
+                                |el, live| {
                                 let tx_state = live
                                     .session_info
                                     .as_ref()

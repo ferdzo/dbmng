@@ -170,6 +170,18 @@ impl CatalogProvider for RedisSession {
         keys.sort();
         keys.truncate(SCAN_PAGE_LIMIT);
 
+        // Pipeline TYPE for all scanned keys in a single round-trip so the UI & CLI know
+        // whether each key is a string, hash, list, set, zset, or stream immediately.
+        let types: Vec<String> = if keys.is_empty() {
+            Vec::new()
+        } else {
+            let mut pipe = redis::pipe();
+            for k in &keys {
+                pipe.cmd("TYPE").arg(k);
+            }
+            pipe.query_async(&mut *conn).await.unwrap_or_default()
+        };
+
         let db_label = format!("db{db_idx}");
         let ns_label = if namespace.is_empty() {
             db_label.clone()
@@ -179,13 +191,14 @@ impl CatalogProvider for RedisSession {
 
         Ok(keys
             .into_iter()
-            .map(|key| TableInfo {
+            .enumerate()
+            .map(|(idx, key)| TableInfo {
                 database: db_label.clone(),
                 namespace: ns_label.clone(),
                 name: key,
                 kind: TableKind::Key,
                 estimated_rows: None,
-                comment: None,
+                comment: types.get(idx).cloned(),
             })
             .collect())
     }
