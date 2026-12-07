@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.11](https://github.com/ferdzo/dbmng/compare/v0.1.10...v0.1.11) (2026-12-07)
+
+
+### Features
+
+* **core,cli:** add catalog inspection, SQL file runner, and read-only guard ([f291035](https://github.com/ferdzo/dbmng/commit/f2910359bb3834abbc8fb3bc3cf15d4fb1411aa5))
+* **core,cli:** extract headless dbmng-core and add CLI (query, run, tables, describe) ([8f4b368](https://github.com/ferdzo/dbmng/commit/8f4b368b88b215e17b215d9a23832cec4614e99b))
+* **core,cli:** extract headless dbmng-core and add dbmng query CLI ([f34cd4f](https://github.com/ferdzo/dbmng/commit/f34cd4faaa4dc52ffa6645777fc60ae7704ca4fc))
+
 ## [0.1.10](https://github.com/ferdzo/dbmng/compare/v0.1.9...v0.1.10) (2026-12-07)
 
 
