@@ -12,6 +12,7 @@ use dbmng_database::{
     DatabaseSession, DbError, DbResult, DbValue, ForeignKeyInfo, IndexInfo, NamespaceInfo,
     ProviderDescriptor, QueryEvent, QueryExecutionHandle, QueryOptions, RoutineInfo, RoutineKind,
     SessionInfo, StructuredDbError, TableDetails, TableInfo, TableKind, TlsMode, TransactionState,
+    TriggerInfo,
 };
 use futures::TryStreamExt;
 use tiberius::{AuthMethod, Client, ColumnData, Config, EncryptionLevel, QueryItem};
@@ -370,12 +371,40 @@ impl CatalogProvider for MssqlSession {
             }
         }
 
+        let trig_sql = format!(
+            "SELECT t.name, t.is_disabled, OBJECT_DEFINITION(t.object_id)
+             FROM {q_db}.sys.triggers t
+             JOIN {q_db}.sys.tables tb ON tb.object_id = t.parent_id
+             JOIN {q_db}.sys.schemas s ON s.schema_id = tb.schema_id
+             WHERE s.name = @P1 AND tb.name = @P2
+             ORDER BY t.name"
+        );
+        let mut triggers = Vec::new();
+        if let Ok(stream) = client.query(trig_sql, &[&namespace, &table]).await
+            && let Ok(rows) = stream.into_first_result().await
+        {
+            for r in rows {
+                if let Some(name) = r.get::<&str, usize>(0) {
+                    let disabled = r.get::<bool, usize>(1).unwrap_or(false);
+                    let def = r.get::<&str, usize>(2).map(String::from);
+                    triggers.push(TriggerInfo {
+                        name: name.to_string(),
+                        timing: None,
+                        events: Vec::new(),
+                        enabled: !disabled,
+                        definition: def,
+                    });
+                }
+            }
+        }
+
         // Regular table DDL is synthesized automatically by `TableDetails::render_ddl`.
         Ok(TableDetails {
             columns,
             foreign_keys,
             indexes,
             constraints,
+            triggers,
             ddl: None,
         })
     }

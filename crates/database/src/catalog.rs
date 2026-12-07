@@ -92,6 +92,22 @@ pub struct ConstraintInfo {
     pub definition: Option<String>,
 }
 
+/// Per-table trigger metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TriggerInfo {
+    pub name: String,
+    pub timing: Option<String>,
+    #[serde(default)]
+    pub events: Vec<String>,
+    #[serde(default = "default_trigger_enabled")]
+    pub enabled: bool,
+    pub definition: Option<String>,
+}
+
+fn default_trigger_enabled() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RoutineKind {
     Function,
@@ -116,6 +132,8 @@ pub struct TableDetails {
     pub foreign_keys: Vec<ForeignKeyInfo>,
     pub indexes: Vec<IndexInfo>,
     pub constraints: Vec<ConstraintInfo>,
+    #[serde(default)]
+    pub triggers: Vec<TriggerInfo>,
     /// Optional server-native DDL (e.g. MySQL `SHOW CREATE TABLE`, SQLite `sqlite_master.sql`,
     /// PostgreSQL `pg_get_viewdef`). When `None`, call [`TableDetails::render_ddl`] to synthesize
     /// dialect-aware `CREATE TABLE` + index DDL from the structured metadata.
@@ -136,7 +154,9 @@ impl TableDetails {
         if let Some(ref native) = self.ddl {
             let trimmed = native.trim();
             if !trimmed.is_empty() {
-                return Some(trimmed.to_string());
+                let mut out = trimmed.to_string();
+                self.append_trigger_ddl(&mut out);
+                return Some(out);
             }
         }
         if self.columns.is_empty() {
@@ -243,7 +263,24 @@ impl TableDetails {
             ));
         }
 
+        self.append_trigger_ddl(&mut ddl);
         Some(ddl)
+    }
+
+    fn append_trigger_ddl(&self, ddl: &mut String) {
+        for trig in &self.triggers {
+            if let Some(ref def) = trig.definition {
+                let t = def.trim();
+                if t.is_empty() || ddl.contains(t) {
+                    continue;
+                }
+                ddl.push_str("\n\n");
+                ddl.push_str(t);
+                if !t.ends_with(';') {
+                    ddl.push(';');
+                }
+            }
+        }
     }
 }
 

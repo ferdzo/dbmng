@@ -269,6 +269,7 @@ impl CatalogProvider for ClickHouseSession {
             foreign_keys: Vec::new(),
             indexes,
             constraints: Vec::new(),
+            triggers: Vec::new(),
             ddl,
         })
     }

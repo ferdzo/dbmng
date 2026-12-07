@@ -335,6 +335,7 @@ enum InspectorSection {
     Columns,
     Keys,
     Indexes,
+    Triggers,
     Ddl,
 }
 
@@ -6467,11 +6468,18 @@ impl DbmngWorkspace {
             .map(|c| c.name.clone())
             .unwrap_or_default();
 
-        let (col_count, key_count, idx_count) = insp
+        let (col_count, key_count, idx_count, trig_count) = insp
             .details
             .as_ref()
-            .map(|d| (d.columns.len(), d.foreign_keys.len() + d.constraints.len(), d.indexes.len()))
-            .unwrap_or((0, 0, 0));
+            .map(|d| {
+                (
+                    d.columns.len(),
+                    d.foreign_keys.len() + d.constraints.len(),
+                    d.indexes.len(),
+                    d.triggers.len(),
+                )
+            })
+            .unwrap_or((0, 0, 0, 0));
 
         let section_tab = |id: &'static str, label: String, target: InspectorSection| {
             let active = insp.section == target;
@@ -6969,6 +6977,96 @@ impl DbmngWorkspace {
                             .into_any_element()
                     }
                 }
+                InspectorSection::Triggers => {
+                    let triggers = insp
+                        .details
+                        .as_ref()
+                        .map(|d| d.triggers.clone())
+                        .unwrap_or_default();
+                    if triggers.is_empty() {
+                        div()
+                            .p_6()
+                            .text_size(px(12.0))
+                            .text_color(p.fg_muted)
+                            .child("No triggers defined on this table.")
+                            .into_any_element()
+                    } else {
+                        div()
+                            .id("insp-triggers-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scrollbar()
+                            .p_3()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .children(triggers.into_iter().enumerate().map(|(i, trig)| {
+                                let timing_events = match (&trig.timing, trig.events.is_empty()) {
+                                    (Some(t), false) => format!("{t} {}", trig.events.join(" OR ")),
+                                    (Some(t), true) => t.clone(),
+                                    (None, false) => trig.events.join(" OR "),
+                                    (None, true) => "Trigger".to_string(),
+                                };
+                                let status_label = if trig.enabled { "ENABLED" } else { "DISABLED" };
+                                let status_color = if trig.enabled { p.success } else { p.warning };
+                                div()
+                                    .id(("insp-trig-row", i))
+                                    .p_3()
+                                    .bg(p.panel)
+                                    .border_1()
+                                    .border_color(p.border_default)
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(6.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(12.0))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(p.fg_primary)
+                                                            .child(trig.name),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.0))
+                                                            .text_color(p.fg_muted)
+                                                            .child(timing_events),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(10.0))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(status_color)
+                                                    .child(status_label),
+                                            ),
+                                    )
+                                    .when_some(trig.definition, |el, def| {
+                                        el.child(
+                                            div()
+                                                .p_2()
+                                                .bg(p.editor)
+                                                .border_1()
+                                                .border_color(p.border_subtle)
+                                                .text_size(px(11.0))
+                                                .text_color(p.fg_secondary)
+                                                .child(def),
+                                        )
+                                    })
+                            }))
+                            .into_any_element()
+                    }
+                }
             }
         };
 
@@ -7029,6 +7127,11 @@ impl DbmngWorkspace {
                                 "insp-tab-idx",
                                 format!("Indexes ({idx_count})"),
                                 InspectorSection::Indexes,
+                            ))
+                            .child(section_tab(
+                                "insp-tab-triggers",
+                                format!("Triggers ({trig_count})"),
+                                InspectorSection::Triggers,
                             ))
                             .child(section_tab(
                                 "insp-tab-ddl",
