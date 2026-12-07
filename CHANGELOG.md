@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.2.4](https://github.com/ferdzo/dbmng/compare/v0.2.3...v0.2.4) (2026-12-07)
+
+
+### Features
+
+* **catalog,providers,ui:** add per-table trigger metadata, inspector tab, and CLI/MCP support ([3ef3a15](https://github.com/ferdzo/dbmng/commit/3ef3a1585863390bf67ffe779b9cafa7ffa080df))
+* **sql-engine,ui,cli:** add :param and {{var}} parameter substitution ([67e09b5](https://github.com/ferdzo/dbmng/commit/67e09b55186ec1731d25fa88af05b8d2c11262eb))
+* **sql-engine,ui,cli:** parameter / variable substitution (:param / {{var}}) ([5c45df3](https://github.com/ferdzo/dbmng/commit/5c45df39d23e0f9677fb2052659d9d062eac6e0d))
+* **sql-engine,ui:** add FK-aware JOIN autocomplete and jump-to-referenced-row action ([b56abd6](https://github.com/ferdzo/dbmng/commit/b56abd6fc534c391545bb25baf0d65abdf4a9b7b))
+
+
+### Bug Fixes
+
+* **ui:** restore workspace focus when closing Command Palette or modals ([f58592e](https://github.com/ferdzo/dbmng/commit/f58592e34907e85eac510424039b892569c23953))
+* **ui:** restore workspace focus when closing Command Palette or modals ([9c127d2](https://github.com/ferdzo/dbmng/commit/9c127d2cb43fbdedb6b2d9b3fc11fad8ac3b4939))
+
 ## [0.2.3](https://github.com/ferdzo/dbmng/compare/v0.2.2...v0.2.3) (2026-12-07)
 
 
