@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.2.0](https://github.com/ferdzo/dbmng/compare/v0.1.14...v0.2.0) (2026-12-07)
+
+
+### Bug Fixes
+
+* **redis,sql-engine:** harden read-only guard and align identifier quoting ([e2a8c7f](https://github.com/ferdzo/dbmng/commit/e2a8c7fa2ab87bd458686cc37a12c4d4fb97e676))
+* **redis,sql-engine:** harden read-only guard and align identifier quoting ([3b4f759](https://github.com/ferdzo/dbmng/commit/3b4f7596e8cccdb0a543083af74dc408e59d37ff))
+* **redis:** isolate per-DB connections, use ConnectionInfo/TLS, and 1-RTT SCAN enrichment ([f72cd63](https://github.com/ferdzo/dbmng/commit/f72cd63e7f152a90f372327594db3660c66866c3))
+* **redis:** isolate per-DB connections, use ConnectionInfo/TLS, and 1-RTT SCAN enrichment ([16cd445](https://github.com/ferdzo/dbmng/commit/16cd44523458b3b067062db39acb1859528dca6a))
+* **ui:** switch tab DB and escape glob chars in browse_redis_prefix ([ae6fb81](https://github.com/ferdzo/dbmng/commit/ae6fb815d8e8c230bb14dcde4c1fcc1276c1d4c5))
+* **ui:** switch tab DB and escape glob chars in browse_redis_prefix ([6878763](https://github.com/ferdzo/dbmng/commit/687876305bd8c88030b9d8592a650061285e7a70))
+
+
+### Performance
+
+* **grid,storage:** bound inline JSON cell formatting and skip unknown engines in LocalStore ([f6685ba](https://github.com/ferdzo/dbmng/commit/f6685ba769cc49d343db58ef66d5fd4d3e53f27a))
+* **grid,storage:** bound inline JSON cell formatting and skip unknown engines in LocalStore ([784649a](https://github.com/ferdzo/dbmng/commit/784649ab6bdf76b4acbcd093bb8ee217e1e0b2c8))
+
+
+### Miscellaneous
+
+* **release:** bump minor on pre-1.0 feat commits and release 0.2.0 ([f198796](https://github.com/ferdzo/dbmng/commit/f198796256d54be85eb63ca4084b5e462c39c720))
+
 ## [0.1.14](https://github.com/ferdzo/dbmng/compare/v0.1.13...v0.1.14) (2026-12-07)
 
 
