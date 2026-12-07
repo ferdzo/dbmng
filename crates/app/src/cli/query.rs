@@ -17,6 +17,8 @@ pub fn run(args: &[String]) -> ExitCode {
     let mut format = OutputFormat::Table;
     let mut limit: Option<usize> = None;
     let mut read_only = false;
+    let mut safe_mode = false;
+    let mut assume_yes = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -76,6 +78,14 @@ pub fn run(args: &[String]) -> ExitCode {
                 read_only = true;
                 i += 1;
             }
+            "--safe" => {
+                safe_mode = true;
+                i += 1;
+            }
+            "-y" | "--yes" => {
+                assume_yes = true;
+                i += 1;
+            }
             other if other.starts_with('-') => {
                 eprintln!("error: unknown option '{other}'");
                 return ExitCode::from(2);
@@ -113,6 +123,25 @@ pub fn run(args: &[String]) -> ExitCode {
     };
 
     with_session(&conn_target, database.as_deref(), move |core, session_id| async move {
+        if safe_mode && !assume_yes {
+            let engine = core
+                .session_handle(session_id)
+                .map(|s| s.engine())
+                .unwrap_or(dbmng_database::DatabaseEngine::Postgres);
+            let stmts: Vec<String> = dbmng_sql_engine::split_statements(&sql_text, engine)
+                .into_iter()
+                .map(|s| s.sql)
+                .collect();
+            let warnings = dbmng_sql_engine::detect_destructive_statements(&stmts, engine);
+            if !warnings.is_empty() {
+                eprintln!("error: blocked destructive statement(s) in --safe mode (re-run with --yes to confirm):");
+                for w in &warnings {
+                    eprintln!("  - {}: {}", w.summary, w.preview);
+                }
+                return ExitCode::from(2);
+            }
+        }
+
         let opts = ExecutionOptions {
             query: QueryOptions {
                 max_rows: limit,

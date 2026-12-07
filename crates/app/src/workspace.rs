@@ -14,7 +14,8 @@ use dbmng_database::{
 };
 use dbmng_result_engine::{build_table_browse_query, ExecutionStatus, ExportFormat, ResultBuffer};
 use dbmng_sql_engine::{
-    diagnose, format_sql, quote_qualified, split_statements, statement_at_cursor, SqlDiagnostic,
+    detect_destructive_statements, diagnose, format_sql, quote_qualified, split_statements,
+    statement_at_cursor, DestructiveWarning, SqlDiagnostic,
 };
 use dbmng_storage::{
     AppPreferences, CredentialStore, LocalStore, PersistedTab, QueryHistoryEntry, SavedQuery,
@@ -442,6 +443,7 @@ pub struct DbmngWorkspace {
     save_name_input: Entity<InputState>,
     /// Tab index awaiting dirty-close confirmation.
     pending_close_tab: Option<usize>,
+    pending_destructive_exec: Option<(Vec<String>, Vec<DestructiveWarning>)>,
     status_message: Option<String>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -554,6 +556,7 @@ impl DbmngWorkspace {
             save_dialog_tab: None,
             save_name_input,
             pending_close_tab: None,
+            pending_destructive_exec: None,
             status_message: Some("Ready".into()),
             focus_handle,
             _subscriptions: vec![sub_sidebar_filter, sub_palette_input, sub_save_name],
@@ -2619,6 +2622,17 @@ impl DbmngWorkspace {
     /// Execute one or more SQL statements sequentially through the managed `DbmngCore`
     /// execution stream (unifying read-only policy, history recording, and cancellation).
     fn execute_script(&mut self, statements: Vec<String>, cx: &mut Context<Self>) {
+        let engine = self.active_engine();
+        let warnings = detect_destructive_statements(&statements, engine);
+        if !warnings.is_empty() {
+            self.pending_destructive_exec = Some((statements, warnings));
+            cx.notify();
+            return;
+        }
+        self.execute_script_confirmed(statements, cx);
+    }
+
+    fn execute_script_confirmed(&mut self, statements: Vec<String>, cx: &mut Context<Self>) {
         let Some((conn_id, session_id, is_dedicated)) = self.active_tab_session_id() else {
             if self.active_tab_connection_id().is_some() {
                 self.status_message = Some(
@@ -8552,6 +8566,137 @@ impl DbmngWorkspace {
             .into_any_element()
     }
 
+    fn render_destructive_confirm_modal(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some((_, warnings)) = self.pending_destructive_exec.as_ref() else {
+            return div().into_any_element();
+        };
+        let p = self.palette;
+        let conn_name = self
+            .active_tab_config()
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| "current connection".to_string());
+        let warnings = warnings.clone();
+
+        div()
+            .id("destructive-confirm-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(gpui::black().opacity(0.45))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.pending_destructive_exec = None;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .id("destructive-confirm-dialog")
+                    .w(px(460.0))
+                    .bg(p.elevated)
+                    .border_1()
+                    .border_color(p.border_strong)
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_size(px(14.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.warning)
+                                    .child("Confirm destructive statement"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(p.fg_secondary)
+                                    .child(format!("Target connection: {conn_name}")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .max_h(px(180.0))
+                            .overflow_y_scrollbar()
+                            .children(warnings.into_iter().enumerate().map(|(i, w)| {
+                                div()
+                                    .id(("destructive-warn", i))
+                                    .p_2()
+                                    .bg(p.panel)
+                                    .border_1()
+                                    .border_color(p.border_subtle)
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(p.fg_primary)
+                                            .child(w.summary),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(p.fg_muted)
+                                            .truncate()
+                                            .child(w.preview),
+                                    )
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                Button::new("destructive-dlg-cancel")
+                                    .ghost()
+                                    .small()
+                                    .label("Cancel")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.pending_destructive_exec = None;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("destructive-dlg-confirm")
+                                    .focusable()
+                                    .h(px(28.0))
+                                    .px(px(12.0))
+                                    .bg(p.error)
+                                    .hover(|s| s.bg(p.error.opacity(0.9)))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(gpui::white())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some((stmts, _)) =
+                                            this.pending_destructive_exec.take()
+                                        {
+                                            this.execute_script_confirmed(stmts, cx);
+                                        }
+                                    }))
+                                    .child("Execute Anyway"),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
         let active_live = self
@@ -8704,6 +8849,8 @@ impl Render for DbmngWorkspace {
                 if this.save_dialog_tab.is_some() {
                     this.save_dialog_tab = None;
                     cx.notify();
+                } else if this.pending_destructive_exec.is_some() {
+                    this.pending_destructive_exec = None;
                 } else if this.pending_close_tab.is_some() {
                     this.pending_close_tab = None;
                     cx.notify();
@@ -8739,6 +8886,8 @@ impl Render for DbmngWorkspace {
                 if this.save_dialog_tab.is_some() {
                     this.save_dialog_tab = None;
                     cx.notify();
+                } else if this.pending_destructive_exec.is_some() {
+                    this.pending_destructive_exec = None;
                 } else if this.pending_close_tab.is_some() {
                     this.pending_close_tab = None;
                     cx.notify();
@@ -8891,6 +9040,9 @@ impl Render for DbmngWorkspace {
             })
             .when(self.pending_close_tab.is_some(), |el| {
                 el.child(self.render_close_confirm_modal(cx))
+            })
+            .when(self.pending_destructive_exec.is_some(), |el| {
+                el.child(self.render_destructive_confirm_modal(cx))
             })
             .when_some(self.connection_modal.clone(), |el, modal| el.child(modal)),
         )
