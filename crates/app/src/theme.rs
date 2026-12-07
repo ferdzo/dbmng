@@ -114,6 +114,7 @@ pub struct GraphitePalette {
     pub grid_alt: Hsla,
     pub grid_header: Hsla,
     pub grid_line: Hsla,
+    #[allow(dead_code)]
     pub grid_selected: Hsla,
     pub grid_null: Hsla,
     pub grid_number: Hsla,
@@ -185,77 +186,88 @@ pub fn apply_graphite_theme(
     Theme::change(mode, window, cx);
 
     let p = GraphitePalette::for_preference(pref);
-    let theme = Theme::global_mut(cx);
-    let colors = &mut theme.colors;
+    Theme::update(cx, |theme| {
+        let colors = &mut theme.colors;
 
-    colors.background = p.editor;
-    colors.foreground = p.fg_primary;
-    colors.border = p.border_default;
-    colors.input = p.border_default;
-    colors.ring = p.border_focus;
-    colors.caret = p.accent;
-    colors.selection = p.selected;
+        colors.background = p.editor;
+        colors.foreground = p.fg_primary;
+        colors.border = p.border_default;
+        colors.input = p.border_default;
+        colors.ring = p.border_focus;
+        colors.caret = p.accent;
+        colors.selection = p.fg_primary.opacity(if p.is_dark { 0.24 } else { 0.18 });
 
-    colors.primary = p.accent;
-    colors.primary_foreground = p.fg_inverse;
-    colors.primary_hover = p.accent.opacity(0.9);
-    colors.primary_active = p.accent.opacity(0.8);
+        colors.primary = p.accent;
+        colors.primary_foreground = p.fg_inverse;
+        colors.primary_hover = p.accent.opacity(0.9);
+        colors.primary_active = p.accent.opacity(0.8);
 
-    colors.secondary = p.panel;
-    colors.secondary_foreground = p.fg_primary;
-    colors.secondary_hover = p.hover;
-    colors.secondary_active = p.pressed;
+        colors.secondary = p.panel;
+        colors.secondary_foreground = p.fg_primary;
+        colors.secondary_hover = p.hover;
+        colors.secondary_active = p.pressed;
 
-    colors.accent = p.hover;
-    colors.accent_foreground = p.fg_primary;
+        colors.accent = p.hover;
+        colors.accent_foreground = p.fg_primary;
 
-    colors.muted = p.elevated;
-    colors.muted_foreground = p.fg_muted;
+        colors.muted = p.elevated;
+        colors.muted_foreground = p.fg_muted;
 
-    colors.popover = p.overlay;
-    colors.popover_foreground = p.fg_primary;
+        colors.popover = p.overlay;
+        colors.popover_foreground = p.fg_primary;
 
-    colors.sidebar = p.panel;
-    colors.sidebar_foreground = p.fg_primary;
-    colors.sidebar_border = p.border_default;
-    colors.sidebar_accent = p.selected;
-    colors.sidebar_accent_foreground = p.fg_primary;
+        colors.list = p.panel;
+        colors.list_even = p.panel;
+        colors.list_head = p.toolbar;
+        colors.list_hover = p.hover;
+        colors.list_active = p.selected;
+        colors.list_active_border = p.border_strong;
+        colors.list_highlight_foreground = p.fg_primary;
 
-    colors.tab_bar = p.panel;
-    colors.tab = p.panel;
-    colors.tab_foreground = p.fg_secondary;
-    colors.tab_active = p.editor;
-    colors.tab_active_foreground = p.fg_primary;
+        colors.sidebar = p.panel;
+        colors.sidebar_foreground = p.fg_primary;
+        colors.sidebar_border = p.border_default;
+        colors.sidebar_accent = p.selected;
+        colors.sidebar_accent_foreground = p.fg_primary;
 
-    colors.table = p.grid_bg;
-    colors.table_even = p.grid_alt;
-    colors.table_head = p.grid_header;
-    colors.table_head_foreground = p.fg_primary;
-    colors.table_row_border = p.grid_line;
-    colors.table_hover = p.hover;
-    colors.table_active = p.grid_selected;
-    colors.table_active_border = p.border_focus;
+        colors.tab_bar = p.panel;
+        colors.tab = p.panel;
+        colors.tab_foreground = p.fg_secondary;
+        colors.tab_active = p.editor;
+        colors.tab_active_foreground = p.fg_primary;
 
-    colors.title_bar = p.toolbar;
-    colors.title_bar_border = p.border_default;
+        colors.table = p.grid_bg;
+        colors.table_even = p.grid_alt;
+        colors.table_head = p.grid_header;
+        colors.table_head_foreground = p.fg_primary;
+        colors.table_row_border = p.grid_line;
+        colors.table_hover = p.hover;
+        // Table cell selection is rendered as an absolute overlay on top of cell text
+        // in gpui-component, so `table_active` must be translucent.
+        colors.table_active = p.fg_primary.opacity(if p.is_dark { 0.14 } else { 0.10 });
+        colors.table_active_border = p.border_focus;
 
-    colors.success = p.success;
-    colors.success_foreground = p.fg_inverse;
-    colors.warning = p.warning;
-    colors.warning_foreground = p.fg_inverse;
-    colors.danger = p.error;
-    colors.danger_foreground = p.fg_inverse;
-    colors.info = p.info;
-    colors.info_foreground = p.fg_inverse;
+        colors.title_bar = p.toolbar;
+        colors.title_bar_border = p.border_default;
 
-    colors.button = p.elevated;
-    colors.button_foreground = p.fg_primary;
-    colors.button_hover = p.hover;
-    colors.button_active = p.pressed;
-    colors.button_primary = p.accent;
-    colors.button_primary_foreground = p.fg_inverse;
-    colors.button_primary_hover = p.accent.opacity(0.9);
-    colors.button_primary_active = p.accent.opacity(0.8);
+        colors.success = p.success;
+        colors.success_foreground = p.fg_inverse;
+        colors.warning = p.warning;
+        colors.warning_foreground = p.fg_inverse;
+        colors.danger = p.error;
+        colors.danger_foreground = p.fg_inverse;
+        colors.info = p.info;
+        colors.info_foreground = p.fg_inverse;
+
+        colors.button = p.elevated;
+        colors.button_foreground = p.fg_primary;
+        colors.button_hover = p.hover;
+        colors.button_active = p.pressed;
+        colors.button_primary = p.accent;
+        colors.button_primary_foreground = p.fg_inverse;
+        colors.button_primary_hover = p.accent.opacity(0.9);
+        colors.button_primary_active = p.accent.opacity(0.8);
+    });
 
     p
 }
