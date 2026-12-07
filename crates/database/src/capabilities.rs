@@ -162,7 +162,7 @@ impl DatabaseCapabilities {
     pub fn redis() -> Self {
         Self {
             query_language: QueryLanguage::RedisCommand,
-            namespace_model: NamespaceModel::DatabaseAsSchema,
+            namespace_model: NamespaceModel::DatabaseAndSchema,
             supports_query_cancellation: false,
             supports_transactions: false,
             supports_savepoints: false,

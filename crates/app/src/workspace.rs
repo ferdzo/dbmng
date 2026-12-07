@@ -2010,6 +2010,11 @@ impl DbmngWorkspace {
         let Some(live) = self.live_connections.get(&conn_id) else {
             return;
         };
+        // Only prefetch SQL table columns for SQL engines (avoids firing hundreds of
+        // per-key metadata calls when expanding a Redis/Valkey key prefix).
+        if !live.session.capabilities().is_sql() {
+            return;
+        }
         let session = Arc::clone(&live.session);
         let rt = Arc::clone(&self.runtime);
 
@@ -4713,8 +4718,26 @@ impl DbmngWorkspace {
                         .text_size(px(12.5))
                         .text_color(p.fg_primary)
                         .truncate()
-                        .child(t_name.clone()),
+                        .child(if tbl.kind == TableKind::Key {
+                            t_name
+                                .strip_prefix(&format!("{ns_name}:"))
+                                .unwrap_or(&t_name)
+                                .to_string()
+                        } else {
+                            t_name.clone()
+                        }),
                 )
+                .when(tbl.kind == TableKind::Key, |el| {
+                    el.when_some(tbl.comment.clone(), |el, key_type| {
+                        el.child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(p.fg_muted)
+                                .flex_shrink_0()
+                                .child(key_type),
+                        )
+                    })
+                })
                 // Hover-revealed quick inspect (Structure & DDL) & browse icons (zero layout shift)
                 .child(
                     div()

@@ -3,6 +3,7 @@
 mod commands;
 mod format;
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -16,7 +17,9 @@ use dbmng_database::{
 use redis::aio::MultiplexedConnection;
 use tokio::sync::{mpsc, Mutex};
 
-const SCAN_PAGE_LIMIT: usize = 200;
+const NAMESPACE_SCAN_BUDGET: usize = 300;
+const KEYS_PER_PREFIX_LIMIT: usize = 50;
+const ROOT_PREFIX_LABEL: &str = "(root)";
 
 /// Database provider supporting both Redis and Valkey over RESP.
 pub struct RedisProvider {
@@ -90,12 +93,18 @@ impl DatabaseProvider for RedisProvider {
     ) -> DbResult<Arc<dyn DatabaseSession>> {
         let db_index = parse_db_index(config.database.as_deref());
         let url = build_redis_url(config, credentials, db_index);
-        let client = redis::Client::open(url).map_err(|e| DbError::ConnectionFailed(e.to_string()))?;
+        let client =
+            redis::Client::open(url).map_err(|e| DbError::ConnectionFailed(e.to_string()))?;
 
         let timeout = Duration::from_secs(config.connect_timeout_secs.max(3));
         let mut conn = tokio::time::timeout(timeout, client.get_multiplexed_async_connection())
             .await
-            .map_err(|_| DbError::Timeout(format!("Timed out connecting to {}:{}", config.host, config.port)))?
+            .map_err(|_| {
+                DbError::Timeout(format!(
+                    "Timed out connecting to {}:{}",
+                    config.host, config.port
+                ))
+            })?
             .map_err(|e| {
                 let msg = e.to_string();
                 if msg.contains("WRONGPASS") || msg.contains("NOAUTH") {
@@ -108,7 +117,7 @@ impl DatabaseProvider for RedisProvider {
         let server_version = fetch_server_version(&mut conn, self.engine).await;
         Ok(Arc::new(RedisSession {
             engine: self.engine,
-            conn: Arc::new(Mutex::new(conn)),
+            conn,
             current_db: Arc::new(Mutex::new(db_index)),
             server_version,
         }))
@@ -117,7 +126,8 @@ impl DatabaseProvider for RedisProvider {
 
 pub struct RedisSession {
     engine: DatabaseEngine,
-    conn: Arc<Mutex<MultiplexedConnection>>,
+    /// `MultiplexedConnection` is cheap to clone and safe for concurrent requests (zero lock contention).
+    conn: MultiplexedConnection,
     current_db: Arc<Mutex<u16>>,
     server_version: String,
 }
@@ -126,19 +136,29 @@ pub struct RedisSession {
 impl CatalogProvider for RedisSession {
     async fn list_databases(&self) -> DbResult<Vec<DatabaseInfo>> {
         let current = *self.current_db.lock().await;
-        let mut conn = self.conn.lock().await;
+        let mut conn = self.conn.clone();
 
-        let count: u16 = redis::cmd("CONFIG")
-            .arg("GET")
-            .arg("databases")
-            .query_async::<Vec<String>>(&mut *conn)
+        // Parse `INFO keyspace` so we only list non-empty DBs (plus the active DB),
+        // avoiding 16 cluttered empty db0..db15 nodes.
+        let keyspace: String = redis::cmd("INFO")
+            .arg("keyspace")
+            .query_async(&mut conn)
             .await
-            .ok()
-            .and_then(|v| v.get(1).and_then(|s| s.parse::<u16>().ok()))
-            .unwrap_or(16)
-            .clamp(1, 32);
+            .unwrap_or_default();
 
-        Ok((0..count)
+        let mut db_indices = BTreeSet::new();
+        db_indices.insert(current);
+        for line in keyspace.lines() {
+            let trimmed = line.trim();
+            if let Some((name, _rest)) = trimmed.split_once(':')
+                && let Some(num) = name.strip_prefix("db").and_then(|s| s.parse::<u16>().ok())
+            {
+                db_indices.insert(num);
+            }
+        }
+
+        Ok(db_indices
+            .into_iter()
             .map(|idx| DatabaseInfo {
                 name: format!("db{idx}"),
                 is_current: idx == current,
@@ -147,31 +167,92 @@ impl CatalogProvider for RedisSession {
     }
 
     async fn list_namespaces(&self, database: &str) -> DbResult<Vec<NamespaceInfo>> {
-        Ok(vec![NamespaceInfo {
-            database: database.to_string(),
-            name: database.to_string(),
-            is_system: false,
-        }])
+        let db_idx = parse_db_index(Some(database));
+        let mut conn = self.conn.clone();
+        select_db(&mut conn, db_idx).await?;
+
+        // Fast bounded SCAN to discover `:` key-prefix namespaces (e.g. `audit:events-api-registry`).
+        let mut prefixes = BTreeSet::new();
+        let mut cursor: u64 = 0;
+        let mut seen = 0usize;
+
+        for _ in 0..3 {
+            let (next_cursor, batch): (u64, Vec<String>) = redis::cmd("SCAN")
+                .arg(cursor)
+                .arg("COUNT")
+                .arg(100)
+                .query_async(&mut conn)
+                .await
+                .map_err(|e| DbError::QueryError(StructuredDbError::new(e.to_string())))?;
+
+            seen += batch.len();
+            for key in batch {
+                prefixes.insert(extract_key_prefix(&key));
+            }
+            cursor = next_cursor;
+            if cursor == 0 || seen >= NAMESPACE_SCAN_BUDGET || prefixes.len() >= 40 {
+                break;
+            }
+        }
+
+        let db_label = format!("db{db_idx}");
+        Ok(prefixes
+            .into_iter()
+            .map(|prefix| NamespaceInfo {
+                database: db_label.clone(),
+                name: prefix,
+                is_system: false,
+            })
+            .collect())
     }
 
     async fn list_tables(&self, database: &str, namespace: &str) -> DbResult<Vec<TableInfo>> {
         let db_idx = parse_db_index(Some(database));
-        let mut conn = self.conn.lock().await;
+        let mut conn = self.conn.clone();
         select_db(&mut conn, db_idx).await?;
 
-        let (_cursor, mut keys): (u64, Vec<String>) = redis::cmd("SCAN")
-            .arg(0)
-            .arg("COUNT")
-            .arg(SCAN_PAGE_LIMIT)
-            .query_async(&mut *conn)
-            .await
-            .map_err(|e| DbError::QueryError(StructuredDbError::new(e.to_string())))?;
+        let mut keys = Vec::with_capacity(KEYS_PER_PREFIX_LIMIT);
+        let mut cursor: u64 = 0;
+        let is_root = namespace.is_empty() || namespace == ROOT_PREFIX_LABEL;
+        let pattern = if is_root {
+            None
+        } else {
+            Some(format!("{namespace}:*"))
+        };
+
+        for _ in 0..5 {
+            let mut cmd = redis::cmd("SCAN");
+            cmd.arg(cursor);
+            if let Some(pat) = &pattern {
+                cmd.arg("MATCH").arg(pat);
+            }
+            cmd.arg("COUNT").arg(KEYS_PER_PREFIX_LIMIT);
+
+            let (next_cursor, batch): (u64, Vec<String>) = cmd
+                .query_async(&mut conn)
+                .await
+                .map_err(|e| DbError::QueryError(StructuredDbError::new(e.to_string())))?;
+
+            for k in batch {
+                if is_root && k.contains(':') {
+                    continue;
+                }
+                keys.push(k);
+                if keys.len() >= KEYS_PER_PREFIX_LIMIT {
+                    break;
+                }
+            }
+            cursor = next_cursor;
+            if cursor == 0 || keys.len() >= KEYS_PER_PREFIX_LIMIT {
+                break;
+            }
+        }
 
         keys.sort();
-        keys.truncate(SCAN_PAGE_LIMIT);
+        keys.dedup();
+        keys.truncate(KEYS_PER_PREFIX_LIMIT);
 
-        // Pipeline TYPE for all scanned keys in a single round-trip so the UI & CLI know
-        // whether each key is a string, hash, list, set, zset, or stream immediately.
+        // Pipeline TYPE for all scanned keys in a single round-trip.
         let types: Vec<String> = if keys.is_empty() {
             Vec::new()
         } else {
@@ -179,12 +260,12 @@ impl CatalogProvider for RedisSession {
             for k in &keys {
                 pipe.cmd("TYPE").arg(k);
             }
-            pipe.query_async(&mut *conn).await.unwrap_or_default()
+            pipe.query_async(&mut conn).await.unwrap_or_default()
         };
 
         let db_label = format!("db{db_idx}");
         let ns_label = if namespace.is_empty() {
-            db_label.clone()
+            ROOT_PREFIX_LABEL.to_string()
         } else {
             namespace.to_string()
         };
@@ -214,43 +295,54 @@ impl CatalogProvider for RedisSession {
         table: &str,
     ) -> DbResult<TableDetails> {
         let db_idx = parse_db_index(Some(database));
-        let mut conn = self.conn.lock().await;
+        let mut conn = self.conn.clone();
         select_db(&mut conn, db_idx).await?;
 
-        let key_type: String = redis::cmd("TYPE")
+        // Pipeline TYPE, TTL, and OBJECT ENCODING in 1 round-trip.
+        let (key_type, ttl, encoding): (String, i64, Option<String>) = redis::pipe()
+            .cmd("TYPE")
             .arg(table)
-            .query_async(&mut *conn)
-            .await
-            .unwrap_or_else(|_| "unknown".to_string());
-        let ttl: i64 = redis::cmd("TTL")
+            .cmd("TTL")
             .arg(table)
-            .query_async(&mut *conn)
-            .await
-            .unwrap_or(-1);
-        let encoding: String = redis::cmd("OBJECT")
+            .cmd("OBJECT")
             .arg("ENCODING")
             .arg(table)
-            .query_async(&mut *conn)
+            .query_async(&mut conn)
             .await
-            .unwrap_or_else(|_| "—".to_string());
+            .unwrap_or_else(|_| ("unknown".to_string(), -1, None));
 
         let (len_cmd, read_cmd) = match key_type.as_str() {
-            "hash" => (Some("HLEN"), format!("HGETALL {}", self.engine.quote_identifier(table))),
-            "list" => (Some("LLEN"), format!("LRANGE {} 0 99", self.engine.quote_identifier(table))),
-            "set" => (Some("SCARD"), format!("SMEMBERS {}", self.engine.quote_identifier(table))),
+            "hash" => (
+                Some("HLEN"),
+                format!("HGETALL {}", self.engine.quote_identifier(table)),
+            ),
+            "list" => (
+                Some("LLEN"),
+                format!("LRANGE {} 0 99", self.engine.quote_identifier(table)),
+            ),
+            "set" => (
+                Some("SCARD"),
+                format!("SMEMBERS {}", self.engine.quote_identifier(table)),
+            ),
             "zset" => (
                 Some("ZCARD"),
-                format!("ZRANGE {} 0 99 WITHSCORES", self.engine.quote_identifier(table)),
+                format!(
+                    "ZRANGE {} 0 99 WITHSCORES",
+                    self.engine.quote_identifier(table)
+                ),
             ),
             "stream" => (
                 Some("XLEN"),
                 format!("XRANGE {} - + COUNT 100", self.engine.quote_identifier(table)),
             ),
-            _ => (Some("STRLEN"), format!("GET {}", self.engine.quote_identifier(table))),
+            _ => (
+                Some("STRLEN"),
+                format!("GET {}", self.engine.quote_identifier(table)),
+            ),
         };
 
         let length_val: Option<i64> = match len_cmd {
-            Some(c) => redis::cmd(c).arg(table).query_async(&mut *conn).await.ok(),
+            Some(c) => redis::cmd(c).arg(table).query_async(&mut conn).await.ok(),
             None => None,
         };
 
@@ -259,9 +351,10 @@ impl CatalogProvider for RedisSession {
             -2 => "missing / expired".to_string(),
             s => format!("{s}s"),
         };
+        let encoding_label = encoding.unwrap_or_else(|| "—".to_string());
 
         let summary_ddl = format!(
-            "-- Key: {table}\n-- Type: {key_type}\n-- Encoding: {encoding}\n-- TTL: {ttl_label}\n-- Length: {}\n\n{read_cmd}",
+            "-- Key: {table}\n-- Type: {key_type}\n-- Encoding: {encoding_label}\n-- TTL: {ttl_label}\n-- Length: {}\n\n{read_cmd}",
             length_val
                 .map(|n| n.to_string())
                 .unwrap_or_else(|| "—".to_string())
@@ -288,7 +381,7 @@ impl CatalogProvider for RedisSession {
             },
             ColumnInfo {
                 name: "encoding".into(),
-                data_type: encoding,
+                data_type: encoding_label,
                 nullable: true,
                 default_value: None,
                 is_primary_key: false,
@@ -338,9 +431,9 @@ impl DatabaseSession for RedisSession {
     }
 
     async fn ping(&self) -> DbResult<()> {
-        let mut conn = self.conn.lock().await;
+        let mut conn = self.conn.clone();
         let _: String = redis::cmd("PING")
-            .query_async(&mut *conn)
+            .query_async(&mut conn)
             .await
             .map_err(|e| DbError::ConnectionLost(e.to_string()))?;
         Ok(())
@@ -360,16 +453,13 @@ impl DatabaseSession for RedisSession {
         };
 
         let cmd_upper = args[0].to_ascii_uppercase();
-        let conn = Arc::clone(&self.conn);
+        let mut conn = self.conn.clone();
         let current_db = Arc::clone(&self.current_db);
         let (tx, rx) = mpsc::channel(options.channel_capacity.max(4));
 
         tokio::spawn(async move {
             let started = Instant::now();
-            let result = {
-                let mut guard = conn.lock().await;
-                cmd.query_async::<redis::Value>(&mut *guard).await
-            };
+            let result = cmd.query_async::<redis::Value>(&mut conn).await;
 
             match result {
                 Ok(val) => {
@@ -435,7 +525,7 @@ impl DatabaseSession for RedisSession {
 
     async fn switch_namespace(&self, namespace: &str) -> DbResult<()> {
         let idx = parse_db_index(Some(namespace));
-        let mut conn = self.conn.lock().await;
+        let mut conn = self.conn.clone();
         select_db(&mut conn, idx).await?;
         *self.current_db.lock().await = idx;
         Ok(())
@@ -443,6 +533,15 @@ impl DatabaseSession for RedisSession {
 
     async fn close(&self) -> DbResult<()> {
         Ok(())
+    }
+}
+
+/// Extract a clean namespace prefix from a Redis key (everything before the last `:`).
+/// e.g. `audit:events-api-registry:222224` -> `audit:events-api-registry`; `mykey` -> `(root)`.
+fn extract_key_prefix(key: &str) -> String {
+    match key.rfind(':') {
+        Some(pos) if pos > 0 => key[..pos].to_string(),
+        _ => ROOT_PREFIX_LABEL.to_string(),
     }
 }
 
