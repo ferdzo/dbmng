@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.6](https://github.com/ferdzo/dbmng/compare/v0.2.5...v0.2.6) (2026-12-09)
+
+
+### Bug Fixes
+
+* **app:** set application identity, app_id, and window title to dbmng ([60cfd6f](https://github.com/ferdzo/dbmng/commit/60cfd6ff0957ea00386b0cfb99d735db11cc5caf))
+* **app:** set application identity, Wayland/X11 app_id, and window title to dbmng ([7b16b32](https://github.com/ferdzo/dbmng/commit/7b16b321f2e8e23e2526ace86fcfb90ed9ffb5ea))
+
 ## [0.2.5](https://github.com/ferdzo/dbmng/compare/v0.2.4...v0.2.5) (2026-12-07)
 
 
