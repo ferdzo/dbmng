@@ -58,6 +58,7 @@ fn main() -> ExitCode {
         .with_assets(DbmngAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            cx.set_app_identity("xyz.ferdzo.dbmng", "dbmng");
             bind_workspace_keys(cx);
             register_app_menus(cx);
             cx.on_window_closed(|cx, _| {
@@ -68,11 +69,15 @@ fn main() -> ExitCode {
             .detach();
 
             let bounds = Bounds::centered(None, size(px(1360.0), px(860.0)), cx);
+            let mut titlebar = TitleBar::title_bar_options();
+            titlebar.title = Some("dbmng".into());
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(800.0), px(540.0))),
                 window_background: WindowBackgroundAppearance::Transparent,
                 window_decorations: Some(WindowDecorations::Client),
+                app_id: Some("dbmng".to_string()),
+                titlebar: Some(titlebar),
                 ..TitleBar::window_options()
             };
 
