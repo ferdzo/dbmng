@@ -95,7 +95,7 @@ where
                                 "name": "dbmng",
                                 "version": env!("CARGO_PKG_VERSION")
                             },
-                            "instructions": "dbmng exposes 2 tools: 'inspect' (list connections, databases, tables with columns, or table DDL) and 'query' (execute SQL; read-only by default). Call inspect() if you don't know the connection name, or inspect({connection}) to get databases and tables in a single call. Avoid exploratory SELECT version() queries unless asked."
+                            "instructions": "dbmng exposes 2 tools: 'inspect' (list connections, databases, tables/collections/key prefixes with schema/DDL) and 'query' (execute SQL, Redis/Valkey, or MongoDB queries/commands; read-only by default). Call inspect() if you don't know the connection name, or inspect({connection}) to get databases and objects in a single call. Avoid exploratory version queries unless asked."
                         }
                     }))
                     .await;
@@ -207,7 +207,7 @@ mod tests {
                 "name": "query",
                 "arguments": {
                     "connection": ":memory:",
-                    "sql": "SELECT 1 AS first; SELECT 2 AS second;"
+                    "query": "SELECT 1 AS first; SELECT 2 AS second;"
                 }
             }
         });
@@ -253,7 +253,7 @@ mod tests {
                 "name": "query",
                 "arguments": {
                     "connection": ":memory:",
-                    "sql": "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 50000000) SELECT count(*) FROM cnt"
+                    "query": "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 50000000) SELECT count(*) FROM cnt"
                 }
             }
         });
