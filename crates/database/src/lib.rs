@@ -13,7 +13,10 @@ pub use catalog::{
     NamespaceInfo, NamespaceKey, RoutineInfo, RoutineKind, TableDetails, TableInfo, TableKey,
     TableKind, TriggerInfo,
 };
-pub use config::{ConnectionConfig, ConnectionCredentials, DatabaseEngine, TlsConfig, TlsMode};
+pub use config::{
+    ConnectionConfig, ConnectionCredentials, ConnectionExportBundle, DatabaseEngine, TlsConfig,
+    TlsMode,
+};
 pub use error::{DbError, DbResult, StructuredDbError};
 pub use traits::{
     CatalogProvider, DatabaseProvider, DatabaseSession, ProviderDescriptor, ProviderRegistry,

@@ -1,7 +1,8 @@
 use std::path::Path;
 
 use dbmng_database::{
-    ConnectionConfig, ConnectionCredentials, DatabaseEngine, DbResult, ProviderDescriptor,
+    ConnectionConfig, ConnectionCredentials, ConnectionExportBundle, DatabaseEngine, DbResult,
+    ProviderDescriptor,
 };
 use uuid::Uuid;
 
@@ -46,6 +47,56 @@ impl DbmngCore {
     pub fn list_connections(&self) -> CoreResult<Vec<ConnectionConfig>> {
         let guard = self.store.lock().unwrap_or_else(|e| e.into_inner());
         Ok(guard.list_connections()?)
+    }
+
+    /// Export all saved connection profiles as secret-free JSON (passwords are never included).
+    pub fn export_connections_json(&self) -> CoreResult<String> {
+        let connections = self.list_connections()?;
+        let bundle = ConnectionExportBundle {
+            version: 1,
+            connections,
+        };
+        serde_json::to_string_pretty(&bundle)
+            .map_err(|e| CoreError::InvalidInput(format!("Failed to serialize connections: {e}")))
+    }
+
+    /// Import connection profiles from secret-free JSON (`ConnectionExportBundle` or `Vec<ConnectionConfig>`).
+    /// Returns the number of imported/updated profiles.
+    pub fn import_connections_json(&self, json: &str, overwrite: bool) -> CoreResult<usize> {
+        let imported: Vec<ConnectionConfig> =
+            if let Ok(bundle) = serde_json::from_str::<ConnectionExportBundle>(json) {
+                bundle.connections
+            } else {
+                serde_json::from_str::<Vec<ConnectionConfig>>(json).map_err(|e| {
+                    CoreError::InvalidInput(format!("Invalid connection import JSON: {e}"))
+                })?
+            };
+
+        let guard = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        let existing = guard.list_connections()?;
+        let mut count = 0usize;
+        for mut cfg in imported {
+            if let Some(prev) = existing.iter().find(|e| e.id == cfg.id) {
+                if !overwrite {
+                    continue;
+                }
+                let _ = prev;
+            } else if existing
+                .iter()
+                .any(|e| e.name.eq_ignore_ascii_case(&cfg.name))
+                && !overwrite
+            {
+                continue;
+            } else if let Some(prev_by_name) = existing
+                .iter()
+                .find(|e| e.name.eq_ignore_ascii_case(&cfg.name))
+            {
+                cfg.id = prev_by_name.id;
+            }
+            guard.save_connection(&cfg)?;
+            count += 1;
+        }
+        Ok(count)
     }
 
     pub fn resolve_connection(&self, target: ConnectionRef<'_>) -> CoreResult<ConnectionConfig> {
@@ -145,5 +196,42 @@ impl DbmngCore {
             .collect();
         let _ = session.close().await;
         Ok((version, databases))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn export_and_import_connections_preserve_env_group_without_secrets() {
+        let src = DbmngCore::open_in_memory().unwrap();
+        let mut cfg = ConnectionConfig::new(
+            "Prod PG",
+            DatabaseEngine::Postgres,
+            "db.prod.internal",
+            5432,
+            "readonly",
+            Some("app".to_string()),
+        );
+        cfg.environment = Some("prod".to_string());
+        cfg.group = Some("Core Infra".to_string());
+        src.save_connection(&cfg, Some("super-secret-password"))
+            .unwrap();
+
+        let json = src.export_connections_json().unwrap();
+        assert!(!json.contains("super-secret-password"));
+        assert!(json.contains("\"environment\": \"prod\""));
+        assert!(json.contains("\"group\": \"Core Infra\""));
+
+        let dst = DbmngCore::open_in_memory().unwrap();
+        let imported = dst.import_connections_json(&json, false).unwrap();
+        assert_eq!(imported, 1);
+
+        let loaded = dst.list_connections().unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].environment.as_deref(), Some("prod"));
+        assert_eq!(loaded[0].group.as_deref(), Some("Core Infra"));
+        assert!(dst.resolve_credentials(&loaded[0]).password.is_none());
     }
 }

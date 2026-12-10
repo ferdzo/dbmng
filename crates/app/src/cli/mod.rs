@@ -43,7 +43,7 @@ pub(crate) fn print_help() {
         "dbmng {} — native database IDE & CLI\n\n\
 USAGE:\n  \
   dbmng [--foreground]                    Launch desktop application (detaches by default)\n  \
-  dbmng connections [-f FMT]              List saved database connections\n  \
+  dbmng connections [SUBCOMMAND]          Manage saved connections (list, add, edit, show, test, delete)\n  \
   dbmng query -c TARGET [OPTIONS] [SQL]   Execute SQL headlessly\n  \
   dbmng run <FILE> -c TARGET [OPTIONS]    Stream-execute a SQL file from disk\n  \
   dbmng tables -c TARGET [OPTIONS]        List tables and views\n  \

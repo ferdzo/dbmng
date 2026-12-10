@@ -14,9 +14,9 @@ use dbmng_database::{
 };
 use dbmng_result_engine::{build_table_browse_query, ExecutionStatus, ExportFormat, ResultBuffer};
 use dbmng_sql_engine::{
-    build_explain_sql, detect_destructive_statements, diagnose, extract_variables, format_sql,
-    quote_qualified, resolve_table_aliases, split_statements, statement_at_cursor,
-    substitute_variables, DestructiveWarning, SqlDiagnostic,
+    build_explain_sql, build_kill_query_sql, detect_destructive_statements, diagnose,
+    extract_variables, format_sql, quote_qualified, resolve_table_aliases, session_monitor_spec,
+    split_statements, statement_at_cursor, substitute_variables, DestructiveWarning, SqlDiagnostic,
 };
 use dbmng_storage::{
     AppPreferences, CredentialStore, LocalStore, PersistedTab, QueryHistoryEntry, SavedQuery,
@@ -131,6 +131,7 @@ enum PaletteAction {
     NewTab,
     NewConnection,
     RefreshCatalog,
+    SessionMonitor,
     ToggleTheme,
     ToggleSidebar,
     FormatSql,
@@ -419,6 +420,7 @@ pub struct DbmngWorkspace {
     sidebar_filter_input: Entity<InputState>,
     sidebar_filter: String,
     expanded_connections: HashSet<Uuid>,
+    collapsed_groups: HashSet<String>,
     expanded_dbs: HashSet<(Uuid, String)>,
     expanded_namespaces: HashSet<(Uuid, String, String)>,
     expanded_tables: HashSet<(Uuid, String, String, String)>,
@@ -549,6 +551,7 @@ impl DbmngWorkspace {
             sidebar_filter_input,
             sidebar_filter: String::new(),
             expanded_connections: HashSet::new(),
+            collapsed_groups: HashSet::new(),
             expanded_dbs: HashSet::new(),
             expanded_namespaces: HashSet::new(),
             expanded_tables: HashSet::new(),
@@ -3303,6 +3306,80 @@ impl DbmngWorkspace {
         cx.notify();
     }
 
+    fn open_session_monitor(
+        &mut self,
+        conn_id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(cfg) = self.connections.iter().find(|c| c.id == conn_id).cloned() else {
+            return;
+        };
+        let Some(spec) = session_monitor_spec(cfg.engine) else {
+            self.status_message = Some(format!(
+                "Session Monitor is not supported for {}.",
+                cfg.engine.display_name()
+            ));
+            cx.notify();
+            return;
+        };
+        if !self.live_connections.contains_key(&conn_id) {
+            self.connect_or_activate(conn_id, cx);
+        }
+        let sql = spec.list_sql.to_string();
+        self.add_tab(format!("Sessions · {}", cfg.name), sql.clone(), window, cx);
+        if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
+            tab.connection_id = Some(conn_id);
+        }
+        self.execute_sql(sql, cx);
+    }
+
+    fn kill_selected_session(&mut self, cx: &mut Context<Self>) {
+        let engine = self.active_engine();
+        let Some(spec) = session_monitor_spec(engine) else {
+            self.status_message = Some("Kill Query is not supported for this engine.".into());
+            cx.notify();
+            return;
+        };
+        let Some(tab) = self.tabs.get(self.active_tab_idx) else {
+            return;
+        };
+        let Some((row_ix, _)) = tab.table.read(cx).selected_cell() else {
+            self.status_message = Some("Select a session row in the results grid first.".into());
+            cx.notify();
+            return;
+        };
+        let target_id = {
+            let tbl = tab.table.read(cx);
+            let buf = &tbl.delegate().buffer;
+            let Some(col_idx) = buf
+                .columns
+                .iter()
+                .position(|c| c.name.eq_ignore_ascii_case(spec.id_column))
+            else {
+                self.status_message = Some(format!(
+                    "Current result has no '{}' column — open Session Monitor first.",
+                    spec.id_column
+                ));
+                cx.notify();
+                return;
+            };
+            let vis_row = buf.current_page_range().start + row_ix;
+            let Some(val) = buf.visible_row(vis_row).and_then(|r| r.get(col_idx)) else {
+                return;
+            };
+            val.to_display_string()
+        };
+
+        match build_kill_query_sql(engine, &target_id) {
+            Ok(kill_sql) => self.execute_script(vec![kill_sql, spec.list_sql.to_string()], cx),
+            Err(err) => {
+                self.status_message = Some(err);
+                cx.notify();
+            }
+        }
+    }
+
     fn jump_to_foreign_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((conn_id, _, _, _)) = self.active_tab_session() else {
             return;
@@ -3588,6 +3665,14 @@ impl DbmngWorkspace {
                 action: PaletteAction::RefreshCatalog,
             },
             PaletteEntry {
+                label: "Session Monitor".into(),
+                detail: "Inspect active queries / sessions".into(),
+                badge: "CMD",
+                engine: None,
+                conn_status: None,
+                action: PaletteAction::SessionMonitor,
+            },
+            PaletteEntry {
                 label: "Toggle Dark / Light Theme".into(),
                 detail: mod_shift_key("T"),
                 badge: "CMD",
@@ -3710,6 +3795,14 @@ impl DbmngWorkspace {
             }
             PaletteAction::NewConnection => self.open_connection_modal(None, window, cx),
             PaletteAction::RefreshCatalog => self.refresh_active_catalog(cx),
+            PaletteAction::SessionMonitor => {
+                if let Some(cid) = self
+                    .active_tab_connection_id()
+                    .or(self.active_connection_id)
+                {
+                    self.open_session_monitor(cid, window, cx);
+                }
+            }
             PaletteAction::ToggleTheme => self.toggle_theme(window, cx),
             PaletteAction::ToggleSidebar => {
                 self.sidebar_open = !self.sidebar_open;
@@ -4712,7 +4805,80 @@ impl DbmngWorkspace {
                 .into_any_element();
         }
 
-        for cfg in &self.connections {
+        let mut ordered_conns: Vec<&ConnectionConfig> = self.connections.iter().collect();
+        let has_groups = ordered_conns.iter().any(|c| c.group_name().is_some());
+        if has_groups {
+            ordered_conns.sort_by(|a, b| match (a.group_name(), b.group_name()) {
+                (Some(ga), Some(gb)) => ga
+                    .to_ascii_lowercase()
+                    .cmp(&gb.to_ascii_lowercase())
+                    .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase())),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()),
+            });
+        }
+
+        let mut last_group: Option<String> = None;
+        let mut emitted_ungrouped_header = false;
+
+        for cfg in ordered_conns {
+            if has_groups {
+                if let Some(grp) = cfg.group_name() {
+                    if last_group.as_deref() != Some(grp) {
+                        last_group = Some(grp.to_string());
+                        let is_collapsed = self.collapsed_groups.contains(grp);
+                        let grp_toggle = grp.to_string();
+                        nodes.push(
+                            div()
+                                .id(ElementId::Name(format!("tree-grp-{grp}").into()))
+                                .h(px(22.0))
+                                .px_2()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(p.hover))
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if !this.collapsed_groups.remove(&grp_toggle) {
+                                        this.collapsed_groups.insert(grp_toggle.clone());
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(
+                                    Icon::new(if is_collapsed {
+                                        IconName::ChevronRight
+                                    } else {
+                                        IconName::ChevronDown
+                                    })
+                                    .size(px(11.0))
+                                    .text_color(p.fg_muted),
+                                )
+                                .child(
+                                    Icon::new(IconName::Folder)
+                                        .size(px(12.0))
+                                        .text_color(p.fg_muted),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(p.fg_secondary)
+                                        .truncate()
+                                        .child(grp.to_string()),
+                                )
+                                .into_any_element(),
+                        );
+                    }
+                    if self.collapsed_groups.contains(grp) {
+                        continue;
+                    }
+                } else if !emitted_ungrouped_header && last_group.is_some() {
+                    emitted_ungrouped_header = true;
+                    nodes.push(div().h(px(1.0)).bg(p.border_subtle).my_1().into_any_element());
+                }
+            }
+
             let conn_id = cfg.id;
             let is_live = self.live_connections.contains_key(&conn_id);
             let is_connecting = self.connecting_id == Some(conn_id);
@@ -4772,6 +4938,27 @@ impl DbmngWorkspace {
                             .truncate()
                             .child(cfg.name.clone()),
                     )
+                    .when_some(cfg.environment_tag().map(str::to_string), |el, env| {
+                        let env_lower = env.to_ascii_lowercase();
+                        let env_color = match env_lower.as_str() {
+                            "prod" | "production" => p.error,
+                            "staging" | "stage" => p.warning,
+                            "dev" | "development" | "local" => p.success,
+                            _ => p.fg_muted,
+                        };
+                        el.child(
+                            div()
+                                .px(px(4.0))
+                                .py(px(1.0))
+                                .border_1()
+                                .border_color(env_color.opacity(0.4))
+                                .text_size(px(9.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(env_color)
+                                .flex_shrink_0()
+                                .child(env),
+                        )
+                    })
                     .child(
                         div()
                             .w(px(7.0))
@@ -4791,6 +4978,7 @@ impl DbmngWorkspace {
                         let v2 = view_conn.clone();
                         let v3 = view_conn.clone();
                         let v4 = view_conn.clone();
+                        let v5 = view_conn.clone();
                         let cfg_for_edit = cfg_menu_edit.clone();
                         let mut m = if is_live {
                             menu.item(PopupMenuItem::new("Disconnect").on_click(move |_, _, cx| {
@@ -4805,6 +4993,15 @@ impl DbmngWorkspace {
                                 });
                             }))
                         };
+                        if is_live && session_monitor_spec(cfg_for_edit.engine).is_some() {
+                            m = m.item(PopupMenuItem::new("Session Monitor").on_click(
+                                move |_, window, cx| {
+                                    let _ = v5.update(cx, |ws, cx| {
+                                        ws.open_session_monitor(conn_id, window, cx);
+                                    });
+                                },
+                            ));
+                        }
                         m = m
                             .item(PopupMenuItem::new("New Query Tab").on_click(
                                 move |_, window, cx| {
@@ -8062,6 +8259,17 @@ impl DbmngWorkspace {
                                                     .with_priority(3),
                                                 )
                                             }),
+                                    )
+                                    .child(
+                                        Button::new("res-kill-query")
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(IconName::Close)
+                                            .label("Kill")
+                                            .tooltip("Kill Selected Session / Query (Session Monitor)")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.kill_selected_session(cx);
+                                            })),
                                     )
                                     .child(
                                         Button::new("res-fk-jump")
