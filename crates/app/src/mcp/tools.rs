@@ -371,7 +371,13 @@ impl McpContext {
 
     async fn tool_query(&self, args: &Value, request: &InFlightRequest) -> Result<String, String> {
         let conn = required_str(args, "connection")?;
-        let sql = required_str(args, "sql")?;
+        let query = args
+            .get("query")
+            .or_else(|| args.get("sql"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Missing required parameter 'query'".to_string())?;
         let database = args.get("database").and_then(Value::as_str);
         let max_rows = args
             .get("max_rows")
@@ -394,7 +400,7 @@ impl McpContext {
 
         let mut stream = self
             .core
-            .execute_sql_with_options(sid, sql, opts)
+            .execute_sql_with_options(sid, query, opts)
             .await
             .map_err(|e| e.to_string())?;
         let exec_id = stream.execution_id;
@@ -539,31 +545,31 @@ pub fn tool_definitions() -> Value {
     json!([
         {
             "name": "inspect",
-            "description": "Discover saved database connections, databases, tables (with column types when <= 15 tables), or full CREATE TABLE DDL in one call. Omit 'connection' to list saved connections; pass 'connection' to list databases & tables; pass 'tables' to fetch DDL.",
+            "description": "Discover saved database connections, databases, tables/collections/key prefixes (with columns when <= 15 objects), or full DDL/schema in one call. Omit 'connection' to list saved connections; pass 'connection' to list databases & objects; pass 'tables' to fetch DDL/schema.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "connection": { "type": "string", "description": "Saved connection name, UUID, or SQLite path. Omit to list saved connections." },
                     "database": { "type": "string", "description": "Optional target database name" },
                     "schema": { "type": "string", "description": "Optional target schema/namespace (e.g. public)" },
-                    "tables": { "type": "array", "items": { "type": "string" }, "description": "Optional table names (or schema.table) to fetch full CREATE TABLE DDL" },
-                    "filter": { "type": "string", "description": "Optional case-insensitive substring filter on table names" },
+                    "tables": { "type": "array", "items": { "type": "string" }, "description": "Optional table/collection/key names (or schema.table) to fetch full DDL or schema details" },
+                    "filter": { "type": "string", "description": "Optional case-insensitive substring filter on object names" },
                     "refresh": { "type": "boolean", "description": "Bypass catalog cache" }
                 }
             }
         },
         {
             "name": "query",
-            "description": "Execute SQL against a database connection. Read-only by default unless dbmng mcp was started with --allow-write. Results are bounded by max_rows and cell size.",
+            "description": "Execute a query or command against a database connection (SQL, Redis/Valkey commands, MongoDB JSON commands, etc.). Read-only by default unless dbmng mcp was started with --allow-write. Results are bounded by max_rows and cell size.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "connection": { "type": "string", "description": "Saved connection name, UUID, or SQLite path" },
-                    "sql": { "type": "string", "description": "SQL query to execute" },
+                    "query": { "type": "string", "description": "Query or command string to execute (SQL, Redis/Valkey command, MongoDB JSON command, etc.)" },
                     "database": { "type": "string", "description": "Optional target database override" },
                     "max_rows": { "type": "integer", "description": "Maximum rows to return (default: 100, max: 1000)" }
                 },
-                "required": ["connection", "sql"]
+                "required": ["connection", "query"]
             }
         }
     ])

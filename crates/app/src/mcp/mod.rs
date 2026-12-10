@@ -90,7 +90,7 @@ fn print_mcp_help() {
 USAGE:\n  \
   dbmng mcp [OPTIONS]\n\n\
 OPTIONS:\n  \
-  --allow-write               Allow write/DDL SQL statements (read-only by default)\n  \
+  --allow-write               Allow write/mutating queries and commands (read-only by default)\n  \
   -c, --connection <NAME>     Restrict exposed connections to <NAME> (repeatable)\n  \
   --max-rows <N>              Default row cap per query (default: 100, max: 1000)\n  \
   -h, --help                  Show this help"
