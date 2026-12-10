@@ -10,6 +10,7 @@ pub mod diagnostics;
 pub mod explain;
 pub mod format;
 pub mod lexer;
+pub mod monitor;
 pub mod readonly;
 pub mod safety;
 pub mod statements;
@@ -21,6 +22,7 @@ pub use diagnostics::{diagnose, DiagnosticSeverity, SqlDiagnostic};
 pub use explain::build_explain_sql;
 pub use format::format_sql;
 pub use lexer::{highlight, tokenize, HighlightKind, HighlightSpan, Token, TokenKind};
+pub use monitor::{build_kill_query_sql, session_monitor_spec, SessionMonitorSpec};
 pub use readonly::check_read_only_sql;
 pub use safety::{detect_destructive_statements, DestructiveKind, DestructiveWarning};
 pub use statements::{
