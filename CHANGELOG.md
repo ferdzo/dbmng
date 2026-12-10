@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.2.7](https://github.com/ferdzo/dbmng/compare/v0.2.6...v0.2.7) (2026-12-10)
+
+
+### Features
+
+* **cli:** add add, edit, show, test, and delete subcommands to dbmng connections ([1c1f064](https://github.com/ferdzo/dbmng/commit/1c1f064a1128eee123e1e4a91a38bbb1c93d8175))
+* **core,ui,cli:** add connection environment tags, sidebar grouping, and secret-free export/import ([46b7053](https://github.com/ferdzo/dbmng/commit/46b7053e8dc9257315d2702d31552e1febc0d48e))
+* **sql-engine,ui:** active sessions / running queries monitor with Kill Query ([60b1d08](https://github.com/ferdzo/dbmng/commit/60b1d0878f75cdfd175f35df30ba8c0b2bc8dc2b))
+* **sql-engine,ui:** add active session monitor and Kill Query action ([a87be94](https://github.com/ferdzo/dbmng/commit/a87be94d603ba763e594f23e73b40121547cba58))
+
+
+### Bug Fixes
+
+* **mcp:** use engine-agnostic 'query' terminology and parameter instead of 'sql' ([c35d6bf](https://github.com/ferdzo/dbmng/commit/c35d6bfb9406009add76f82dfaa3307565d77ac0))
+* **mcp:** use engine-agnostic query terminology (SQL, Redis, MongoDB) ([cb56645](https://github.com/ferdzo/dbmng/commit/cb56645da9f669e25a1664c4adfbc2b91c040065))
+* **ui:** reconnect live and dedicated sessions when saving edited connection ([2782e4d](https://github.com/ferdzo/dbmng/commit/2782e4dd1dccaec81ac9e7b3fb4666103b80ce69))
+* **ui:** reconnect live sessions when saving edited connection ([e834d19](https://github.com/ferdzo/dbmng/commit/e834d1998852751547a5e7ebe11b8cc169286fac))
+
 ## [0.2.6](https://github.com/ferdzo/dbmng/compare/v0.2.5...v0.2.6) (2026-12-09)
 
 
