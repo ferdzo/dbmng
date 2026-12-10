@@ -419,6 +419,7 @@ pub struct DbmngWorkspace {
     sidebar_filter_input: Entity<InputState>,
     sidebar_filter: String,
     expanded_connections: HashSet<Uuid>,
+    collapsed_groups: HashSet<String>,
     expanded_dbs: HashSet<(Uuid, String)>,
     expanded_namespaces: HashSet<(Uuid, String, String)>,
     expanded_tables: HashSet<(Uuid, String, String, String)>,
@@ -549,6 +550,7 @@ impl DbmngWorkspace {
             sidebar_filter_input,
             sidebar_filter: String::new(),
             expanded_connections: HashSet::new(),
+            collapsed_groups: HashSet::new(),
             expanded_dbs: HashSet::new(),
             expanded_namespaces: HashSet::new(),
             expanded_tables: HashSet::new(),
@@ -4712,7 +4714,80 @@ impl DbmngWorkspace {
                 .into_any_element();
         }
 
-        for cfg in &self.connections {
+        let mut ordered_conns: Vec<&ConnectionConfig> = self.connections.iter().collect();
+        let has_groups = ordered_conns.iter().any(|c| c.group_name().is_some());
+        if has_groups {
+            ordered_conns.sort_by(|a, b| match (a.group_name(), b.group_name()) {
+                (Some(ga), Some(gb)) => ga
+                    .to_ascii_lowercase()
+                    .cmp(&gb.to_ascii_lowercase())
+                    .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase())),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()),
+            });
+        }
+
+        let mut last_group: Option<String> = None;
+        let mut emitted_ungrouped_header = false;
+
+        for cfg in ordered_conns {
+            if has_groups {
+                if let Some(grp) = cfg.group_name() {
+                    if last_group.as_deref() != Some(grp) {
+                        last_group = Some(grp.to_string());
+                        let is_collapsed = self.collapsed_groups.contains(grp);
+                        let grp_toggle = grp.to_string();
+                        nodes.push(
+                            div()
+                                .id(ElementId::Name(format!("tree-grp-{grp}").into()))
+                                .h(px(22.0))
+                                .px_2()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(p.hover))
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if !this.collapsed_groups.remove(&grp_toggle) {
+                                        this.collapsed_groups.insert(grp_toggle.clone());
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(
+                                    Icon::new(if is_collapsed {
+                                        IconName::ChevronRight
+                                    } else {
+                                        IconName::ChevronDown
+                                    })
+                                    .size(px(11.0))
+                                    .text_color(p.fg_muted),
+                                )
+                                .child(
+                                    Icon::new(IconName::Folder)
+                                        .size(px(12.0))
+                                        .text_color(p.fg_muted),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(p.fg_secondary)
+                                        .truncate()
+                                        .child(grp.to_string()),
+                                )
+                                .into_any_element(),
+                        );
+                    }
+                    if self.collapsed_groups.contains(grp) {
+                        continue;
+                    }
+                } else if !emitted_ungrouped_header && last_group.is_some() {
+                    emitted_ungrouped_header = true;
+                    nodes.push(div().h(px(1.0)).bg(p.border_subtle).my_1().into_any_element());
+                }
+            }
+
             let conn_id = cfg.id;
             let is_live = self.live_connections.contains_key(&conn_id);
             let is_connecting = self.connecting_id == Some(conn_id);
@@ -4772,6 +4847,27 @@ impl DbmngWorkspace {
                             .truncate()
                             .child(cfg.name.clone()),
                     )
+                    .when_some(cfg.environment_tag().map(str::to_string), |el, env| {
+                        let env_lower = env.to_ascii_lowercase();
+                        let env_color = match env_lower.as_str() {
+                            "prod" | "production" => p.error,
+                            "staging" | "stage" => p.warning,
+                            "dev" | "development" | "local" => p.success,
+                            _ => p.fg_muted,
+                        };
+                        el.child(
+                            div()
+                                .px(px(4.0))
+                                .py(px(1.0))
+                                .border_1()
+                                .border_color(env_color.opacity(0.4))
+                                .text_size(px(9.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(env_color)
+                                .flex_shrink_0()
+                                .child(env),
+                        )
+                    })
                     .child(
                         div()
                             .w(px(7.0))

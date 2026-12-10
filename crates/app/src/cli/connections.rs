@@ -24,6 +24,8 @@ pub fn run(args: &[String]) -> ExitCode {
         "show" | "get" => run_show(&args[1..]),
         "test" => run_test(&args[1..]),
         "delete" | "rm" | "remove" => run_delete(&args[1..]),
+        "export" => run_export(&args[1..]),
+        "import" => run_import(&args[1..]),
         other if other.starts_with('-') => run_list(args),
         other => {
             eprintln!("error: unknown connections subcommand '{other}'\n");
@@ -42,7 +44,9 @@ USAGE:\n  \
   dbmng connections edit <TARGET> [OPTIONS]\n  \
   dbmng connections show <TARGET> [-f table|json]\n  \
   dbmng connections test <TARGET>\n  \
-  dbmng connections delete <TARGET> [--yes]\n\n\
+  dbmng connections delete <TARGET> [--yes]\n  \
+  dbmng connections export [--output <FILE>]\n  \
+  dbmng connections import <FILE> [--overwrite]\n\n\
 ADD / EDIT OPTIONS:\n  \
   --name <NAME>               Connection profile name\n  \
   --engine <ENGINE>           postgres, mysql, mariadb, sqlite, cockroachdb, tidb, clickhouse, mssql, redis, valkey, mongodb, oracle\n  \
@@ -55,6 +59,8 @@ ADD / EDIT OPTIONS:\n  \
   --ca-cert <PATH>            Custom CA certificate PEM path\n  \
   --read-only                 Mark connection read-only\n  \
   --read-write                Mark connection read-write (edit)\n  \
+  --env <ENV>                 Environment tag (dev, staging, prod, etc.)\n  \
+  --group <GROUP>             Optional sidebar folder / group name\n  \
   --password <PWD>            Password (stored in OS keyring)\n  \
   --password-stdin            Read password from stdin (recommended for scripts)\n  \
   --clear-password            Remove stored password from OS keyring (edit)\n  \
@@ -116,6 +122,8 @@ fn run_list(args: &[String]) -> ExitCode {
                         "name": c.name,
                         "engine": c.engine,
                         "summary": c.summary(),
+                        "environment": c.environment,
+                        "group": c.group,
                         "read_only": c.read_only,
                     })
                 })
@@ -180,6 +188,8 @@ fn run_add(args: &[String]) -> ExitCode {
     let mut database: Option<String> = None;
     let mut tls: Option<TlsMode> = None;
     let mut ca_cert: Option<String> = None;
+    let mut environment: Option<String> = None;
+    let mut group: Option<String> = None;
     let mut read_only = false;
     let mut password: Option<String> = None;
     let mut password_stdin = false;
@@ -277,6 +287,20 @@ fn run_add(args: &[String]) -> ExitCode {
                 read_only = true;
                 i += 1;
             }
+            "--env" | "--environment" => {
+                let Ok(v) = next_arg(args, i, "--env") else {
+                    return ExitCode::from(2);
+                };
+                environment = Some(v.to_string());
+                i += 2;
+            }
+            "--group" => {
+                let Ok(v) = next_arg(args, i, "--group") else {
+                    return ExitCode::from(2);
+                };
+                group = Some(v.to_string());
+                i += 2;
+            }
             "--password" => {
                 let Ok(v) = next_arg(args, i, "--password") else {
                     return ExitCode::from(2);
@@ -358,6 +382,12 @@ fn run_add(args: &[String]) -> ExitCode {
         cfg.tls.ca_cert_path = Some(ca);
     }
     cfg.read_only = read_only;
+    if let Some(env) = environment {
+        cfg.environment = (!env.trim().is_empty()).then(|| env.trim().to_string());
+    }
+    if let Some(grp) = group {
+        cfg.group = (!grp.trim().is_empty()).then(|| grp.trim().to_string());
+    }
 
     if cfg.name.trim().is_empty() {
         eprintln!("error: connection name cannot be empty");
@@ -411,6 +441,8 @@ fn run_edit(args: &[String]) -> ExitCode {
     let mut database: Option<String> = None;
     let mut tls: Option<TlsMode> = None;
     let mut ca_cert: Option<String> = None;
+    let mut environment: Option<String> = None;
+    let mut group: Option<String> = None;
     let mut read_only: Option<bool> = None;
     let mut password: Option<String> = None;
     let mut password_stdin = false;
@@ -491,6 +523,20 @@ fn run_edit(args: &[String]) -> ExitCode {
             "--read-write" => {
                 read_only = Some(false);
                 i += 1;
+            }
+            "--env" | "--environment" => {
+                let Ok(v) = next_arg(args, i, "--env") else {
+                    return ExitCode::from(2);
+                };
+                environment = Some(v.to_string());
+                i += 2;
+            }
+            "--group" => {
+                let Ok(v) = next_arg(args, i, "--group") else {
+                    return ExitCode::from(2);
+                };
+                group = Some(v.to_string());
+                i += 2;
             }
             "--password" => {
                 let Ok(v) = next_arg(args, i, "--password") else {
@@ -576,6 +622,12 @@ fn run_edit(args: &[String]) -> ExitCode {
     if let Some(ro) = read_only {
         cfg.read_only = ro;
     }
+    if let Some(env) = environment {
+        cfg.environment = (!env.trim().is_empty()).then(|| env.trim().to_string());
+    }
+    if let Some(grp) = group {
+        cfg.group = (!grp.trim().is_empty()).then(|| grp.trim().to_string());
+    }
 
     if clear_password {
         let _ = core.credentials().delete_password(&cfg.credential_key());
@@ -659,6 +711,8 @@ fn run_show(args: &[String]) -> ExitCode {
             "database": cfg.database,
             "tls_mode": cfg.tls.mode,
             "ca_cert_path": cfg.tls.ca_cert_path,
+            "environment": cfg.environment,
+            "group": cfg.group,
             "read_only": cfg.read_only,
             "has_password": has_password,
         });
@@ -673,6 +727,8 @@ fn run_show(args: &[String]) -> ExitCode {
             vec!["port".into(), cfg.port.to_string()],
             vec!["username".into(), cfg.username],
             vec!["database".into(), cfg.database.unwrap_or_default()],
+            vec!["environment".into(), cfg.environment.unwrap_or_default()],
+            vec!["group".into(), cfg.group.unwrap_or_default()],
             vec!["tls".into(), cfg.tls.mode.display_name().to_string()],
             vec!["read_only".into(), cfg.read_only.to_string()],
             vec!["password_stored".into(), has_password.to_string()],
@@ -785,6 +841,109 @@ fn run_delete(args: &[String]) -> ExitCode {
 
     println!("Deleted connection '{}' ({})", cfg.name, cfg.id);
     ExitCode::SUCCESS
+}
+
+fn run_export(args: &[String]) -> ExitCode {
+    let mut output: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => {
+                print_connections_help();
+                return ExitCode::SUCCESS;
+            }
+            "-o" | "--output" => {
+                let Ok(v) = next_arg(args, i, "--output") else {
+                    return ExitCode::from(2);
+                };
+                output = Some(v.to_string());
+                i += 2;
+            }
+            other => {
+                eprintln!("error: unknown option '{other}'");
+                return ExitCode::from(2);
+            }
+        }
+    }
+
+    let core = match DbmngCore::open_default() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("error: failed to open local store: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let json = match core.export_connections_json() {
+        Ok(j) => j,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    if let Some(path) = output {
+        if let Err(e) = std::fs::write(&path, format!("{json}\n")) {
+            eprintln!("error: failed to write '{path}': {e}");
+            return ExitCode::FAILURE;
+        }
+        eprintln!("Exported connections (secret-free) to {path}");
+    } else {
+        println!("{json}");
+    }
+    ExitCode::SUCCESS
+}
+
+fn run_import(args: &[String]) -> ExitCode {
+    let mut file_path: Option<String> = None;
+    let mut overwrite = false;
+    for arg in args {
+        match arg.as_str() {
+            "-h" | "--help" => {
+                print_connections_help();
+                return ExitCode::SUCCESS;
+            }
+            "--overwrite" => overwrite = true,
+            other if other.starts_with('-') => {
+                eprintln!("error: unknown option '{other}'");
+                return ExitCode::from(2);
+            }
+            positional if file_path.is_none() => file_path = Some(positional.to_string()),
+            other => {
+                eprintln!("error: unexpected argument '{other}'");
+                return ExitCode::from(2);
+            }
+        }
+    }
+
+    let Some(path) = file_path else {
+        eprintln!("error: import JSON file path is required");
+        return ExitCode::from(2);
+    };
+    let json = match std::fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: failed to read '{path}': {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let core = match DbmngCore::open_default() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("error: failed to open local store: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match core.import_connections_json(&json, overwrite) {
+        Ok(count) => {
+            println!("Imported {count} connection profile(s) from {path}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn read_password_stdin() -> io::Result<String> {

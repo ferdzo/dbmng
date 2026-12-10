@@ -8,7 +8,7 @@ use dbmng_database::{
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{Icon, Sizable};
+use gpui_kit::component::{Icon, Selectable, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use uuid::Uuid;
@@ -51,12 +51,14 @@ pub struct ConnectionModal {
     form_tab: FormTab,
     tls_mode: TlsMode,
     read_only: bool,
+    environment: Option<String>,
     palette: GraphitePalette,
     drafts: HashMap<DatabaseEngine, ProviderDraft>,
 
     search_input: Entity<InputState>,
     search_query: String,
     name_input: Entity<InputState>,
+    group_input: Entity<InputState>,
     host_input: Entity<InputState>,
     port_input: Entity<InputState>,
     database_input: Entity<InputState>,
@@ -81,50 +83,69 @@ impl ConnectionModal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (editing_id, engine, tls_mode, read_only, name, host, port, database, user, pwd, ca) =
-            if let Some((cfg, pwd)) = existing {
-                (
-                    Some(cfg.id),
-                    cfg.engine,
-                    cfg.tls.mode,
-                    cfg.read_only,
-                    cfg.name,
-                    cfg.host,
-                    cfg.port.to_string(),
-                    cfg.database.unwrap_or_default(),
-                    cfg.username,
-                    pwd.unwrap_or_default(),
-                    cfg.tls.ca_cert_path.unwrap_or_default(),
-                )
-            } else if let Some(default_desc) = runtime.registry.descriptors().into_iter().next() {
-                (
-                    None,
-                    default_desc.engine,
-                    TlsMode::Prefer,
-                    false,
-                    format!("Local {}", default_desc.display_name),
-                    "127.0.0.1".to_string(),
-                    default_desc.default_port.to_string(),
-                    String::new(),
-                    default_desc.default_username.to_string(),
-                    String::new(),
-                    String::new(),
-                )
-            } else {
-                (
-                    None,
-                    DatabaseEngine::Postgres,
-                    TlsMode::Prefer,
-                    false,
-                    "Local PostgreSQL".to_string(),
-                    "127.0.0.1".to_string(),
-                    "5432".to_string(),
-                    String::new(),
-                    "postgres".to_string(),
-                    String::new(),
-                    String::new(),
-                )
-            };
+        let (
+            editing_id,
+            engine,
+            tls_mode,
+            read_only,
+            environment,
+            group,
+            name,
+            host,
+            port,
+            database,
+            user,
+            pwd,
+            ca,
+        ) = if let Some((cfg, pwd)) = existing {
+            (
+                Some(cfg.id),
+                cfg.engine,
+                cfg.tls.mode,
+                cfg.read_only,
+                cfg.environment,
+                cfg.group.unwrap_or_default(),
+                cfg.name,
+                cfg.host,
+                cfg.port.to_string(),
+                cfg.database.unwrap_or_default(),
+                cfg.username,
+                pwd.unwrap_or_default(),
+                cfg.tls.ca_cert_path.unwrap_or_default(),
+            )
+        } else if let Some(default_desc) = runtime.registry.descriptors().into_iter().next() {
+            (
+                None,
+                default_desc.engine,
+                TlsMode::Prefer,
+                false,
+                None,
+                String::new(),
+                format!("Local {}", default_desc.display_name),
+                "127.0.0.1".to_string(),
+                default_desc.default_port.to_string(),
+                String::new(),
+                default_desc.default_username.to_string(),
+                String::new(),
+                String::new(),
+            )
+        } else {
+            (
+                None,
+                DatabaseEngine::Postgres,
+                TlsMode::Prefer,
+                false,
+                None,
+                String::new(),
+                "Local PostgreSQL".to_string(),
+                "127.0.0.1".to_string(),
+                "5432".to_string(),
+                String::new(),
+                "postgres".to_string(),
+                String::new(),
+                String::new(),
+            )
+        };
 
         let make_input = |val: String,
                           placeholder: &'static str,
@@ -157,11 +178,13 @@ impl ConnectionModal {
             form_tab: FormTab::General,
             tls_mode,
             read_only,
+            environment,
             palette,
             drafts: HashMap::new(),
             search_input,
             search_query: String::new(),
             name_input: make_input(name, "Connection name", false, window, cx),
+            group_input: make_input(group, "Optional folder / group", false, window, cx),
             host_input: make_input(host, "127.0.0.1", false, window, cx),
             port_input: make_input(port, "5432", false, window, cx),
             database_input: make_input(database, "Optional", false, window, cx),
@@ -318,6 +341,9 @@ impl ConnectionModal {
         if let Some(id) = self.editing_id {
             cfg.id = id;
         }
+        let group_val = self.group_input.read(cx).value().trim().to_string();
+        cfg.group = (!group_val.is_empty()).then_some(group_val);
+        cfg.environment = self.environment.clone();
         cfg.read_only = self.read_only;
         cfg.tls = TlsConfig {
             mode: self.tls_mode,
@@ -896,6 +922,38 @@ impl Render for ConnectionModal {
                                                             )),
                                                     ),
                                             )
+                                            .child(field("Group (optional)", &self.group_input))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_1()
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.5))
+                                                            .text_color(p.fg_secondary)
+                                                            .mr_2()
+                                                            .child("Environment"),
+                                                    )
+                                                    .children(
+                                                        [None, Some("dev"), Some("staging"), Some("prod")]
+                                                            .into_iter()
+                                                            .enumerate()
+                                                            .map(|(ix, env_opt)| {
+                                                                let active = self.environment.as_deref() == env_opt;
+                                                                let label = env_opt.unwrap_or("none");
+                                                                let next_env = env_opt.map(str::to_string);
+                                                                Button::new(("file-env-pill", ix))
+                                                                    .xsmall()
+                                                                    .label(label)
+                                                                    .selected(active)
+                                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                                        this.environment = next_env.clone();
+                                                                        cx.notify();
+                                                                    }))
+                                                            }),
+                                                    ),
+                                            )
                                             .child(
                                                 div().pt_1().child(
                                                     Button::new("file-ro-toggle")
@@ -1025,6 +1083,42 @@ impl Render for ConnectionModal {
                                                         "Password",
                                                         &self.password_input,
                                                     ))),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_end()
+                                                    .gap_3()
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .child(field("Group (optional)", &self.group_input)),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap_1()
+                                                            .pb(px(2.0))
+                                                            .children(
+                                                                [None, Some("dev"), Some("staging"), Some("prod")]
+                                                                    .into_iter()
+                                                                    .enumerate()
+                                                                    .map(|(ix, env_opt)| {
+                                                                        let active = self.environment.as_deref() == env_opt;
+                                                                        let label = env_opt.unwrap_or("none");
+                                                                        let next_env = env_opt.map(str::to_string);
+                                                                        Button::new(("net-env-pill", ix))
+                                                                            .xsmall()
+                                                                            .label(label)
+                                                                            .selected(active)
+                                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                                this.environment = next_env.clone();
+                                                                                cx.notify();
+                                                                            }))
+                                                                    }),
+                                                            ),
+                                                    ),
                                             )
                                     })
                                     .when(!is_file_based && self.form_tab == FormTab::Tls, |el| {

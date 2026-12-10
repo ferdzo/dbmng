@@ -20,6 +20,7 @@ dbmng-oracle.workspace = true
 dbmng-sql-engine.workspace = true
 dbmng-storage.workspace = true
 
+serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true

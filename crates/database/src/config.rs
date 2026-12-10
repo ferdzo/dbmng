@@ -160,6 +160,10 @@ pub struct ConnectionConfig {
     pub connect_timeout_secs: u64,
     pub read_only: bool,
     pub color_tag: Option<String>,
+    #[serde(default)]
+    pub environment: Option<String>,
+    #[serde(default)]
+    pub group: Option<String>,
 }
 
 impl ConnectionConfig {
@@ -183,7 +187,23 @@ impl ConnectionConfig {
             connect_timeout_secs: 10,
             read_only: false,
             color_tag: None,
+            environment: None,
+            group: None,
         }
+    }
+
+    pub fn environment_tag(&self) -> Option<&str> {
+        self.environment
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    pub fn group_name(&self) -> Option<&str> {
+        self.group
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
     }
 
     /// Credential storage key for this connection.
@@ -206,7 +226,12 @@ impl ConnectionConfig {
     }
 }
 
-/// Runtime credentials resolved from secure local storage right before connecting.
+/// Secret-free export bundle of connection profiles for team sharing or backup.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConnectionExportBundle {
+    pub version: u32,
+    pub connections: Vec<ConnectionConfig>,
+}
 #[derive(Debug, Clone, Default)]
 pub struct ConnectionCredentials {
     pub password: Option<String>,
