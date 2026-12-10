@@ -1492,11 +1492,20 @@ impl DbmngWorkspace {
                 }
                 let conn_id = config.id;
                 let connect_now = *connect_immediately;
+                let was_live = this.live_connections.contains_key(&conn_id);
+                let had_dedicated = this.tabs.iter().any(|t| {
+                    t.dedicated_session
+                        .as_ref()
+                        .is_some_and(|ded| ded.conn_id == conn_id)
+                });
+                if was_live || had_dedicated {
+                    this.close_sessions_for_connection(conn_id);
+                }
                 this.status_message = Some(format!("Saved connection '{}'", config.name));
                 this.connection_modal = None;
                 this._modal_sub = None;
                 this.restore_workspace_focus(window, cx);
-                if connect_now {
+                if connect_now || was_live {
                     this.connect_or_activate(conn_id, cx);
                 }
                 cx.notify();
@@ -1652,16 +1661,31 @@ impl DbmngWorkspace {
         .detach();
     }
 
-    fn disconnect_connection(&mut self, id: Uuid, cx: &mut Context<Self>) {
+    fn close_sessions_for_connection(&mut self, id: Uuid) {
         if let Some(live) = self.live_connections.remove(&id) {
             self.runtime.spawn_close_session(live.session_id);
-            self.status_message = Some(format!("Disconnected from {}", live.config.name));
         }
-        self.expanded_connections.remove(&id);
+        for tab in &mut self.tabs {
+            if let Some(ded) = tab.dedicated_session.take_if(|d| d.conn_id == id) {
+                self.runtime.spawn_close_session(ded.session_id);
+            }
+        }
         self.expanded_dbs.retain(|(cid, _)| *cid != id);
         self.expanded_namespaces.retain(|(cid, _, _)| *cid != id);
         self.expanded_tables.retain(|(cid, _, _, _)| *cid != id);
         self.sync_completion_state();
+    }
+
+    fn disconnect_connection(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        if let Some(name) = self
+            .live_connections
+            .get(&id)
+            .map(|l| l.config.name.clone())
+        {
+            self.status_message = Some(format!("Disconnected from {name}"));
+        }
+        self.close_sessions_for_connection(id);
+        self.expanded_connections.remove(&id);
         cx.notify();
     }
 
