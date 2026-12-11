@@ -10,6 +10,8 @@ use dbmng_database::{
 use futures::TryStreamExt;
 use mongodb::bson::{doc, Bson, Document};
 use mongodb::options::FindOptions;
+use mongodb::results::CollectionSpecification;
+use mongodb::IndexModel;
 
 use crate::types::bson_type_name;
 use crate::MongoDbSession;
@@ -126,8 +128,9 @@ impl CatalogProvider for MongoDbSession {
             ordinal += 1;
         }
 
-        // 2. List indexes on the collection.
+        // 2. List indexes on the collection (keep full IndexModels for DDL generation).
         let mut indexes = Vec::new();
+        let mut raw_indexes = Vec::new();
         if let Ok(mut idx_cursor) = coll.list_indexes().await {
             while let Ok(Some(idx)) = idx_cursor.try_next().await {
                 let name = idx
@@ -156,17 +159,28 @@ impl CatalogProvider for MongoDbSession {
                     is_primary,
                     index_type: Some("BTree".to_string()),
                 });
+                raw_indexes.push(idx);
             }
         }
 
+        // 3. Fetch collection specification for createCollection options.
+        let mut spec: Option<CollectionSpecification> = None;
+        if let Ok(mut spec_cursor) = db
+            .list_collections()
+            .filter(doc! { "name": table })
+            .await
+        {
+            spec = spec_cursor.try_next().await.ok().flatten();
+        }
+
         let est_count = coll.estimated_document_count().await.ok();
-        let ddl = format!(
-            "// Collection: {db_name}.{table}\n// Estimated documents: {}\n// Sampled fields: {}\n\ndb.getCollection(\"{}\").find({{}}).limit(100)",
-            est_count
-                .map(|n| n.to_string())
-                .unwrap_or_else(|| "—".to_string()),
+        let ddl = render_mongodb_ddl(
+            &db_name,
+            table,
+            est_count,
             columns.len(),
-            table.replace('"', "\\\""),
+            spec.as_ref(),
+            &raw_indexes,
         );
 
         Ok(TableDetails {
@@ -175,5 +189,171 @@ impl CatalogProvider for MongoDbSession {
             ddl: Some(ddl),
             ..Default::default()
         })
+    }
+}
+
+fn render_mongodb_ddl(
+    db_name: &str,
+    table: &str,
+    est_count: Option<u64>,
+    sampled_fields: usize,
+    spec: Option<&CollectionSpecification>,
+    indexes: &[IndexModel],
+) -> String {
+    let mut lines = vec![
+        format!("// Collection: {db_name}.{table}"),
+        format!(
+            "// Estimated documents: {}",
+            est_count
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "—".to_string())
+        ),
+        format!("// Sampled fields: {sampled_fields}"),
+        String::new(),
+    ];
+
+    let escaped_table = table.replace('"', "\\\"");
+    let mut create_opts = serde_json::Map::new();
+    if let Some(sp) = spec {
+        let opts = &sp.options;
+        if opts.capped == Some(true) {
+            create_opts.insert("capped".into(), serde_json::Value::Bool(true));
+        }
+        if let Some(size) = opts.size {
+            create_opts.insert("size".into(), serde_json::json!(size));
+        }
+        if let Some(max) = opts.max {
+            create_opts.insert("max".into(), serde_json::json!(max));
+        }
+        if let Some(ref validator) = opts.validator {
+            if let Ok(v) = serde_json::to_value(validator) {
+                create_opts.insert("validator".into(), v);
+            }
+        }
+        if let Some(ref level) = opts.validation_level {
+            if let Ok(v) = serde_json::to_value(level) {
+                create_opts.insert("validationLevel".into(), v);
+            }
+        }
+        if let Some(ref action) = opts.validation_action {
+            if let Ok(v) = serde_json::to_value(action) {
+                create_opts.insert("validationAction".into(), v);
+            }
+        }
+        if let Some(ref ts) = opts.timeseries {
+            if let Ok(v) = serde_json::to_value(ts) {
+                create_opts.insert("timeseries".into(), v);
+            }
+        }
+        if let Some(ref collation) = opts.collation {
+            if let Ok(v) = serde_json::to_value(collation) {
+                create_opts.insert("collation".into(), v);
+            }
+        }
+    }
+
+    if create_opts.is_empty() {
+        lines.push(format!("db.createCollection(\"{escaped_table}\");"));
+    } else {
+        let opts_json = serde_json::to_string_pretty(&serde_json::Value::Object(create_opts))
+            .unwrap_or_else(|_| "{}".to_string());
+        lines.push(format!(
+            "db.createCollection(\"{escaped_table}\", {opts_json});"
+        ));
+    }
+
+    for idx in indexes {
+        let idx_name = idx.options.as_ref().and_then(|o| o.name.as_deref());
+        if idx_name == Some("_id_") {
+            continue;
+        }
+        let keys_json =
+            serde_json::to_string(&idx.keys).unwrap_or_else(|_| "{}".to_string());
+        let mut idx_opts = serde_json::Map::new();
+        if let Some(ref o) = idx.options {
+            if let Some(ref n) = o.name {
+                idx_opts.insert("name".into(), serde_json::json!(n));
+            }
+            if o.unique == Some(true) {
+                idx_opts.insert("unique".into(), serde_json::Value::Bool(true));
+            }
+            if o.sparse == Some(true) {
+                idx_opts.insert("sparse".into(), serde_json::Value::Bool(true));
+            }
+            if let Some(ttl) = o.expire_after {
+                idx_opts.insert(
+                    "expireAfterSeconds".into(),
+                    serde_json::json!(ttl.as_secs()),
+                );
+            }
+            if let Some(ref partial) = o.partial_filter_expression {
+                if let Ok(v) = serde_json::to_value(partial) {
+                    idx_opts.insert("partialFilterExpression".into(), v);
+                }
+            }
+        }
+
+        if idx_opts.is_empty() {
+            lines.push(format!(
+                "db.getCollection(\"{escaped_table}\").createIndex({keys_json});"
+            ));
+        } else {
+            let opts_json =
+                serde_json::to_string(&serde_json::Value::Object(idx_opts))
+                    .unwrap_or_else(|_| "{}".to_string());
+            lines.push(format!(
+                "db.getCollection(\"{escaped_table}\").createIndex({keys_json}, {opts_json});"
+            ));
+        }
+    }
+
+    lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mongodb::options::IndexOptions;
+    use std::time::Duration;
+
+    #[test]
+    fn renders_create_collection_and_non_id_indexes() {
+        let id_idx = IndexModel::builder()
+            .keys(doc! { "_id": 1 })
+            .options(IndexOptions::builder().name("_id_".to_string()).build())
+            .build();
+        let email_idx = IndexModel::builder()
+            .keys(doc! { "email": 1 })
+            .options(
+                IndexOptions::builder()
+                    .name("uniq_email".to_string())
+                    .unique(true)
+                    .sparse(true)
+                    .build(),
+            )
+            .build();
+        let ttl_idx = IndexModel::builder()
+            .keys(doc! { "createdAt": 1 })
+            .options(
+                IndexOptions::builder()
+                    .name("ttl_30d".to_string())
+                    .expire_after(Duration::from_secs(3600))
+                    .build(),
+            )
+            .build();
+
+        let ddl = render_mongodb_ddl(
+            "app",
+            "users",
+            Some(42),
+            5,
+            None,
+            &[id_idx, email_idx, ttl_idx],
+        );
+        assert!(ddl.contains("db.createCollection(\"users\");"));
+        assert!(!ddl.contains("\"_id_\""));
+        assert!(ddl.contains("db.getCollection(\"users\").createIndex({\"email\":1}"));
+        assert!(ddl.contains("\"unique\":true"));
+        assert!(ddl.contains("\"expireAfterSeconds\":3600"));
     }
 }
