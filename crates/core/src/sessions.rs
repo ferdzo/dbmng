@@ -1,16 +1,18 @@
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex as StdMutex, RwLock};
 
 use dbmng_database::{
     CatalogCache, ConnectionConfig, ConnectionCredentials, DatabaseSession, SessionInfo,
 };
 use uuid::Uuid;
 
+use crate::ssh_tunnel::{open_ssh_tunnel, ActiveSshTunnel};
 use crate::{ConnectionRef, CoreError, CoreResult, DbmngCore, SessionId};
 
 pub(crate) struct ManagedSession {
     pub config: ConnectionConfig,
     pub session: Arc<dyn DatabaseSession>,
     pub catalog: RwLock<CatalogCache>,
+    pub tunnel: StdMutex<Option<ActiveSshTunnel>>,
 }
 
 impl DbmngCore {
@@ -37,13 +39,39 @@ impl DbmngCore {
         credentials: ConnectionCredentials,
     ) -> CoreResult<SessionId> {
         let provider = self.registry.get(config.engine)?;
-        let session = provider.connect(&config, &credentials).await?;
+        let (effective_cfg, tunnel) =
+            if let Some(ssh) = config.ssh_tunnel.as_ref().filter(|t| t.enabled && !config.engine.is_file_based()) {
+                let active = open_ssh_tunnel(
+                    ssh,
+                    credentials.ssh_secret.as_deref(),
+                    &config.host,
+                    config.port,
+                )
+                .await?;
+                let mut tunneled = config.clone();
+                tunneled.host = "127.0.0.1".to_string();
+                tunneled.port = active.local_port();
+                (tunneled, Some(active))
+            } else {
+                (config.clone(), None)
+            };
+
+        let session = match provider.connect(&effective_cfg, &credentials).await {
+            Ok(s) => s,
+            Err(e) => {
+                if let Some(t) = tunnel {
+                    t.close().await;
+                }
+                return Err(e.into());
+            }
+        };
         let session_id = Uuid::new_v4();
         let namespace_model = session.capabilities().namespace_model;
         let managed = Arc::new(ManagedSession {
             config,
             session,
             catalog: RwLock::new(CatalogCache::new(namespace_model)),
+            tunnel: StdMutex::new(tunnel),
         });
         let mut map = self.sessions.write().unwrap_or_else(|e| e.into_inner());
         map.insert(session_id, managed);
@@ -97,6 +125,10 @@ impl DbmngCore {
         };
         if let Some(m) = managed {
             let _ = m.session.close().await;
+            let tunnel = m.tunnel.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(t) = tunnel {
+                t.close().await;
+            }
         }
         Ok(())
     }
