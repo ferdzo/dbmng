@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.9](https://github.com/ferdzo/dbmng/compare/v0.2.8...v0.2.9) (2026-12-15)
+
+
+### Features
+
+* **ui:** add interactive ER diagram schema viewer ([cfff8ff](https://github.com/ferdzo/dbmng/commit/cfff8ff51796b9c54205ee2aeb6206f486c89d14))
+* **ui:** add interactive ER diagram schema viewer ([35c8915](https://github.com/ferdzo/dbmng/commit/35c891540e475b00986f9807526d80542ca304ed))
+
 ## [0.2.8](https://github.com/ferdzo/dbmng/compare/v0.2.7...v0.2.8) (2026-12-15)
 
 
