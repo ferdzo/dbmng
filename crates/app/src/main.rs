@@ -3,6 +3,7 @@ mod cli;
 mod completion;
 mod connection_modal;
 mod detach;
+mod er_diagram;
 mod mcp;
 mod result_table;
 mod runtime;

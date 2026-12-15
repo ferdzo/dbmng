@@ -42,6 +42,7 @@ use uuid::Uuid;
 
 use crate::completion::{CompletionState, SqlCompletionProvider};
 use crate::connection_modal::{ConnectionModal, ConnectionModalEvent};
+use crate::er_diagram::{ErDiagramEvent, ErDiagramView};
 use crate::result_table::{try_pretty_json, ResultTableDelegate};
 use crate::runtime::AppRuntime;
 use crate::theme::{apply_graphite_theme, GraphitePalette};
@@ -123,6 +124,11 @@ enum PaletteAction {
         database: String,
         namespace: String,
         table: String,
+    },
+    ViewErDiagram {
+        conn_id: Uuid,
+        database: String,
+        namespace: Option<String>,
     },
     OpenSavedQuery {
         name: String,
@@ -448,6 +454,7 @@ pub struct DbmngWorkspace {
 
     // Modal & transient status
     connection_modal: Option<Entity<ConnectionModal>>,
+    er_diagram: Option<Entity<ErDiagramView>>,
     /// `(tab_idx, close_after_save)` when the Save Query dialog is open.
     save_dialog_tab: Option<(usize, bool)>,
     save_name_input: Entity<InputState>,
@@ -461,6 +468,7 @@ pub struct DbmngWorkspace {
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
     _modal_sub: Option<Subscription>,
+    _er_sub: Option<Subscription>,
 }
 
 impl DbmngWorkspace {
@@ -573,6 +581,7 @@ impl DbmngWorkspace {
             value_viewer_cell: None,
             value_viewer_editor,
             connection_modal: None,
+            er_diagram: None,
             save_dialog_tab: None,
             save_name_input,
             pending_close_tab: None,
@@ -584,6 +593,7 @@ impl DbmngWorkspace {
             focus_handle,
             _subscriptions: vec![sub_sidebar_filter, sub_palette_input, sub_save_name],
             _modal_sub: None,
+            _er_sub: None,
         };
 
         if ws_state.tabs.is_empty() {
@@ -3210,6 +3220,124 @@ impl DbmngWorkspace {
         }
     }
 
+    fn open_er_diagram(
+        &mut self,
+        conn_id: Uuid,
+        database: String,
+        namespace: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(live) = self.live_connections.get(&conn_id) else {
+            self.status_message = Some("Connection is not active.".to_string());
+            cx.notify();
+            return;
+        };
+        let conn_name = live.config.name.clone();
+        let session_id = live.session_id;
+        let palette = self.palette;
+
+        let er = cx.new(|cx| {
+            ErDiagramView::new(
+                conn_id,
+                conn_name,
+                session_id,
+                database.clone(),
+                namespace.clone(),
+                palette,
+                window,
+                cx,
+            )
+        });
+        let sub = cx.subscribe_in(&er, window, |this, _, ev, window, cx| match ev {
+            ErDiagramEvent::BrowseTable {
+                conn_id,
+                database,
+                namespace,
+                table,
+            } => {
+                this.er_diagram = None;
+                this._er_sub = None;
+                this.browse_table(
+                    *conn_id,
+                    database.clone(),
+                    namespace.clone(),
+                    table.clone(),
+                    window,
+                    cx,
+                );
+            }
+            ErDiagramEvent::InspectTable {
+                conn_id,
+                database,
+                namespace,
+                table,
+            } => {
+                this.er_diagram = None;
+                this._er_sub = None;
+                this.inspect_table(
+                    *conn_id,
+                    database.clone(),
+                    namespace.clone(),
+                    table.clone(),
+                    InspectorSection::Columns,
+                    false,
+                    window,
+                    cx,
+                );
+            }
+            ErDiagramEvent::CopyExport { text, label } => {
+                this.copy_text(text.clone(), label, cx);
+            }
+            ErDiagramEvent::Refresh => {
+                if let Some(er) = this.er_diagram.clone() {
+                    let (sid, db, ns) = {
+                        let view = er.read(cx);
+                        (view.session_id, view.database.clone(), view.namespace.clone())
+                    };
+                    this.load_er_diagram_data(er, sid, db, ns, cx);
+                }
+            }
+            ErDiagramEvent::Close => {
+                this.er_diagram = None;
+                this._er_sub = None;
+                this.restore_workspace_focus(window, cx);
+                cx.notify();
+            }
+        });
+
+        self.er_diagram = Some(er.clone());
+        self._er_sub = Some(sub);
+        self.load_er_diagram_data(er, session_id, database, namespace, cx);
+        cx.notify();
+    }
+
+    fn load_er_diagram_data(
+        &self,
+        er: Entity<ErDiagramView>,
+        session_id: SessionId,
+        database: String,
+        namespace: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        er.update(cx, |view, cx| view.set_loading(true, cx));
+        let core = self.runtime.core.clone();
+        let tokio_handle = self.runtime.rt.handle();
+        let task = tokio_handle.spawn(async move {
+            core.build_er_diagram(session_id, &database, namespace.as_deref(), None)
+                .await
+        });
+        cx.spawn(async move |_, cx| {
+            let res = task.await;
+            let _ = er.update(cx, |view, cx| match res {
+                Ok(Ok(data)) => view.set_data(data, cx),
+                Ok(Err(e)) => view.set_error(e.to_string(), cx),
+                Err(e) => view.set_error(format!("ER diagram task failed: {e}"), cx),
+            });
+        })
+        .detach();
+    }
+
     fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.preferences.theme = match self.preferences.theme {
             ThemePreference::Dark => ThemePreference::Light,
@@ -3217,6 +3345,9 @@ impl DbmngWorkspace {
         };
         self.palette = apply_graphite_theme(self.preferences.theme, Some(window), cx);
         let palette = self.palette;
+        if let Some(er) = &self.er_diagram {
+            er.update(cx, |view, cx| view.set_palette(palette, cx));
+        }
         for tab in &self.tabs {
             tab.table.update(cx, |t, cx| {
                 t.delegate_mut().palette = palette;
@@ -3634,6 +3765,22 @@ impl DbmngWorkspace {
         }
 
         for (&conn_id, live) in &self.live_connections {
+            if live.config.engine.query_language() == dbmng_database::QueryLanguage::Sql {
+                for db in &live.catalog.databases {
+                    entries.push(PaletteEntry {
+                        label: format!("ER Diagram · {}", db.name),
+                        detail: format!("{} · Schema relationship diagram", live.config.name),
+                        badge: "ER",
+                        engine: None,
+                        conn_status: None,
+                        action: PaletteAction::ViewErDiagram {
+                            conn_id,
+                            database: db.name.clone(),
+                            namespace: None,
+                        },
+                    });
+                }
+            }
             for tbl in live.catalog.all_tables() {
                 entries.push(PaletteEntry {
                     label: format!("{}.{}", tbl.namespace, tbl.name),
@@ -3827,6 +3974,11 @@ impl DbmngWorkspace {
                 window,
                 cx,
             ),
+            PaletteAction::ViewErDiagram {
+                conn_id,
+                database,
+                namespace,
+            } => self.open_er_diagram(conn_id, database, namespace, window, cx),
             PaletteAction::OpenSavedQuery { name, sql } => self.add_tab(name, sql, window, cx),
             PaletteAction::NewTab => {
                 let n = self.tabs.len() + 1;
@@ -5144,15 +5296,20 @@ impl DbmngWorkspace {
                                 .truncate()
                                 .child(db_name.clone()),
                         )
-                        .context_menu(move |menu, _, _| {
+                        .context_menu({
+                            let is_sql = live.config.engine.query_language()
+                                == dbmng_database::QueryLanguage::Sql;
+                            move |menu, _, _| {
                             let v1 = view_db.clone();
                             let v2 = view_db.clone();
                             let v3 = view_db.clone();
                             let v4 = view_db.clone();
+                            let v5 = view_db.clone();
                             let dbt = db_t.clone();
                             let dbc = db_copy.clone();
                             let db_console = db_copy.clone();
-                            menu.item(
+                            let db_er = db_copy.clone();
+                            let m = menu.item(
                                 PopupMenuItem::new(if db_expanded { "Collapse" } else { "Expand" })
                                     .on_click(move |_, _, cx| {
                                         let _ = v1.update(cx, |ws, cx| {
@@ -5183,8 +5340,25 @@ impl DbmngWorkspace {
                                         }
                                     });
                                 },
-                            ))
-                            .item(PopupMenuItem::new("Refresh Catalog").on_click(
+                            ));
+                            let m = if is_sql {
+                                m.item(PopupMenuItem::new("View ER Diagram").on_click(
+                                    move |_, window, cx| {
+                                        let _ = v5.update(cx, |ws, cx| {
+                                            ws.open_er_diagram(
+                                                conn_id,
+                                                db_er.clone(),
+                                                None,
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                    },
+                                ))
+                            } else {
+                                m
+                            };
+                            m.item(PopupMenuItem::new("Refresh Catalog").on_click(
                                 move |_, _, cx| {
                                     let _ = v2.update(cx, |ws, cx| {
                                         ws.refresh_active_catalog(cx);
@@ -5199,6 +5373,7 @@ impl DbmngWorkspace {
                                     });
                                 },
                             ))
+                            }
                         })
                         .into_any_element(),
                 );
@@ -5307,6 +5482,57 @@ impl DbmngWorkspace {
                                                 .truncate()
                                                 .child(ns_name.clone()),
                                         )
+                                        .context_menu({
+                                            let view_ns = cx.entity().downgrade();
+                                            let db_ns = db_name.clone();
+                                            let ns_er = ns_name.clone();
+                                            let ns_tog = ns_name.clone();
+                                            let is_sql = live.config.engine.query_language()
+                                                == dbmng_database::QueryLanguage::Sql;
+                                            move |menu, _, _| {
+                                                let v1 = view_ns.clone();
+                                                let v2 = view_ns.clone();
+                                                let db1 = db_ns.clone();
+                                                let db2 = db_ns.clone();
+                                                let ns1 = ns_tog.clone();
+                                                let ns2 = ns_er.clone();
+                                                let m = menu.item(
+                                                    PopupMenuItem::new(if ns_expanded {
+                                                        "Collapse"
+                                                    } else {
+                                                        "Expand"
+                                                    })
+                                                    .on_click(move |_, _, cx| {
+                                                        let _ = v1.update(cx, |ws, cx| {
+                                                            ws.toggle_expand_namespace(
+                                                                conn_id,
+                                                                db1.clone(),
+                                                                ns1.clone(),
+                                                                cx,
+                                                            );
+                                                        });
+                                                    }),
+                                                );
+                                                if is_sql {
+                                                    m.item(
+                                                        PopupMenuItem::new("View ER Diagram")
+                                                            .on_click(move |_, window, cx| {
+                                                                let _ = v2.update(cx, |ws, cx| {
+                                                                    ws.open_er_diagram(
+                                                                        conn_id,
+                                                                        db2.clone(),
+                                                                        Some(ns2.clone()),
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                });
+                                                            }),
+                                                    )
+                                                } else {
+                                                    m
+                                                }
+                                            }
+                                        })
                                         .into_any_element(),
                                 );
 
@@ -9880,7 +10106,14 @@ impl Render for DbmngWorkspace {
                     .child(self.render_activity_bar(cx))
                     .child(div().flex_1().min_w_0().h_full().child({
                         let render_work = |this: &Self, cx: &mut Context<Self>| {
-                            if this.results_open {
+                            if let Some(er) = &this.er_diagram {
+                                div()
+                                    .size_full()
+                                    .overflow_hidden()
+                                    .bg(p.editor)
+                                    .child(er.clone())
+                                    .into_any_element()
+                            } else if this.results_open {
                                 v_resizable("editor-result-v-split")
                                     .child(
                                         resizable_panel()

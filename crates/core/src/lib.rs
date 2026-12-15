@@ -5,6 +5,7 @@
 //! recording, and graceful shutdown. Zero UI/GPUI dependencies.
 
 mod catalog;
+mod er_diagram;
 mod error;
 mod execution;
 mod file_runner;
@@ -23,6 +24,10 @@ use dbmng_storage::{
 };
 use uuid::Uuid;
 
+pub use er_diagram::{
+    edge_anchor_points, ErColumn, ErDiagramData, ErEdge, ErTableNode, ER_HEADER_HEIGHT,
+    ER_MAX_VISIBLE_COLS, ER_NODE_WIDTH, ER_ROW_HEIGHT,
+};
 pub use error::{CoreError, CoreResult};
 pub use execution::{ExecutionEvent, ExecutionOptions, ExecutionStream};
 pub use profiles::ConnectionRef;
