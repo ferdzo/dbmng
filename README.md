@@ -35,7 +35,8 @@ Prebuilt binaries for **Linux (`x86_64`)**, **macOS (Apple Silicon & Intel)**, a
 - **One binary, three interfaces** — Launch `dbmng` for the native GPUI desktop IDE, run `dbmng query` / `run` / `tables` / `describe` headlessly from any terminal (no `DISPLAY`/`WAYLAND_DISPLAY` required), or expose your saved connections to AI agents via `dbmng mcp`.
 - **Native desktop performance** — GPUI rendering, virtualized result grids, bounded row buffers, 0% idle CPU, and disk-streamed execution for multi-GB SQL dumps.
 - **Multi-database explorer** — Lazy-loading tree for databases, schemas, tables, views, columns, keys, indexes, constraints, and routines, with per-database introspection and privilege-aware filtering.
-- **Table Structure Inspector & DDL** — Inspect Columns, Keys & Constraints, Indexes, Triggers, and syntax-highlighted DDL (`CREATE TABLE` / `CREATE VIEW` / indexes) with one-click **Copy DDL** and **Open in Tab**.
+- **Table Structure Inspector, DDL & ER Diagrams** — Inspect Columns, Keys & Constraints, Indexes, Triggers, and syntax-highlighted DDL (`CREATE TABLE` / `CREATE VIEW` / indexes) with one-click **Copy DDL** and **Open in Tab**, or open an interactive **ER Diagram** schema viewer with pan/zoom, FK relationship edges, and Mermaid/SVG export.
+- **SSH Tunnels, Environment Tags & Session Monitor** — Connect through pure-Rust SSH tunnels (`russh`, agent / key file / password), organize connections with environment tags (`dev` / `staging` / `prod`), sidebar grouping, and secret-free JSON export/import, and inspect or terminate running server queries with the Active Sessions monitor (**Kill Query**).
 - **Smart query editor** — Tree-sitter SQL highlighting, catalog-backed autocomplete with table-alias resolution and FK-aware `JOIN` suggestions, SQL formatting (`⌘⇧F` / `Ctrl+Shift+F`), live syntax diagnostics, `:param` / `{{var}}` parameter substitution, dialect-aware `EXPLAIN` / `EXPLAIN ANALYZE`, and safe-mode warnings for destructive statements (`UPDATE`/`DELETE` without `WHERE`, `DROP`, `TRUNCATE`, `FLUSHALL`).
 - **Multi-statement scripts & multi-result sets** — Run selected SQL, the statement at the cursor, or an entire script with per-statement result tabs, structured execution logs, and stop-on-error.
 - **Real SQL files & huge dump streaming** — Open and save `.sql` files with external-change detection and unsaved recovery. Files over 256 KB open instantly in Safe Preview Mode and stream-execute directly from disk with live progress and `Esc` cancellation.
@@ -60,7 +61,7 @@ Prebuilt binaries for **Linux (`x86_64`)**, **macOS (Apple Silicon & Intel)**, a
 | **Oracle** | Official pure-Rust thin-mode `oracledb` driver (zero Instant Client required), Easy Connect / TCPS / TNS, `ALL_*` catalog, triggers, `EXPLAIN PLAN FOR` & transactions |
 | **ScyllaDB** | Official pure-Rust async `scylla` CQL driver (`rustls` TLS), paged row streaming, `system_schema.*` catalog & CQL DDL, partition/clustering key inspection & read-only guard |
 | **Apache Cassandra** | Dedicated Cassandra provider over CQL (`scylla` + `rustls` TLS) with keyspace/table/view catalog, CQL DDL, CLI & MCP support |
-| **MongoDB** | Official pure-Rust async `mongodb` driver (`rustls` + `mongodb+srv://`), `db.<collection>.<op>(...)` shell syntax & JSON commands, cursor streaming, BSON→table flattening & index introspection |
+| **MongoDB** | Official pure-Rust async `mongodb` driver (`rustls` + `mongodb+srv://`), `db.<collection>.<op>(...)` shell syntax & JSON commands, cursor streaming, BSON→table flattening, real `createCollection` + `createIndex` DDL & index introspection |
 | **Redis** | Pure-Rust async RESP (`redis-rs` + `rustls`), prefix-grouped `SCAN` key explorer, key inspector (`TYPE`/`TTL`/encoding/length), tabular command console & read-only guard |
 | **Valkey** | Dedicated Valkey provider over RESP + `rustls` TLS with full key inspection, tabular command output, CLI & MCP support |
 
@@ -71,8 +72,10 @@ Prebuilt binaries for **Linux (`x86_64`)**, **macOS (Apple Silicon & Intel)**, a
 `dbmng` dispatches CLI subcommands headlessly before initializing GPUI, sharing your saved profiles, OS keyring credentials, and query history (`dbmng.db` in WAL mode). Data goes to `stdout`; timing stats and errors go to `stderr` so output pipes cleanly to `jq`, `awk`, or `csv` tools.
 
 ```sh
-# List saved connections
+# Manage saved connections (list, add, edit, show, test, delete, export, import)
 dbmng connections
+dbmng connections add --name "Local PostgreSQL" --engine postgres --host 127.0.0.1 --database dbmng_dev
+dbmng connections test "Local PostgreSQL"
 
 # Inspect tables and DDL
 dbmng tables -c "Local PostgreSQL" -d dbmng_dev
@@ -112,7 +115,7 @@ Configure your connections once in the `dbmng` desktop app and expose them to **
 `dbmng mcp` exposes **2 tools** designed to minimize LLM round-trips:
 
 - **`inspect`** — Omit `connection` to list saved profiles (local SQLite only; never connects to remote servers). Pass `connection` to get databases and tables in one call (automatically skips empty maintenance DBs like Postgres `postgres` and includes inline column types for `<= 15` tables). Pass `tables: [...]` to fetch full `CREATE TABLE` DDL for one or more tables in one call.
-- **`query`** — Execute SQL over lazy reusable sessions with bounded `max_rows` (default `100`, max `1000`), `4 KB` per-cell truncation, `truncated` indicator, and `duration_ms`.
+- **`query`** — Execute queries (SQL, Redis commands, MongoDB queries) over lazy reusable sessions with bounded `max_rows` (default `100`, max `1000`), `4 KB` per-cell truncation, `truncated` indicator, and `duration_ms`.
 
 ### Safety flags
 
