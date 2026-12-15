@@ -14,6 +14,8 @@ const REDIS_SVG: &[u8] = include_bytes!("../assets/engines/redis.svg");
 const VALKEY_SVG: &[u8] = include_bytes!("../assets/engines/valkey.svg");
 const MONGODB_SVG: &[u8] = include_bytes!("../assets/engines/mongodb.svg");
 const ORACLE_SVG: &[u8] = include_bytes!("../assets/engines/oracle.svg");
+const SCYLLADB_SVG: &[u8] = include_bytes!("../assets/engines/scylladb.svg");
+const CASSANDRA_SVG: &[u8] = include_bytes!("../assets/engines/cassandra.svg");
 
 /// Combined asset source bundling local database engine SVGs alongside
 /// `gpui-kit`'s Lucide icon catalog (`AllAssets`).
@@ -34,6 +36,8 @@ impl AssetSource for DbmngAssets {
             "engines/valkey.svg" => Ok(Some(Cow::Borrowed(VALKEY_SVG))),
             "engines/mongodb.svg" => Ok(Some(Cow::Borrowed(MONGODB_SVG))),
             "engines/oracle.svg" => Ok(Some(Cow::Borrowed(ORACLE_SVG))),
+            "engines/scylladb.svg" => Ok(Some(Cow::Borrowed(SCYLLADB_SVG))),
+            "engines/cassandra.svg" => Ok(Some(Cow::Borrowed(CASSANDRA_SVG))),
             _ => gpui_kit::assets::AllAssets.load(path),
         }
     }
@@ -53,6 +57,8 @@ impl AssetSource for DbmngAssets {
                 "engines/valkey.svg".into(),
                 "engines/mongodb.svg".into(),
                 "engines/oracle.svg".into(),
+                "engines/scylladb.svg".into(),
+                "engines/cassandra.svg".into(),
             ]);
         }
         gpui_kit::assets::AllAssets.list(path)

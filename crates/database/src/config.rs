@@ -19,6 +19,8 @@ pub enum DatabaseEngine {
     Valkey,
     MongoDb,
     Oracle,
+    ScyllaDb,
+    Cassandra,
 }
 
 impl DatabaseEngine {
@@ -36,6 +38,8 @@ impl DatabaseEngine {
             DatabaseEngine::Valkey => "Valkey",
             DatabaseEngine::MongoDb => "MongoDB",
             DatabaseEngine::Oracle => "Oracle",
+            DatabaseEngine::ScyllaDb => "ScyllaDB",
+            DatabaseEngine::Cassandra => "Cassandra",
         }
     }
 
@@ -51,6 +55,7 @@ impl DatabaseEngine {
             DatabaseEngine::Redis | DatabaseEngine::Valkey => 6379,
             DatabaseEngine::MongoDb => 27017,
             DatabaseEngine::Oracle => 1521,
+            DatabaseEngine::ScyllaDb | DatabaseEngine::Cassandra => 9042,
         }
     }
 
@@ -72,7 +77,9 @@ impl DatabaseEngine {
             | DatabaseEngine::Sqlite
             | DatabaseEngine::CockroachDb
             | DatabaseEngine::MongoDb
-            | DatabaseEngine::Oracle => {
+            | DatabaseEngine::Oracle
+            | DatabaseEngine::ScyllaDb
+            | DatabaseEngine::Cassandra => {
                 format!("\"{}\"", ident.replace('"', "\"\""))
             }
             DatabaseEngine::Redis | DatabaseEngine::Valkey => {

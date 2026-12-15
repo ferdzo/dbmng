@@ -967,6 +967,8 @@ pub(crate) fn parse_engine(raw: &str) -> Result<DatabaseEngine, String> {
         "valkey" => Ok(DatabaseEngine::Valkey),
         "mongo" | "mongodb" => Ok(DatabaseEngine::MongoDb),
         "oracle" | "oracledb" => Ok(DatabaseEngine::Oracle),
+        "scylla" | "scylladb" => Ok(DatabaseEngine::ScyllaDb),
+        "cassandra" | "cql" | "apache-cassandra" => Ok(DatabaseEngine::Cassandra),
         other => Err(format!("unsupported engine '{other}'")),
     }
 }
@@ -1004,6 +1006,8 @@ pub(crate) fn parse_connection_url(
         "valkey" | "valkeys" => DatabaseEngine::Valkey,
         "mongodb" | "mongodb+srv" => DatabaseEngine::MongoDb,
         "oracle" => DatabaseEngine::Oracle,
+        "scylla" | "scylladb" => DatabaseEngine::ScyllaDb,
+        "cassandra" | "cql" => DatabaseEngine::Cassandra,
         other => return Err(format!("unsupported URL scheme '{other}'")),
     };
 

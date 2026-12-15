@@ -2,7 +2,7 @@
 
 **A fast, native database IDE, headless CLI, and MCP server in one Rust binary.**
 
-No Electron. No JVM. No browser runtime. Connect to PostgreSQL, MySQL, MariaDB, SQLite, CockroachDB, TiDB, ClickHouse, SQL Server, Oracle, MongoDB, Redis, and Valkey from the desktop, your terminal, or AI coding agents (Claude, Antigravity, Codex) using one shared set of saved profiles and OS-keyring credentials.
+No Electron. No JVM. No browser runtime. Connect to PostgreSQL, MySQL, MariaDB, SQLite, CockroachDB, TiDB, ClickHouse, SQL Server, Oracle, ScyllaDB, Apache Cassandra, MongoDB, Redis, and Valkey from the desktop, your terminal, or AI coding agents (Claude, Antigravity, Codex) using one shared set of saved profiles and OS-keyring credentials.
 
 ![dbmng workspace](docs/images/workspace.png)
 
@@ -59,6 +59,8 @@ Prebuilt binaries for **Linux (`x86_64`)**, **macOS (Apple Silicon & Intel)**, a
 | **ClickHouse** | Official `clickhouse-rs` streaming client (`JSONCompactEachRowWithNamesAndTypes` + LZ4), `system.*` catalog, `SHOW CREATE TABLE` DDL, `KILL QUERY` cancel |
 | **SQL Server (MSSQL)** | Pure-Rust async TDS (`tiberius` + `rustls`), `sys.*` / `INFORMATION_SCHEMA` catalog, triggers, T-SQL pagination & transactions |
 | **Oracle** | Official pure-Rust thin-mode `oracledb` driver (zero Instant Client required), Easy Connect / TCPS / TNS, `ALL_*` catalog, triggers, `EXPLAIN PLAN FOR` & transactions |
+| **ScyllaDB** | Official pure-Rust async `scylla` CQL driver (`rustls` TLS), paged row streaming, `system_schema.*` catalog & CQL DDL, partition/clustering key inspection & read-only guard |
+| **Apache Cassandra** | Dedicated Cassandra provider over CQL (`scylla` + `rustls` TLS) with keyspace/table/view catalog, CQL DDL, CLI & MCP support |
 | **MongoDB** | Official pure-Rust async `mongodb` driver (`rustls` + `mongodb+srv://`), `db.<collection>.<op>(...)` shell syntax & JSON commands, cursor streaming, BSON→table flattening, real `createCollection` + `createIndex` DDL & index introspection |
 | **Redis** | Pure-Rust async RESP (`redis-rs` + `rustls`), prefix-grouped `SCAN` key explorer, key inspector (`TYPE`/`TTL`/encoding/length), tabular command console & read-only guard |
 | **Valkey** | Dedicated Valkey provider over RESP + `rustls` TLS with full key inspection, tabular command output, CLI & MCP support |
