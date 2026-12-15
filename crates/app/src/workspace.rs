@@ -1369,6 +1369,7 @@ impl DbmngWorkspace {
             _subscriptions: vec![sub_editor, sub_filter, sub_table],
         });
         self.active_tab_idx = self.tabs.len() - 1;
+        self.reset_value_viewer();
         cx.notify();
     }
 
@@ -1436,6 +1437,7 @@ impl DbmngWorkspace {
             if self.active_tab_idx >= self.tabs.len() {
                 self.active_tab_idx = self.tabs.len() - 1;
             }
+            self.reset_value_viewer();
             self.persist_workspace_state(cx);
             cx.notify();
         }
@@ -2628,6 +2630,7 @@ impl DbmngWorkspace {
     fn select_result_set(&mut self, idx: usize, cx: &mut Context<Self>) {
         // Switching to SQL execution closes any open Table Inspector so results are visible.
         self.inspected_table = None;
+        self.reset_value_viewer();
         let Some(tab) = self.tabs.get_mut(self.active_tab_idx) else {
             return;
         };
@@ -2812,8 +2815,10 @@ impl DbmngWorkspace {
             return;
         };
 
-        // Switching to SQL execution closes any open Table Inspector so results are visible.
+        // Switching to SQL execution closes any open Table Inspector and resets Value Viewer
+        // so stale cell data from a previous query is never shown.
         self.inspected_table = None;
+        self.reset_value_viewer();
         let Some(tab) = self.tabs.get_mut(self.active_tab_idx) else {
             return;
         };
@@ -6336,6 +6341,9 @@ impl DbmngWorkspace {
                             .items_center()
                             .gap(px(6.0))
                             .on_click(cx.listener(move |this, _, _, cx| {
+                                if this.active_tab_idx != idx {
+                                    this.reset_value_viewer();
+                                }
                                 this.active_tab_idx = idx;
                                 this.tab_conn_menu_open = false;
                                 this.namespace_menu_open = false;
@@ -7825,6 +7833,12 @@ impl DbmngWorkspace {
             .into_any_element()
     }
 
+    fn reset_value_viewer(&mut self) {
+        self.value_viewer_open = false;
+        self.value_viewer_cell = None;
+        self.value_viewer_full_column = false;
+    }
+
     fn sync_value_viewer_from_table(
         &mut self,
         table: &Entity<TableState<ResultTableDelegate>>,
@@ -8556,13 +8570,18 @@ impl DbmngWorkspace {
                                             .tooltip("Toggle Cell Value Viewer (or double-click any cell)")
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.value_viewer_open = !this.value_viewer_open;
-                                                if this.value_viewer_open
-                                                    && let Some(tab) = this.tabs.get(this.active_tab_idx)
-                                                    && let Some((r, c)) = tab.table.read(cx).selected_cell()
-                                                    && c > 0
-                                                {
-                                                    let tbl = tab.table.clone();
-                                                    this.sync_value_viewer_from_table(&tbl, r, c, window, cx);
+                                                if this.value_viewer_open {
+                                                    if let Some(tab) = this.tabs.get(this.active_tab_idx)
+                                                        && let Some((r, c)) = tab.table.read(cx).selected_cell()
+                                                        && c > 0
+                                                    {
+                                                        let tbl = tab.table.clone();
+                                                        this.sync_value_viewer_from_table(&tbl, r, c, window, cx);
+                                                    } else {
+                                                        this.value_viewer_cell = None;
+                                                        this.value_viewer_full_column = false;
+                                                        this.refresh_value_viewer_editor(window, cx);
+                                                    }
                                                 }
                                                 cx.notify();
                                             })),
