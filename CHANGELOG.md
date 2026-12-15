@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.2.8](https://github.com/ferdzo/dbmng/compare/v0.2.7...v0.2.8) (2026-12-15)
+
+
+### Features
+
+* **core,ui:** add pure-Rust SSH tunnel support (russh) ([4d1d836](https://github.com/ferdzo/dbmng/commit/4d1d8361b74a44b70358cebea4c4be439e965c38))
+* **core,ui:** add pure-Rust SSH tunnel support (russh) ([0843728](https://github.com/ferdzo/dbmng/commit/0843728bbbf278397be6aa62f6834ee7e3df877d))
+* **mongodb:** generate real collection DDL (createCollection + createIndex) ([83833d9](https://github.com/ferdzo/dbmng/commit/83833d9af5b023a149ba4a5d701d186297057e97))
+* **mongodb:** generate real createCollection and createIndex DDL ([d645cbf](https://github.com/ferdzo/dbmng/commit/d645cbfc608e4419b245fbfb995e97a7659ff96e))
+
 ## [0.2.7](https://github.com/ferdzo/dbmng/compare/v0.2.6...v0.2.7) (2026-12-10)
 
 
