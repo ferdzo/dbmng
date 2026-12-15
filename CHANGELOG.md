@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.2.10](https://github.com/ferdzo/dbmng/compare/v0.2.9...v0.2.10) (2026-12-15)
+
+
+### Features
+
+* **providers:** add ScyllaDB & Apache Cassandra provider (official scylla driver) ([89ee062](https://github.com/ferdzo/dbmng/commit/89ee0624623aaa4dbaf43ac6258249a60f8fa952))
+* **providers:** add ScyllaDB & Apache Cassandra provider (official scylla driver) ([f3c3011](https://github.com/ferdzo/dbmng/commit/f3c30113257f80bf8019a17e71b35c2d21bf12e4))
+
+
+### Bug Fixes
+
+* **ui:** reset Value Viewer on new query or tab switch ([ecf5ab3](https://github.com/ferdzo/dbmng/commit/ecf5ab32e9e90bbb2b2ccbbf7209446c75213d61))
+* **ui:** reset Value Viewer on new query or tab switch ([3b7653d](https://github.com/ferdzo/dbmng/commit/3b7653d3f6eaf659f32b60af80e877727b32fe4c))
+
 ## [0.2.9](https://github.com/ferdzo/dbmng/compare/v0.2.8...v0.2.9) (2026-12-15)
 
 
