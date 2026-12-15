@@ -13,6 +13,9 @@ pub fn sqlparser_dialect(engine: DatabaseEngine) -> Box<dyn Dialect> {
         DatabaseEngine::ClickHouse => Box::new(ClickHouseDialect {}),
         DatabaseEngine::Mssql => Box::new(MsSqlDialect {}),
         DatabaseEngine::Oracle => Box::new(sqlparser::dialect::AnsiDialect {}),
+        DatabaseEngine::ScyllaDb | DatabaseEngine::Cassandra => {
+            Box::new(sqlparser::dialect::AnsiDialect {})
+        }
         DatabaseEngine::Redis | DatabaseEngine::Valkey | DatabaseEngine::MongoDb => {
             Box::new(PostgreSqlDialect {})
         }
@@ -56,6 +59,9 @@ pub fn is_keyword(word: &str, engine: DatabaseEngine) -> bool {
             DatabaseEngine::ClickHouse => CLICKHOUSE_KEYWORDS.contains(&upper.as_str()),
             DatabaseEngine::Mssql => MSSQL_KEYWORDS.contains(&upper.as_str()),
             DatabaseEngine::Oracle => ORACLE_KEYWORDS.contains(&upper.as_str()),
+            DatabaseEngine::ScyllaDb | DatabaseEngine::Cassandra => {
+                CQL_KEYWORDS.contains(&upper.as_str())
+            }
             DatabaseEngine::Redis | DatabaseEngine::Valkey | DatabaseEngine::MongoDb => false,
         }
 }
@@ -79,6 +85,9 @@ pub fn keywords_for(engine: DatabaseEngine) -> Vec<&'static str> {
         DatabaseEngine::ClickHouse => list.extend_from_slice(CLICKHOUSE_KEYWORDS),
         DatabaseEngine::Mssql => list.extend_from_slice(MSSQL_KEYWORDS),
         DatabaseEngine::Oracle => list.extend_from_slice(ORACLE_KEYWORDS),
+        DatabaseEngine::ScyllaDb | DatabaseEngine::Cassandra => {
+            list.extend_from_slice(CQL_KEYWORDS)
+        }
         DatabaseEngine::Redis | DatabaseEngine::Valkey | DatabaseEngine::MongoDb => {}
     }
     list
@@ -103,6 +112,9 @@ pub fn functions_for(engine: DatabaseEngine) -> Vec<(&'static str, &'static str)
         DatabaseEngine::ClickHouse => list.extend_from_slice(CLICKHOUSE_FUNCTIONS),
         DatabaseEngine::Mssql => list.extend_from_slice(MSSQL_FUNCTIONS),
         DatabaseEngine::Oracle => list.extend_from_slice(ORACLE_FUNCTIONS),
+        DatabaseEngine::ScyllaDb | DatabaseEngine::Cassandra => {
+            list.extend_from_slice(CQL_FUNCTIONS)
+        }
         DatabaseEngine::Redis | DatabaseEngine::Valkey | DatabaseEngine::MongoDb => {}
     }
     list
@@ -366,4 +378,62 @@ const ORACLE_FUNCTIONS: &[(&str, &str)] = &[
     ("LISTAGG", "LISTAGG(col, delim) WITHIN GROUP (ORDER BY ...)"),
     ("SYS_CONTEXT", "SYS_CONTEXT(namespace, parameter) -> VARCHAR2"),
     ("REGEXP_LIKE", "REGEXP_LIKE(src, pattern) -> BOOLEAN"),
+];
+
+const CQL_KEYWORDS: &[&str] = &[
+    "KEYSPACE",
+    "KEYSPACES",
+    "REPLICATION",
+    "CLUSTERING",
+    "COMPACT",
+    "STORAGE",
+    "ALLOW",
+    "FILTERING",
+    "TTL",
+    "TIMESTAMP",
+    "WRITETIME",
+    "FROZEN",
+    "STATIC",
+    "COUNTER",
+    "MATERIALIZED",
+    "BATCH",
+    "UNLOGGED",
+    "APPLY",
+    "USING",
+    "PER",
+    "PARTITION",
+    "TOKEN",
+    "TIMEUUID",
+    "UUID",
+    "VARINT",
+    "INET",
+    "ASCII",
+    "BLOB",
+    "LIST",
+    "SET",
+    "MAP",
+    "TUPLE",
+    "TYPE",
+    "IF",
+    "NOT",
+    "EXISTS",
+    "BYPASS",
+    "CACHE",
+    "DESCRIBE",
+    "USE",
+];
+
+const CQL_FUNCTIONS: &[(&str, &str)] = &[
+    ("NOW", "NOW() -> timeuuid"),
+    ("UUID", "UUID() -> uuid"),
+    ("TOKEN", "TOKEN(partition_key, ...) -> bigint"),
+    ("TTL", "TTL(column) -> int"),
+    ("WRITETIME", "WRITETIME(column) -> bigint"),
+    ("TOUNIXTIMESTAMP", "TOUNIXTIMESTAMP(timeuuid_or_timestamp) -> bigint"),
+    ("TOTIMESTAMP", "TOTIMESTAMP(timeuuid_or_date) -> timestamp"),
+    ("TODATE", "TODATE(timeuuid_or_timestamp) -> date"),
+    ("MINTIMEUUID", "MINTIMEUUID(timestamp) -> timeuuid"),
+    ("MAXTIMEUUID", "MAXTIMEUUID(timestamp) -> timeuuid"),
+    ("BLOBASBIGINT", "BLOBASBIGINT(blob) -> bigint"),
+    ("TEXTASBLOB", "TEXTASBLOB(text) -> blob"),
 ];

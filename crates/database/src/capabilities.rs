@@ -210,4 +210,21 @@ impl DatabaseCapabilities {
             identifier_quote: '"',
         }
     }
+
+    pub fn cql() -> Self {
+        Self {
+            query_language: QueryLanguage::Sql,
+            namespace_model: NamespaceModel::DatabaseAsSchema,
+            supports_query_cancellation: true,
+            supports_transactions: false,
+            supports_savepoints: false,
+            supports_returning: false,
+            supports_views: true,
+            supports_materialized_views: true,
+            supports_functions: false,
+            supports_procedures: false,
+            supports_explain: false,
+            identifier_quote: '"',
+        }
+    }
 }

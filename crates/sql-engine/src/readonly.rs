@@ -117,6 +117,10 @@ fn check_fallback_tokens(sql: &str, engine: DatabaseEngine) -> Result<(), String
     let head = first_tok.text(sql).to_ascii_uppercase();
     match head.as_str() {
         "SHOW" | "DESCRIBE" | "DESC" => Ok(()),
+        "SELECT" if matches!(engine, DatabaseEngine::ScyllaDb | DatabaseEngine::Cassandra) => {
+            Ok(())
+        }
+        "LIST" if matches!(engine, DatabaseEngine::ScyllaDb | DatabaseEngine::Cassandra) => Ok(()),
         "PRAGMA" => {
             let has_eq = tokens
                 .iter()

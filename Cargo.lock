@@ -1715,6 +1715,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "dashmap"
+version = "6.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e6361d5c062261c78a176addb82d4c821ae42bed6089de0e12603cd25de2059c"
+dependencies = [
+ "cfg-if",
+ "crossbeam-utils",
+ "hashbrown 0.14.5",
+ "lock_api",
+ "once_cell",
+ "parking_lot_core",
+]
+
+[[package]]
 name = "data-encoding"
 version = "2.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1728,7 +1742,7 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
 name = "dbmng-app"
-version = "0.2.7"
+version = "0.2.9"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1753,7 +1767,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-clickhouse"
-version = "0.2.7"
+version = "0.2.9"
 dependencies = [
  "async-trait",
  "clickhouse",
@@ -1766,7 +1780,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-cockroachdb"
-version = "0.2.7"
+version = "0.2.9"
 dependencies = [
  "async-trait",
  "dbmng-database",
@@ -1775,7 +1789,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-core"
-version = "0.2.7"
+version = "0.2.9"
 dependencies = [
  "dbmng-clickhouse",
  "dbmng-cockroachdb",
@@ -1787,6 +1801,7 @@ dependencies = [
  "dbmng-oracle",
  "dbmng-postgres",
  "dbmng-redis",
+ "dbmng-scylla",
  "dbmng-sql-engine",
  "dbmng-sqlite",
  "dbmng-storage",
@@ -1801,7 +1816,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-database"
-version = "0.2.7"
+version = "0.2.9"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1815,7 +1830,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-mariadb"
-version = "0.2.7"
+version = "0.2.9"
 dependencies = [
  "async-trait",
  "dbmng-database",
@@ -1824,7 +1839,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-mongodb"
-version = "0.2.7"
+version = "0.2.9"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1837,7 +1852,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-mssql"
-version = "0.2.7"
+version = "0.2.9"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1852,7 +1867,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-mysql"
-version = "0.2.7"
+version = "0.2.9"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1867,7 +1882,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-oracle"
-version = "0.2.7"
+version = "0.2.9"
 dependencies = [
  "async-trait",
  "dbmng-database",
@@ -1879,7 +1894,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-postgres"
-version = "0.2.7"
+version = "0.2.9"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1899,7 +1914,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-redis"
-version = "0.2.7"
+version = "0.2.9"
 dependencies = [
  "async-trait",
  "dbmng-database",
@@ -1911,7 +1926,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-result-engine"
-version = "0.2.7"
+version = "0.2.9"
 dependencies = [
  "csv",
  "dbmng-database",
@@ -1922,8 +1937,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "dbmng-scylla"
+version = "0.2.9"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "dbmng-database",
+ "futures",
+ "rust_decimal",
+ "rustls 0.23.48",
+ "rustls-pemfile 2.2.0",
+ "scylla",
+ "serde_json",
+ "tokio",
+ "uuid",
+ "webpki-roots 1.0.12",
+]
+
+[[package]]
 name = "dbmng-sql-engine"
-version = "0.2.7"
+version = "0.2.9"
 dependencies = [
  "dbmng-database",
  "serde",
@@ -1933,7 +1966,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-sqlite"
-version = "0.2.7"
+version = "0.2.9"
 dependencies = [
  "async-trait",
  "dbmng-database",
@@ -1943,7 +1976,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-storage"
-version = "0.2.7"
+version = "0.2.9"
 dependencies = [
  "chrono",
  "dbmng-database",
@@ -1959,7 +1992,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-tidb"
-version = "0.2.7"
+version = "0.2.9"
 dependencies = [
  "async-trait",
  "dbmng-database",
@@ -3704,6 +3737,12 @@ dependencies = [
 
 [[package]]
 name = "hashbrown"
+version = "0.14.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e5274423e17b7c9fc20b6e7e208532f9b19825d82dfd615708b70edd83df41f1"
+
+[[package]]
+name = "hashbrown"
 version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "841d1cc9bed7f9236f321df977030373f4a4163ae1a7dbfe1a51a2c1a51d9100"
@@ -4388,6 +4427,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "itertools"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b4baf93f58d4425749ca49a51c50ebab072c5df6994d08fed93541c331481dc"
+dependencies = [
+ "either",
+]
+
+[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4806,6 +4854,9 @@ name = "lz4_flex"
 version = "0.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f56455fff36934a9500d69062aec1c77037179b6f0669e4d5d6b72b84722d6a3"
+dependencies = [
+ "twox-hash",
+]
 
 [[package]]
 name = "mac"
@@ -6797,7 +6848,7 @@ dependencies = [
  "getrandom 0.4.3",
  "lru-slab",
  "rand 0.10.4",
- "rand_pcg",
+ "rand_pcg 0.10.3",
  "ring",
  "rustc-hash 2.1.3",
  "rustls 0.23.48",
@@ -6925,6 +6976,15 @@ name = "rand_core"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
+
+[[package]]
+name = "rand_pcg"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b48ac3f7ffaab7fac4d2376632268aa5f89abdb55f7ebf8f4d11fffccb2320f7"
+dependencies = [
+ "rand_core 0.9.5",
+]
 
 [[package]]
 name = "rand_pcg"
@@ -7792,6 +7852,82 @@ dependencies = [
 ]
 
 [[package]]
+name = "scylla"
+version = "1.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f26fa42ed36f44d8d252f309d7d225dae850dcf10dfe6f8aabb92b62353ee53"
+dependencies = [
+ "arc-swap",
+ "async-trait",
+ "bytes",
+ "chrono",
+ "dashmap",
+ "futures",
+ "hashbrown 0.17.2",
+ "itertools 0.15.0",
+ "rand 0.9.5",
+ "rand_pcg 0.9.0",
+ "rustls 0.23.48",
+ "scylla-cql",
+ "scylla-cql-core",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "socket2 0.6.5",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls 0.26.6",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "scylla-cql"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7c9fe89bdc46bc77d106e101ba5df20452e823932ffc9dbc4e3e17f2c9d9bfa3"
+dependencies = [
+ "byteorder",
+ "bytes",
+ "itertools 0.15.0",
+ "lz4_flex",
+ "scylla-cql-core",
+ "snap",
+ "stable_deref_trait",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
+ "yoke",
+]
+
+[[package]]
+name = "scylla-cql-core"
+version = "1.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8afdf0197a0fb28c61a6ffc903af31aaa1921d18c6b67713f6ff5a2e71e0f139"
+dependencies = [
+ "byteorder",
+ "bytes",
+ "chrono",
+ "itertools 0.15.0",
+ "scylla-macros",
+ "thiserror 2.0.21",
+ "uuid",
+]
+
+[[package]]
+name = "scylla-macros"
+version = "1.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7397ad0a6351607c6aa3af0c9deec0f5c6aa805614a5f308ee3f0dbfbaa2e522"
+dependencies = [
+ "darling 0.24.1",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "seahash"
 version = "4.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8283,6 +8419,12 @@ checksum = "eeb7109d23f319619d4cc0de5464613c8b7b1a09db2774a58101459cf6be2f10"
 dependencies = [
  "serde_core",
 ]
+
+[[package]]
+name = "snap"
+version = "1.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "199905e6153d6405f9728fe44daace35f8f837bbf830bb6e85fbd5828709a886"
 
 [[package]]
 name = "socket2"

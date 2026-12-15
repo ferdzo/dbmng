@@ -1,0 +1,19 @@
+[package]
+name = "dbmng-scylla"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dbmng-database.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+futures.workspace = true
+rust_decimal.workspace = true
+rustls.workspace = true
+rustls-pemfile.workspace = true
+scylla = { version = "1.10.0", features = ["rustls-023", "chrono-04"] }
+serde_json.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+webpki-roots.workspace = true
