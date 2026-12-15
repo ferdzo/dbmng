@@ -14,8 +14,8 @@ pub use catalog::{
     TableKind, TriggerInfo,
 };
 pub use config::{
-    ConnectionConfig, ConnectionCredentials, ConnectionExportBundle, DatabaseEngine, TlsConfig,
-    TlsMode,
+    ConnectionConfig, ConnectionCredentials, ConnectionExportBundle, DatabaseEngine, SshAuthMethod,
+    SshTunnelConfig, TlsConfig, TlsMode,
 };
 pub use error::{DbError, DbResult, StructuredDbError};
 pub use traits::{

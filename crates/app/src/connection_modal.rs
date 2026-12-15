@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use dbmng_database::{
-    ConnectionConfig, ConnectionCredentials, DatabaseEngine, ProviderDescriptor, TlsConfig,
-    TlsMode,
+    ConnectionConfig, ConnectionCredentials, DatabaseEngine, ProviderDescriptor, SshAuthMethod,
+    SshTunnelConfig, TlsConfig, TlsMode,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -22,6 +22,7 @@ pub enum ConnectionModalEvent {
     Saved {
         config: ConnectionConfig,
         password: Option<String>,
+        ssh_secret: Option<String>,
         connect_immediately: bool,
     },
     Cancelled,
@@ -31,6 +32,7 @@ pub enum ConnectionModalEvent {
 enum FormTab {
     General,
     Tls,
+    Ssh,
 }
 
 #[derive(Debug, Clone)]
@@ -52,6 +54,8 @@ pub struct ConnectionModal {
     tls_mode: TlsMode,
     read_only: bool,
     environment: Option<String>,
+    ssh_enabled: bool,
+    ssh_auth_method: SshAuthMethod,
     palette: GraphitePalette,
     drafts: HashMap<DatabaseEngine, ProviderDraft>,
 
@@ -65,6 +69,11 @@ pub struct ConnectionModal {
     username_input: Entity<InputState>,
     password_input: Entity<InputState>,
     ca_cert_input: Entity<InputState>,
+    ssh_host_input: Entity<InputState>,
+    ssh_port_input: Entity<InputState>,
+    ssh_user_input: Entity<InputState>,
+    ssh_key_path_input: Entity<InputState>,
+    ssh_secret_input: Entity<InputState>,
 
     test_status: Option<Result<String, String>>,
     detected_databases: Vec<String>,
@@ -77,12 +86,20 @@ impl EventEmitter<ConnectionModalEvent> for ConnectionModal {}
 
 impl ConnectionModal {
     pub fn new(
-        existing: Option<(ConnectionConfig, Option<String>)>,
+        existing: Option<(ConnectionConfig, Option<String>, Option<String>)>,
         palette: GraphitePalette,
         runtime: Arc<AppRuntime>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let existing_ssh = existing
+            .as_ref()
+            .and_then(|(cfg, _, _)| cfg.ssh_tunnel.clone());
+        let existing_ssh_secret = existing
+            .as_ref()
+            .and_then(|(_, _, s)| s.clone())
+            .unwrap_or_default();
+
         let (
             editing_id,
             engine,
@@ -97,7 +114,7 @@ impl ConnectionModal {
             user,
             pwd,
             ca,
-        ) = if let Some((cfg, pwd)) = existing {
+        ) = if let Some((cfg, pwd, _)) = existing {
             (
                 Some(cfg.id),
                 cfg.engine,
@@ -172,6 +189,28 @@ impl ConnectionModal {
             }
         });
 
+        let ssh_enabled = existing_ssh.as_ref().is_some_and(|s| s.enabled);
+        let ssh_auth_method = existing_ssh
+            .as_ref()
+            .map(|s| s.auth_method)
+            .unwrap_or(SshAuthMethod::Agent);
+        let ssh_host = existing_ssh
+            .as_ref()
+            .map(|s| s.host.clone())
+            .unwrap_or_default();
+        let ssh_port = existing_ssh
+            .as_ref()
+            .map(|s| s.port.to_string())
+            .unwrap_or_else(|| "22".to_string());
+        let ssh_user = existing_ssh
+            .as_ref()
+            .map(|s| s.username.clone())
+            .unwrap_or_default();
+        let ssh_key_path = existing_ssh
+            .as_ref()
+            .and_then(|s| s.key_path.clone())
+            .unwrap_or_default();
+
         Self {
             editing_id,
             engine,
@@ -179,6 +218,8 @@ impl ConnectionModal {
             tls_mode,
             read_only,
             environment,
+            ssh_enabled,
+            ssh_auth_method,
             palette,
             drafts: HashMap::new(),
             search_input,
@@ -191,6 +232,23 @@ impl ConnectionModal {
             username_input: make_input(user, "Username", false, window, cx),
             password_input: make_input(pwd, "Password", true, window, cx),
             ca_cert_input: make_input(ca, "Optional CA certificate PEM path", false, window, cx),
+            ssh_host_input: make_input(ssh_host, "bastion.example.com", false, window, cx),
+            ssh_port_input: make_input(ssh_port, "22", false, window, cx),
+            ssh_user_input: make_input(ssh_user, "ubuntu", false, window, cx),
+            ssh_key_path_input: make_input(
+                ssh_key_path,
+                "~/.ssh/id_ed25519",
+                false,
+                window,
+                cx,
+            ),
+            ssh_secret_input: make_input(
+                existing_ssh_secret,
+                "Passphrase or SSH password",
+                true,
+                window,
+                cx,
+            ),
             test_status: None,
             detected_databases: Vec::new(),
             testing: false,
@@ -356,14 +414,52 @@ impl ConnectionModal {
             client_key_path: None,
         };
 
+        let ssh_host = self.ssh_host_input.read(cx).value().trim().to_string();
+        let ssh_port = self
+            .ssh_port_input
+            .read(cx)
+            .value()
+            .parse::<u16>()
+            .unwrap_or(22);
+        let ssh_user = self.ssh_user_input.read(cx).value().trim().to_string();
+        let ssh_key = self.ssh_key_path_input.read(cx).value().trim().to_string();
+        let ssh_secret = self.ssh_secret_input.read(cx).value().to_string();
+
+        if !is_file && (self.ssh_enabled || !ssh_host.is_empty()) {
+            cfg.ssh_tunnel = Some(SshTunnelConfig {
+                enabled: self.ssh_enabled,
+                host: ssh_host,
+                port: ssh_port,
+                username: ssh_user,
+                auth_method: self.ssh_auth_method,
+                key_path: (!ssh_key.is_empty()).then_some(ssh_key),
+            });
+        } else {
+            cfg.ssh_tunnel = None;
+        }
+
         let creds = ConnectionCredentials {
             password: if password.is_empty() {
                 None
             } else {
                 Some(password)
             },
+            ssh_secret: if ssh_secret.is_empty() {
+                None
+            } else {
+                Some(ssh_secret)
+            },
         };
         (cfg, creds)
+    }
+
+    fn cycle_ssh_auth(&mut self, cx: &mut Context<Self>) {
+        self.ssh_auth_method = match self.ssh_auth_method {
+            SshAuthMethod::Agent => SshAuthMethod::KeyFile,
+            SshAuthMethod::KeyFile => SshAuthMethod::Password,
+            SshAuthMethod::Password => SshAuthMethod::Agent,
+        };
+        cx.notify();
     }
 
     fn cycle_tls(&mut self, cx: &mut Context<Self>) {
@@ -503,6 +599,7 @@ impl ConnectionModal {
         cx.emit(ConnectionModalEvent::Saved {
             config,
             password: creds.password,
+            ssh_secret: creds.ssh_secret,
             connect_immediately,
         });
     }
@@ -858,6 +955,35 @@ impl Render for ConnectionModal {
                                                             cx.notify();
                                                         }))
                                                         .child("TLS & Options"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id("conn-tab-ssh")
+                                                        .cursor_pointer()
+                                                        .text_size(px(12.0))
+                                                        .font_weight(
+                                                            if self.form_tab == FormTab::Ssh {
+                                                                FontWeight::SEMIBOLD
+                                                            } else {
+                                                                FontWeight::NORMAL
+                                                            },
+                                                        )
+                                                        .text_color(
+                                                            if self.form_tab == FormTab::Ssh {
+                                                                p.accent
+                                                            } else {
+                                                                p.fg_muted
+                                                            },
+                                                        )
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.form_tab = FormTab::Ssh;
+                                                            cx.notify();
+                                                        }))
+                                                        .child(if self.ssh_enabled {
+                                                            "SSH Tunnel (ON)"
+                                                        } else {
+                                                            "SSH Tunnel"
+                                                        }),
                                                 ),
                                         )
                                     })
@@ -1161,6 +1287,77 @@ impl Render for ConnectionModal {
                                                 el.child(field(
                                                     "CA Certificate (PEM path)",
                                                     &self.ca_cert_input,
+                                                ))
+                                            },
+                                        )
+                                    })
+                                    .when(!is_file_based && self.form_tab == FormTab::Ssh, |el| {
+                                        el.child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(
+                                                    Button::new("ssh-toggle-btn")
+                                                        .small()
+                                                        .label(if self.ssh_enabled {
+                                                            "SSH Tunnel: ON"
+                                                        } else {
+                                                            "SSH Tunnel: OFF"
+                                                        })
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.ssh_enabled = !this.ssh_enabled;
+                                                            cx.notify();
+                                                        })),
+                                                )
+                                                .child(
+                                                    Button::new("ssh-auth-cycle")
+                                                        .small()
+                                                        .label(format!(
+                                                            "Auth: {}",
+                                                            self.ssh_auth_method.display_name()
+                                                        ))
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.cycle_ssh_auth(cx);
+                                                        })),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .gap_3()
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .child(field("SSH Host", &self.ssh_host_input)),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .w(px(110.0))
+                                                        .child(field("SSH Port", &self.ssh_port_input)),
+                                                ),
+                                        )
+                                        .child(field("SSH Username", &self.ssh_user_input))
+                                        .when(
+                                            self.ssh_auth_method == SshAuthMethod::KeyFile,
+                                            |el| {
+                                                el.child(field(
+                                                    "Private Key Path",
+                                                    &self.ssh_key_path_input,
+                                                ))
+                                            },
+                                        )
+                                        .when(
+                                            self.ssh_auth_method != SshAuthMethod::Agent,
+                                            |el| {
+                                                el.child(field(
+                                                    if self.ssh_auth_method == SshAuthMethod::KeyFile
+                                                    {
+                                                        "Key Passphrase (optional)"
+                                                    } else {
+                                                        "SSH Password"
+                                                    },
+                                                    &self.ssh_secret_input,
                                                 ))
                                             },
                                         )

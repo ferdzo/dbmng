@@ -705,7 +705,15 @@ impl DbmngWorkspace {
             .get_password(&cfg.credential_key())
             .ok()
             .flatten();
-        let creds = ConnectionCredentials { password };
+        let ssh_secret = self
+            .credentials
+            .get_password(&cfg.ssh_credential_key())
+            .ok()
+            .flatten();
+        let creds = ConnectionCredentials {
+            password,
+            ssh_secret,
+        };
         self.status_message = Some(format!(
             "Opening independent session on {}...",
             cfg.name
@@ -1460,7 +1468,12 @@ impl DbmngWorkspace {
                 .get_password(&cfg.credential_key())
                 .ok()
                 .flatten();
-            (cfg, pwd)
+            let ssh_secret = self
+                .credentials
+                .get_password(&cfg.ssh_credential_key())
+                .ok()
+                .flatten();
+            (cfg, pwd, ssh_secret)
         });
 
         let palette = self.palette;
@@ -1478,6 +1491,7 @@ impl DbmngWorkspace {
             ConnectionModalEvent::Saved {
                 config,
                 password,
+                ssh_secret,
                 connect_immediately,
             } => {
                 if let Ok(guard) = this.store.lock() {
@@ -1487,6 +1501,15 @@ impl DbmngWorkspace {
                     let _ = this.credentials.set_password(&config.credential_key(), pwd);
                 } else {
                     let _ = this.credentials.delete_password(&config.credential_key());
+                }
+                if let Some(secret) = ssh_secret {
+                    let _ = this
+                        .credentials
+                        .set_password(&config.ssh_credential_key(), secret);
+                } else {
+                    let _ = this
+                        .credentials
+                        .delete_password(&config.ssh_credential_key());
                 }
                 if let Some(pos) = this.connections.iter().position(|c| c.id == config.id) {
                     this.connections[pos] = config.clone();
@@ -1582,7 +1605,15 @@ impl DbmngWorkspace {
             .get_password(&cfg.credential_key())
             .ok()
             .flatten();
-        let creds = ConnectionCredentials { password: pwd };
+        let ssh_secret = self
+            .credentials
+            .get_password(&cfg.ssh_credential_key())
+            .ok()
+            .flatten();
+        let creds = ConnectionCredentials {
+            password: pwd,
+            ssh_secret,
+        };
 
         self.connecting_id = Some(id);
         self.status_message = Some(format!("Connecting to {}...", cfg.name));
@@ -1777,7 +1808,15 @@ impl DbmngWorkspace {
             .get_password(&cfg.credential_key())
             .ok()
             .flatten();
-        let creds = ConnectionCredentials { password };
+        let ssh_secret = self
+            .credentials
+            .get_password(&cfg.ssh_credential_key())
+            .ok()
+            .flatten();
+        let creds = ConnectionCredentials {
+            password,
+            ssh_secret,
+        };
         self.status_message = Some(format!("Switching tab to database '{target_db}'..."));
         cx.notify();
 

@@ -161,6 +161,7 @@ impl DbmngCore {
             guard.delete_connection(id)?;
         }
         let _ = self.credentials.delete_password(&key);
+        let _ = self.credentials.delete_password(&format!("dbmng:ssh:{id}"));
         Ok(())
     }
 
@@ -170,7 +171,15 @@ impl DbmngCore {
             .get_password(&config.credential_key())
             .ok()
             .flatten();
-        ConnectionCredentials { password }
+        let ssh_secret = self
+            .credentials
+            .get_password(&config.ssh_credential_key())
+            .ok()
+            .flatten();
+        ConnectionCredentials {
+            password,
+            ssh_secret,
+        }
     }
 
     /// Test a connection and return `(server_version, discovered_databases)`.
@@ -180,7 +189,36 @@ impl DbmngCore {
         credentials: &ConnectionCredentials,
     ) -> DbResult<(String, Vec<String>)> {
         let provider = self.registry.get(config.engine)?;
-        let session = provider.connect(config, credentials).await?;
+        let (effective_cfg, tunnel) = if let Some(ssh) = config
+            .ssh_tunnel
+            .as_ref()
+            .filter(|t| t.enabled && !config.engine.is_file_based())
+        {
+            let active = crate::ssh_tunnel::open_ssh_tunnel(
+                ssh,
+                credentials.ssh_secret.as_deref(),
+                &config.host,
+                config.port,
+            )
+            .await
+            .map_err(|e| dbmng_database::DbError::ConnectionFailed(e.to_string()))?;
+            let mut tunneled = config.clone();
+            tunneled.host = "127.0.0.1".to_string();
+            tunneled.port = active.local_port();
+            (tunneled, Some(active))
+        } else {
+            (config.clone(), None)
+        };
+
+        let session = match provider.connect(&effective_cfg, credentials).await {
+            Ok(s) => s,
+            Err(e) => {
+                if let Some(t) = tunnel {
+                    t.close().await;
+                }
+                return Err(e);
+            }
+        };
         let version = session
             .session_info()
             .await
@@ -195,6 +233,9 @@ impl DbmngCore {
             .map(|d| d.name)
             .collect();
         let _ = session.close().await;
+        if let Some(t) = tunnel {
+            t.close().await;
+        }
         Ok((version, databases))
     }
 }

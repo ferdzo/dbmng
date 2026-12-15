@@ -11,6 +11,7 @@ mod file_runner;
 mod profiles;
 mod providers;
 mod sessions;
+mod ssh_tunnel;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -125,6 +126,10 @@ impl DbmngCore {
         };
         for managed in sessions {
             let _ = managed.session.close().await;
+            let tunnel = managed.tunnel.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(t) = tunnel {
+                t.close().await;
+            }
         }
     }
 }

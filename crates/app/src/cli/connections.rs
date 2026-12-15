@@ -405,6 +405,7 @@ fn run_add(args: &[String]) -> ExitCode {
     if test_first {
         let creds = ConnectionCredentials {
             password: password.clone(),
+            ssh_secret: None,
         };
         let cfg_test = cfg.clone();
         let pwd_owned = password.clone();

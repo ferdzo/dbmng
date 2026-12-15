@@ -143,6 +143,51 @@ pub struct TlsConfig {
     pub client_key_path: Option<String>,
 }
 
+/// Authentication method for an SSH bastion/tunnel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SshAuthMethod {
+    #[default]
+    Agent,
+    KeyFile,
+    Password,
+}
+
+impl SshAuthMethod {
+    pub fn display_name(&self) -> &'static str {
+        match self {
+            SshAuthMethod::Agent => "SSH Agent",
+            SshAuthMethod::KeyFile => "Key File",
+            SshAuthMethod::Password => "Password",
+        }
+    }
+}
+
+/// Optional SSH tunnel (local TCP port forwarding) configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshTunnelConfig {
+    pub enabled: bool,
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    #[serde(default)]
+    pub auth_method: SshAuthMethod,
+    pub key_path: Option<String>,
+}
+
+impl Default for SshTunnelConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            host: String::new(),
+            port: 22,
+            username: String::new(),
+            auth_method: SshAuthMethod::Agent,
+            key_path: None,
+        }
+    }
+}
+
 /// Persisted connection configuration.
 ///
 /// Passwords and secrets are deliberately excluded from this struct and stored
@@ -164,6 +209,8 @@ pub struct ConnectionConfig {
     pub environment: Option<String>,
     #[serde(default)]
     pub group: Option<String>,
+    #[serde(default)]
+    pub ssh_tunnel: Option<SshTunnelConfig>,
 }
 
 impl ConnectionConfig {
@@ -189,6 +236,7 @@ impl ConnectionConfig {
             color_tag: None,
             environment: None,
             group: None,
+            ssh_tunnel: None,
         }
     }
 
@@ -209,6 +257,11 @@ impl ConnectionConfig {
     /// Credential storage key for this connection.
     pub fn credential_key(&self) -> String {
         format!("dbmng:conn:{}", self.id)
+    }
+
+    /// Credential storage key for this connection's SSH password or key passphrase.
+    pub fn ssh_credential_key(&self) -> String {
+        format!("dbmng:ssh:{}", self.id)
     }
 
     pub fn summary(&self) -> String {
@@ -235,12 +288,14 @@ pub struct ConnectionExportBundle {
 #[derive(Debug, Clone, Default)]
 pub struct ConnectionCredentials {
     pub password: Option<String>,
+    pub ssh_secret: Option<String>,
 }
 
 impl ConnectionCredentials {
     pub fn with_password(password: impl Into<String>) -> Self {
         Self {
             password: Some(password.into()),
+            ssh_secret: None,
         }
     }
 }
