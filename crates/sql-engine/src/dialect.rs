@@ -1,6 +1,7 @@
 use dbmng_database::DatabaseEngine;
 use sqlparser::dialect::{
-    ClickHouseDialect, Dialect, MsSqlDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect,
+    ClickHouseDialect, Dialect, DuckDbDialect, MsSqlDialect, MySqlDialect, PostgreSqlDialect,
+    SQLiteDialect,
 };
 
 pub fn sqlparser_dialect(engine: DatabaseEngine) -> Box<dyn Dialect> {
@@ -10,6 +11,7 @@ pub fn sqlparser_dialect(engine: DatabaseEngine) -> Box<dyn Dialect> {
             Box::new(MySqlDialect {})
         }
         DatabaseEngine::Sqlite => Box::new(SQLiteDialect {}),
+        DatabaseEngine::DuckDb => Box::new(DuckDbDialect {}),
         DatabaseEngine::ClickHouse => Box::new(ClickHouseDialect {}),
         DatabaseEngine::Mssql => Box::new(MsSqlDialect {}),
         DatabaseEngine::Oracle => Box::new(sqlparser::dialect::AnsiDialect {}),
@@ -53,6 +55,7 @@ pub fn is_keyword(word: &str, engine: DatabaseEngine) -> bool {
                 MYSQL_KEYWORDS.contains(&upper.as_str())
             }
             DatabaseEngine::Sqlite => SQLITE_KEYWORDS.contains(&upper.as_str()),
+            DatabaseEngine::DuckDb => DUCKDB_KEYWORDS.contains(&upper.as_str()),
             DatabaseEngine::ClickHouse => CLICKHOUSE_KEYWORDS.contains(&upper.as_str()),
             DatabaseEngine::Mssql => MSSQL_KEYWORDS.contains(&upper.as_str()),
             DatabaseEngine::Oracle => ORACLE_KEYWORDS.contains(&upper.as_str()),
@@ -76,6 +79,7 @@ pub fn keywords_for(engine: DatabaseEngine) -> Vec<&'static str> {
             list.extend_from_slice(MYSQL_KEYWORDS)
         }
         DatabaseEngine::Sqlite => list.extend_from_slice(SQLITE_KEYWORDS),
+        DatabaseEngine::DuckDb => list.extend_from_slice(DUCKDB_KEYWORDS),
         DatabaseEngine::ClickHouse => list.extend_from_slice(CLICKHOUSE_KEYWORDS),
         DatabaseEngine::Mssql => list.extend_from_slice(MSSQL_KEYWORDS),
         DatabaseEngine::Oracle => list.extend_from_slice(ORACLE_KEYWORDS),
@@ -100,6 +104,7 @@ pub fn functions_for(engine: DatabaseEngine) -> Vec<(&'static str, &'static str)
             list.extend_from_slice(MYSQL_FUNCTIONS)
         }
         DatabaseEngine::Sqlite => list.extend_from_slice(SQLITE_FUNCTIONS),
+        DatabaseEngine::DuckDb => list.extend_from_slice(DUCKDB_FUNCTIONS),
         DatabaseEngine::ClickHouse => list.extend_from_slice(CLICKHOUSE_FUNCTIONS),
         DatabaseEngine::Mssql => list.extend_from_slice(MSSQL_FUNCTIONS),
         DatabaseEngine::Oracle => list.extend_from_slice(ORACLE_FUNCTIONS),
@@ -366,4 +371,80 @@ const ORACLE_FUNCTIONS: &[(&str, &str)] = &[
     ("LISTAGG", "LISTAGG(col, delim) WITHIN GROUP (ORDER BY ...)"),
     ("SYS_CONTEXT", "SYS_CONTEXT(namespace, parameter) -> VARCHAR2"),
     ("REGEXP_LIKE", "REGEXP_LIKE(src, pattern) -> BOOLEAN"),
+];
+
+const DUCKDB_KEYWORDS: &[&str] = &[
+    "ATTACH",
+    "DETACH",
+    "COPY",
+    "PRAGMA",
+    "SUMMARIZE",
+    "DESCRIBE",
+    "SHOW",
+    "PIVOT",
+    "UNPIVOT",
+    "QUALIFY",
+    "EXCLUDE",
+    "REPLACE",
+    "COLUMNS",
+    "GROUPING",
+    "SETS",
+    "CUBE",
+    "ROLLUP",
+    "ASOF",
+    "POSITIONAL",
+    "SEMI",
+    "ANTI",
+    "ILIKE",
+    "GLOB",
+    "SIMILAR",
+    "RETURNING",
+    "MACRO",
+    "INSTALL",
+    "LOAD",
+    "CHECKPOINT",
+    "EXPORT",
+    "IMPORT",
+    "HUGEINT",
+    "UHUGEINT",
+    "UTINYINT",
+    "USMALLINT",
+    "UINTEGER",
+    "UBIGINT",
+    "LIST",
+    "STRUCT",
+    "MAP",
+    "UNION",
+    "UUID",
+    "TIMESTAMPTZ",
+    "INTERVAL",
+    "BLOB",
+];
+
+const DUCKDB_FUNCTIONS: &[(&str, &str)] = &[
+    ("READ_PARQUET", "READ_PARQUET(path_or_glob) -> TABLE"),
+    ("READ_CSV", "READ_CSV(path_or_glob) -> TABLE"),
+    ("READ_CSV_AUTO", "READ_CSV_AUTO(path_or_glob) -> TABLE"),
+    ("READ_JSON", "READ_JSON(path_or_glob) -> TABLE"),
+    ("READ_JSON_AUTO", "READ_JSON_AUTO(path_or_glob) -> TABLE"),
+    ("DUCKDB_DATABASES", "DUCKDB_DATABASES() -> TABLE"),
+    ("DUCKDB_SCHEMAS", "DUCKDB_SCHEMAS() -> TABLE"),
+    ("DUCKDB_TABLES", "DUCKDB_TABLES() -> TABLE"),
+    ("DUCKDB_VIEWS", "DUCKDB_VIEWS() -> TABLE"),
+    ("DUCKDB_COLUMNS", "DUCKDB_COLUMNS() -> TABLE"),
+    ("DUCKDB_CONSTRAINTS", "DUCKDB_CONSTRAINTS() -> TABLE"),
+    ("DUCKDB_INDEXES", "DUCKDB_INDEXES() -> TABLE"),
+    ("LIST_AGG", "LIST_AGG(expr) -> LIST"),
+    ("STRING_AGG", "STRING_AGG(expr, sep) -> VARCHAR"),
+    ("ARG_MIN", "ARG_MIN(arg, val)"),
+    ("ARG_MAX", "ARG_MAX(arg, val)"),
+    ("APPROX_COUNT_DISTINCT", "APPROX_COUNT_DISTINCT(expr) -> BIGINT"),
+    ("QUANTILE_CONT", "QUANTILE_CONT(expr, pos)"),
+    ("DATE_TRUNC", "DATE_TRUNC(part, timestamp)"),
+    ("STRFTIME", "STRFTIME(timestamp, format) -> VARCHAR"),
+    ("STRUCT_PACK", "STRUCT_PACK(k := v, ...) -> STRUCT"),
+    ("UNNEST", "UNNEST(list_or_struct)"),
+    ("RANGE", "RANGE(start, stop[, step]) -> TABLE"),
+    ("GENERATE_SERIES", "GENERATE_SERIES(start, stop[, step]) -> TABLE"),
+    ("VERSION", "VERSION() -> VARCHAR"),
 ];

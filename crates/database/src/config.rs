@@ -19,6 +19,7 @@ pub enum DatabaseEngine {
     Valkey,
     MongoDb,
     Oracle,
+    DuckDb,
 }
 
 impl DatabaseEngine {
@@ -36,6 +37,7 @@ impl DatabaseEngine {
             DatabaseEngine::Valkey => "Valkey",
             DatabaseEngine::MongoDb => "MongoDB",
             DatabaseEngine::Oracle => "Oracle",
+            DatabaseEngine::DuckDb => "DuckDB",
         }
     }
 
@@ -51,6 +53,7 @@ impl DatabaseEngine {
             DatabaseEngine::Redis | DatabaseEngine::Valkey => 6379,
             DatabaseEngine::MongoDb => 27017,
             DatabaseEngine::Oracle => 1521,
+            DatabaseEngine::DuckDb => 0,
         }
     }
 
@@ -63,7 +66,7 @@ impl DatabaseEngine {
     }
 
     pub fn is_file_based(&self) -> bool {
-        matches!(self, DatabaseEngine::Sqlite)
+        matches!(self, DatabaseEngine::Sqlite | DatabaseEngine::DuckDb)
     }
 
     pub fn quote_identifier(&self, ident: &str) -> String {
@@ -72,7 +75,8 @@ impl DatabaseEngine {
             | DatabaseEngine::Sqlite
             | DatabaseEngine::CockroachDb
             | DatabaseEngine::MongoDb
-            | DatabaseEngine::Oracle => {
+            | DatabaseEngine::Oracle
+            | DatabaseEngine::DuckDb => {
                 format!("\"{}\"", ident.replace('"', "\"\""))
             }
             DatabaseEngine::Redis | DatabaseEngine::Valkey => {

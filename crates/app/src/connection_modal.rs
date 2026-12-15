@@ -483,6 +483,8 @@ impl ConnectionModal {
         if current_name.is_empty()
             || current_name.eq_ignore_ascii_case("New SQLite")
             || current_name.eq_ignore_ascii_case("SQLite")
+            || current_name.eq_ignore_ascii_case("New DuckDB")
+            || current_name.eq_ignore_ascii_case("DuckDB")
         {
             if let Some(stem) = path.file_stem().and_then(|s| s.to_str())
                 && !stem.is_empty()
@@ -496,11 +498,12 @@ impl ConnectionModal {
     }
 
     fn browse_sqlite_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt = format!("Select {} Database", self.engine.display_name());
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Select SQLite Database".into()),
+            prompt: Some(prompt.into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = rx.await else {
@@ -524,7 +527,11 @@ impl ConnectionModal {
             .map(|p| p.to_path_buf())
             .or_else(dirs::home_dir)
             .unwrap_or_else(|| std::path::PathBuf::from("."));
-        let rx = cx.prompt_for_new_path(&initial_dir, Some("database.sqlite"));
+        let default_name = match self.engine {
+            DatabaseEngine::DuckDb => "database.duckdb",
+            _ => "database.sqlite",
+        };
+        let rx = cx.prompt_for_new_path(&initial_dir, Some(default_name));
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(path))) = rx.await else {
                 return;

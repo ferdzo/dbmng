@@ -8,25 +8,31 @@ use uuid::Uuid;
 
 use crate::{CoreError, CoreResult, DbmngCore};
 
-/// Reference to a saved connection profile or an ad-hoc SQLite target.
+/// Reference to a saved connection profile or an ad-hoc file database target.
 #[derive(Debug, Clone)]
 pub enum ConnectionRef<'a> {
     Id(Uuid),
     Name(&'a str),
     SqlitePath(&'a str),
+    DuckDbPath(&'a str),
 }
 
 impl<'a> ConnectionRef<'a> {
     /// Parse a CLI/MCP connection target:
+    /// - `.duckdb` / `.ddb` path -> `DuckDbPath`
     /// - `:memory:` or file-like SQLite path -> `SqlitePath`
     /// - valid UUID -> `Id`
     /// - otherwise -> `Name`
     pub fn parse(raw: &'a str) -> Self {
         let trimmed = raw.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.ends_with(".duckdb") || lower.ends_with(".ddb") {
+            return Self::DuckDbPath(trimmed);
+        }
         if trimmed == ":memory:"
-            || trimmed.ends_with(".db")
-            || trimmed.ends_with(".sqlite")
-            || trimmed.ends_with(".sqlite3")
+            || lower.ends_with(".db")
+            || lower.ends_with(".sqlite")
+            || lower.ends_with(".sqlite3")
             || trimmed.contains('/')
             || trimmed.contains('\\')
         {
@@ -114,6 +120,25 @@ impl DbmngCore {
                 Ok(ConnectionConfig::new(
                     name,
                     DatabaseEngine::Sqlite,
+                    "",
+                    0,
+                    "",
+                    Some(path.to_string()),
+                ))
+            }
+            ConnectionRef::DuckDbPath(path) => {
+                let name = if path == ":memory:" {
+                    "DuckDB :memory:".to_string()
+                } else {
+                    Path::new(path)
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(path)
+                        .to_string()
+                };
+                Ok(ConnectionConfig::new(
+                    name,
+                    DatabaseEngine::DuckDb,
                     "",
                     0,
                     "",

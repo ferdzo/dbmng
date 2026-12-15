@@ -967,6 +967,7 @@ pub(crate) fn parse_engine(raw: &str) -> Result<DatabaseEngine, String> {
         "valkey" => Ok(DatabaseEngine::Valkey),
         "mongo" | "mongodb" => Ok(DatabaseEngine::MongoDb),
         "oracle" | "oracledb" => Ok(DatabaseEngine::Oracle),
+        "duckdb" | "duck" | "ddb" => Ok(DatabaseEngine::DuckDb),
         other => Err(format!("unsupported engine '{other}'")),
     }
 }
@@ -1004,12 +1005,13 @@ pub(crate) fn parse_connection_url(
         "valkey" | "valkeys" => DatabaseEngine::Valkey,
         "mongodb" | "mongodb+srv" => DatabaseEngine::MongoDb,
         "oracle" => DatabaseEngine::Oracle,
+        "duckdb" => DatabaseEngine::DuckDb,
         other => return Err(format!("unsupported URL scheme '{other}'")),
     };
 
-    if engine == DatabaseEngine::Sqlite {
+    if engine.is_file_based() {
         return Ok(ConnectionConfig::new(
-            "SQLite",
+            engine.display_name(),
             engine,
             "",
             0,

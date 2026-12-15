@@ -37,6 +37,13 @@ pub fn build_explain_sql(
             }
         }
         DatabaseEngine::Sqlite => Ok(format!("EXPLAIN QUERY PLAN {trimmed}")),
+        DatabaseEngine::DuckDb => {
+            if analyze {
+                Ok(format!("EXPLAIN (ANALYZE, FORMAT JSON) {trimmed}"))
+            } else {
+                Ok(format!("EXPLAIN (FORMAT JSON) {trimmed}"))
+            }
+        }
         DatabaseEngine::ClickHouse => Ok(format!("EXPLAIN PLAN {trimmed}")),
         DatabaseEngine::Oracle => Ok(format!("EXPLAIN PLAN FOR {trimmed}")),
         other => Err(format!(
@@ -67,6 +74,14 @@ mod tests {
         assert_eq!(
             build_explain_sql("SELECT 1", DatabaseEngine::Sqlite, false).unwrap(),
             "EXPLAIN QUERY PLAN SELECT 1"
+        );
+        assert_eq!(
+            build_explain_sql("SELECT 1", DatabaseEngine::DuckDb, false).unwrap(),
+            "EXPLAIN (FORMAT JSON) SELECT 1"
+        );
+        assert_eq!(
+            build_explain_sql("SELECT 1", DatabaseEngine::DuckDb, true).unwrap(),
+            "EXPLAIN (ANALYZE, FORMAT JSON) SELECT 1"
         );
         assert_eq!(
             build_explain_sql("SELECT 1", DatabaseEngine::ClickHouse, false).unwrap(),

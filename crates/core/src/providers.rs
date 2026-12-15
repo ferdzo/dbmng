@@ -3,6 +3,7 @@ use std::sync::Arc;
 use dbmng_clickhouse::ClickHouseProvider;
 use dbmng_cockroachdb::CockroachDbProvider;
 use dbmng_database::ProviderRegistry;
+use dbmng_duckdb::DuckDbProvider;
 use dbmng_mariadb::MariaDbProvider;
 use dbmng_mongodb::MongoDbProvider;
 use dbmng_mssql::MssqlProvider;
@@ -28,5 +29,6 @@ pub fn build_provider_registry() -> ProviderRegistry {
     registry.register(Arc::new(RedisProvider::valkey()));
     registry.register(Arc::new(MongoDbProvider::new()));
     registry.register(Arc::new(OracleProvider::new()));
+    registry.register(Arc::new(DuckDbProvider::new()));
     registry
 }
