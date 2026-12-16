@@ -67,17 +67,6 @@ impl MySqlSession {
         }
         Ok(guard)
     }
-
-    fn update_tx_state_for_sql(sql: &str, tx_state: &mut TransactionState) {
-        let trimmed = sql.trim_start().to_ascii_uppercase();
-        if trimmed.starts_with("BEGIN") || trimmed.starts_with("START TRANSACTION") {
-            *tx_state = TransactionState::InTransaction;
-        } else if trimmed.starts_with("COMMIT") {
-            *tx_state = TransactionState::Idle;
-        } else if trimmed.starts_with("ROLLBACK") && !trimmed.contains("TO SAVEPOINT") {
-            *tx_state = TransactionState::Idle;
-        }
-    }
 }
 
 #[async_trait]
@@ -189,7 +178,7 @@ impl DatabaseSession for MySqlSession {
                         let _ = result_set.drop_result().await;
                         {
                             let mut guard = tx_state.write().await;
-                            Self::update_tx_state_for_sql(&sql_owned, &mut guard);
+                            guard.update_for_sql(&sql_owned);
                         }
                         let _ = tx
                             .send(QueryEvent::Complete {

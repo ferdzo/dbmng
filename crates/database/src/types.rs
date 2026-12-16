@@ -152,6 +152,22 @@ impl TransactionState {
             TransactionState::FailedTransaction => "Failed Tx (Rollback Required)",
         }
     }
+
+    /// Update transaction state from a newly completed SQL statement (`BEGIN` / `START TRANSACTION`
+    /// vs `COMMIT` / `END` / non-savepoint `ROLLBACK`).
+    pub fn update_for_sql(&mut self, sql: &str) {
+        let trimmed = sql.trim_start().to_ascii_uppercase();
+        if trimmed.starts_with("BEGIN") || trimmed.starts_with("START TRANSACTION") {
+            *self = TransactionState::InTransaction;
+        } else if trimmed.starts_with("COMMIT")
+            || trimmed.starts_with("END")
+            || (trimmed.starts_with("ROLLBACK")
+                && !trimmed.contains("TO SAVEPOINT")
+                && !trimmed.contains("TO "))
+        {
+            *self = TransactionState::Idle;
+        }
+    }
 }
 
 /// Live session status metadata.
@@ -162,4 +178,30 @@ pub struct SessionInfo {
     pub current_namespace: Option<String>,
     pub transaction_state: TransactionState,
     pub backend_pid: Option<u64>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transaction_state_updates_for_sql_statements() {
+        let mut state = TransactionState::Idle;
+        state.update_for_sql("  begin transaction");
+        assert_eq!(state, TransactionState::InTransaction);
+
+        // Savepoint rollback must keep the outer transaction active.
+        state.update_for_sql("ROLLBACK TO SAVEPOINT sp1");
+        assert_eq!(state, TransactionState::InTransaction);
+        state.update_for_sql("ROLLBACK TO sp1");
+        assert_eq!(state, TransactionState::InTransaction);
+
+        state.update_for_sql("ROLLBACK");
+        assert_eq!(state, TransactionState::Idle);
+
+        state.update_for_sql("START TRANSACTION");
+        assert_eq!(state, TransactionState::InTransaction);
+        state.update_for_sql("COMMIT;");
+        assert_eq!(state, TransactionState::Idle);
+    }
 }

@@ -5,94 +5,10 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use dbmng_database::{
-    CatalogProvider, ConnectionConfig, ConnectionCredentials, DatabaseCapabilities, DatabaseEngine,
-    DatabaseInfo, DatabaseProvider, DatabaseSession, DbResult, NamespaceInfo, ProviderDescriptor,
-    QueryExecutionHandle, QueryOptions, RoutineInfo, SessionInfo, TableDetails, TableInfo,
+    ConnectionConfig, ConnectionCredentials, DatabaseCapabilities, DatabaseEngine,
+    DatabaseProvider, DatabaseSession, DbResult, DelegatingSession, ProviderDescriptor,
 };
 use dbmng_mysql::MySqlProvider;
-
-/// Persistent MariaDB session wrapping the underlying MySQL-protocol session with
-/// MariaDB engine identity and capabilities.
-pub struct MariaDbSession {
-    inner: Arc<dyn DatabaseSession>,
-}
-
-#[async_trait]
-impl CatalogProvider for MariaDbSession {
-    async fn list_databases(&self) -> DbResult<Vec<DatabaseInfo>> {
-        self.inner.list_databases().await
-    }
-
-    async fn list_namespaces(&self, database: &str) -> DbResult<Vec<NamespaceInfo>> {
-        self.inner.list_namespaces(database).await
-    }
-
-    async fn list_tables(&self, database: &str, namespace: &str) -> DbResult<Vec<TableInfo>> {
-        self.inner.list_tables(database, namespace).await
-    }
-
-    async fn list_routines(&self, database: &str, namespace: &str) -> DbResult<Vec<RoutineInfo>> {
-        self.inner.list_routines(database, namespace).await
-    }
-
-    async fn get_table_details(
-        &self,
-        database: &str,
-        namespace: &str,
-        table: &str,
-    ) -> DbResult<TableDetails> {
-        self.inner
-            .get_table_details(database, namespace, table)
-            .await
-    }
-}
-
-#[async_trait]
-impl DatabaseSession for MariaDbSession {
-    fn engine(&self) -> DatabaseEngine {
-        DatabaseEngine::MariaDb
-    }
-
-    fn capabilities(&self) -> DatabaseCapabilities {
-        DatabaseCapabilities::mariadb()
-    }
-
-    async fn session_info(&self) -> DbResult<SessionInfo> {
-        self.inner.session_info().await
-    }
-
-    async fn ping(&self) -> DbResult<()> {
-        self.inner.ping().await
-    }
-
-    async fn execute_query(
-        &self,
-        sql: &str,
-        options: QueryOptions,
-    ) -> DbResult<QueryExecutionHandle> {
-        self.inner.execute_query(sql, options).await
-    }
-
-    async fn begin_transaction(&self) -> DbResult<()> {
-        self.inner.begin_transaction().await
-    }
-
-    async fn commit_transaction(&self) -> DbResult<()> {
-        self.inner.commit_transaction().await
-    }
-
-    async fn rollback_transaction(&self) -> DbResult<()> {
-        self.inner.rollback_transaction().await
-    }
-
-    async fn switch_namespace(&self, namespace: &str) -> DbResult<()> {
-        self.inner.switch_namespace(namespace).await
-    }
-
-    async fn close(&self) -> DbResult<()> {
-        self.inner.close().await
-    }
-}
 
 /// MariaDB database provider.
 #[derive(Debug, Default)]
@@ -143,7 +59,11 @@ impl DatabaseProvider for MariaDbProvider {
         credentials: &ConnectionCredentials,
     ) -> DbResult<Arc<dyn DatabaseSession>> {
         let inner = self.inner.connect(config, credentials).await?;
-        Ok(Arc::new(MariaDbSession { inner }))
+        Ok(Arc::new(DelegatingSession::new(
+            DatabaseEngine::MariaDb,
+            DatabaseCapabilities::mariadb(),
+            inner,
+        )))
     }
 }
 

@@ -19,8 +19,8 @@ pub use config::{
 };
 pub use error::{DbError, DbResult, StructuredDbError};
 pub use traits::{
-    CatalogProvider, DatabaseProvider, DatabaseSession, ProviderDescriptor, ProviderRegistry,
-    QueryCanceller, QueryExecutionHandle, QueryOptions,
+    CatalogProvider, DatabaseProvider, DatabaseSession, DelegatingSession, ProviderDescriptor,
+    ProviderRegistry, QueryCanceller, QueryExecutionHandle, QueryOptions,
 };
 pub use types::{ColumnMeta, DbValue, QueryEvent, SessionInfo, TransactionState};
 
