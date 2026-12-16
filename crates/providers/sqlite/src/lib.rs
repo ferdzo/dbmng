@@ -100,19 +100,6 @@ pub struct SqliteSession {
     tx_state: Arc<RwLock<TransactionState>>,
 }
 
-impl SqliteSession {
-    fn update_tx_state_for_sql(sql: &str, tx_state: &mut TransactionState) {
-        let trimmed = sql.trim_start().to_ascii_uppercase();
-        if trimmed.starts_with("BEGIN") {
-            *tx_state = TransactionState::InTransaction;
-        } else if trimmed.starts_with("COMMIT") || trimmed.starts_with("END") {
-            *tx_state = TransactionState::Idle;
-        } else if trimmed.starts_with("ROLLBACK") && !trimmed.contains("TO ") {
-            *tx_state = TransactionState::Idle;
-        }
-    }
-}
-
 #[async_trait]
 impl CatalogProvider for SqliteSession {
     async fn list_databases(&self) -> DbResult<Vec<DatabaseInfo>> {
@@ -488,7 +475,7 @@ impl DatabaseSession for SqliteSession {
                         match stmt.execute([]) {
                             Ok(affected) => {
                                 let mut ts = tx_state.blocking_write();
-                                Self::update_tx_state_for_sql(&sql_owned, &mut ts);
+                                ts.update_for_sql(&sql_owned);
                                 let _ = tx.blocking_send(QueryEvent::Complete {
                                     rows_affected: Some(affected as u64),
                                     total_rows_streamed: 0,
@@ -582,7 +569,7 @@ impl DatabaseSession for SqliteSession {
                     match guard.execute_batch(&sql_owned) {
                         Ok(()) => {
                             let mut ts = tx_state.blocking_write();
-                            Self::update_tx_state_for_sql(&sql_owned, &mut ts);
+                            ts.update_for_sql(&sql_owned);
                             let _ = tx.blocking_send(QueryEvent::Complete {
                                 rows_affected: None,
                                 total_rows_streamed: 0,

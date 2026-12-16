@@ -167,3 +167,102 @@ impl ProviderRegistry {
         self.order.clone()
     }
 }
+
+/// Generic session wrapper that delegates all operations to an inner `DatabaseSession`
+/// while overriding the reported `DatabaseEngine` and `DatabaseCapabilities`.
+pub struct DelegatingSession {
+    engine: DatabaseEngine,
+    capabilities: DatabaseCapabilities,
+    inner: Arc<dyn DatabaseSession>,
+}
+
+impl DelegatingSession {
+    pub fn new(
+        engine: DatabaseEngine,
+        capabilities: DatabaseCapabilities,
+        inner: Arc<dyn DatabaseSession>,
+    ) -> Self {
+        Self {
+            engine,
+            capabilities,
+            inner,
+        }
+    }
+}
+
+#[async_trait]
+impl CatalogProvider for DelegatingSession {
+    async fn list_databases(&self) -> DbResult<Vec<DatabaseInfo>> {
+        self.inner.list_databases().await
+    }
+
+    async fn list_namespaces(&self, database: &str) -> DbResult<Vec<NamespaceInfo>> {
+        self.inner.list_namespaces(database).await
+    }
+
+    async fn list_tables(&self, database: &str, namespace: &str) -> DbResult<Vec<TableInfo>> {
+        self.inner.list_tables(database, namespace).await
+    }
+
+    async fn list_routines(&self, database: &str, namespace: &str) -> DbResult<Vec<RoutineInfo>> {
+        self.inner.list_routines(database, namespace).await
+    }
+
+    async fn get_table_details(
+        &self,
+        database: &str,
+        namespace: &str,
+        table: &str,
+    ) -> DbResult<TableDetails> {
+        self.inner
+            .get_table_details(database, namespace, table)
+            .await
+    }
+}
+
+#[async_trait]
+impl DatabaseSession for DelegatingSession {
+    fn engine(&self) -> DatabaseEngine {
+        self.engine
+    }
+
+    fn capabilities(&self) -> DatabaseCapabilities {
+        self.capabilities.clone()
+    }
+
+    async fn session_info(&self) -> DbResult<SessionInfo> {
+        self.inner.session_info().await
+    }
+
+    async fn ping(&self) -> DbResult<()> {
+        self.inner.ping().await
+    }
+
+    async fn execute_query(
+        &self,
+        sql: &str,
+        options: QueryOptions,
+    ) -> DbResult<QueryExecutionHandle> {
+        self.inner.execute_query(sql, options).await
+    }
+
+    async fn begin_transaction(&self) -> DbResult<()> {
+        self.inner.begin_transaction().await
+    }
+
+    async fn commit_transaction(&self) -> DbResult<()> {
+        self.inner.commit_transaction().await
+    }
+
+    async fn rollback_transaction(&self) -> DbResult<()> {
+        self.inner.rollback_transaction().await
+    }
+
+    async fn switch_namespace(&self, namespace: &str) -> DbResult<()> {
+        self.inner.switch_namespace(namespace).await
+    }
+
+    async fn close(&self) -> DbResult<()> {
+        self.inner.close().await
+    }
+}
