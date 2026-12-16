@@ -1,7 +1,8 @@
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
 
 use dbmng_database::{
-    CatalogCache, ConnectionConfig, ConnectionCredentials, DatabaseSession, SessionInfo,
+    CatalogCache, ConnectionConfig, ConnectionCredentials, DatabaseSession, MutexExt, RwLockExt,
+    SessionInfo,
 };
 use uuid::Uuid;
 
@@ -73,13 +74,13 @@ impl DbmngCore {
             catalog: RwLock::new(CatalogCache::new(namespace_model)),
             tunnel: StdMutex::new(tunnel),
         });
-        let mut map = self.sessions.write().unwrap_or_else(|e| e.into_inner());
+        let mut map = self.sessions.write_ignore_poison();
         map.insert(session_id, managed);
         Ok(session_id)
     }
 
     pub(crate) fn managed_session(&self, session_id: SessionId) -> CoreResult<Arc<ManagedSession>> {
-        let map = self.sessions.read().unwrap_or_else(|e| e.into_inner());
+        let map = self.sessions.read_ignore_poison();
         map.get(&session_id)
             .cloned()
             .ok_or(CoreError::SessionNotFound(session_id))
@@ -120,12 +121,12 @@ impl DbmngCore {
 
     pub async fn close_session(&self, session_id: SessionId) -> CoreResult<()> {
         let managed = {
-            let mut map = self.sessions.write().unwrap_or_else(|e| e.into_inner());
+            let mut map = self.sessions.write_ignore_poison();
             map.remove(&session_id)
         };
         if let Some(m) = managed {
             let _ = m.session.close().await;
-            let tunnel = m.tunnel.lock().unwrap_or_else(|e| e.into_inner()).take();
+            let tunnel = m.tunnel.lock_ignore_poison().take();
             if let Some(t) = tunnel {
                 t.close().await;
             }

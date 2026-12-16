@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use dbmng_core::{
     ConnectionRef, DbmngCore, ExecutionEvent, ExecutionId, ExecutionOptions, SessionId,
 };
-use dbmng_database::{ColumnMeta, ConnectionConfig, DbValue, QueryEvent, QueryOptions};
+use dbmng_database::{ColumnMeta, ConnectionConfig, DbValue, MutexExt, QueryEvent, QueryOptions};
 use serde_json::{json, Map, Value};
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 
@@ -45,14 +45,14 @@ impl InFlightRequest {
     }
 
     fn set_execution_id(&self, id: ExecutionId) {
-        let mut slot = self.execution_id.lock().unwrap_or_else(|e| e.into_inner());
+        let mut slot = self.execution_id.lock_ignore_poison();
         *slot = Some(id);
     }
 
     fn mark_cancelled(&self) -> Option<ExecutionId> {
         self.cancelled.store(true, Ordering::SeqCst);
         self.notify.notify_waiters();
-        let slot = self.execution_id.lock().unwrap_or_else(|e| e.into_inner());
+        let slot = self.execution_id.lock_ignore_poison();
         *slot
     }
 }
@@ -77,20 +77,20 @@ impl McpContext {
 
     pub fn register_request(&self, req_id: &Value) -> Arc<InFlightRequest> {
         let handle = Arc::new(InFlightRequest::new());
-        let mut map = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = self.in_flight.lock_ignore_poison();
         map.insert(req_id.to_string(), Arc::clone(&handle));
         handle
     }
 
     pub fn finish_request(&self, req_id: &Value) {
-        let mut map = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = self.in_flight.lock_ignore_poison();
         map.remove(&req_id.to_string());
     }
 
     /// Cancel a specific in-flight request by JSON-RPC `requestId`, or all if `None`.
     pub async fn cancel_request(&self, request_id: Option<&Value>) {
         let exec_ids: Vec<ExecutionId> = {
-            let map = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+            let map = self.in_flight.lock_ignore_poison();
             match request_id {
                 Some(id) => map
                     .get(&id.to_string())

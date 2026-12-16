@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use dbmng_database::{TableDetails, TableInfo, TableKind};
+use dbmng_database::{RwLockExt, TableDetails, TableInfo, TableKind};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
@@ -328,7 +328,7 @@ impl DbmngCore {
 
         for (idx, tbl) in all_tables.iter().enumerate() {
             let cached = {
-                let cache = managed.catalog.read().unwrap_or_else(|e| e.into_inner());
+                let cache = managed.catalog.read_ignore_poison();
                 cache
                     .get_table_details(database, &tbl.namespace, &tbl.name)
                     .cloned()
@@ -349,7 +349,7 @@ impl DbmngCore {
                 })?;
                 let details = managed.session.get_table_details(&db, &ns, &name).await?;
                 {
-                    let mut cache = managed.catalog.write().unwrap_or_else(|e| e.into_inner());
+                    let mut cache = managed.catalog.write_ignore_poison();
                     cache.set_table_details(&db, &ns, &name, details.clone());
                 }
                 Ok((idx, details))
