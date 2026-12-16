@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use dbmng_database::{
     ColumnMeta, ConnectionConfig, ConnectionCredentials, DatabaseCapabilities, DatabaseEngine,
     DatabaseProvider, DatabaseSession, DbError, DbResult, DbValue, ProviderDescriptor, QueryEvent,
-    QueryExecutionHandle, QueryOptions, SessionInfo, StructuredDbError, TlsMode, TransactionState,
+    QueryExecutionHandle, QueryOptions, SessionInfo, TlsMode, TransactionState,
 };
 use futures::TryStreamExt;
 use mongodb::bson::{doc, Document};
@@ -184,13 +184,12 @@ impl DatabaseSession for MongoDbSession {
         sql: &str,
         options: QueryOptions,
     ) -> DbResult<QueryExecutionHandle> {
-        let op = parse_mongo_query(sql)
-            .map_err(|e| DbError::QueryError(StructuredDbError::new(e)))?;
+        let op = parse_mongo_query(sql).map_err(DbError::query_message)?;
 
         if self.read_only && is_write_op(&op) {
-            return Err(DbError::QueryError(StructuredDbError::new(
+            return Err(DbError::query_message(
                 "Write operation blocked: connection is read-only",
-            )));
+            ));
         }
 
         let client = self.client.clone();
@@ -693,7 +692,7 @@ fn map_mongo_connect_error(e: mongodb::error::Error) -> DbError {
 }
 
 fn map_mongo_query_error(e: mongodb::error::Error) -> DbError {
-    DbError::QueryError(StructuredDbError::new(e.to_string()))
+    DbError::query_message(e.to_string())
 }
 
 #[cfg(test)]

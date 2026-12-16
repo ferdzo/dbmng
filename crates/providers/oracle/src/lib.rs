@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use dbmng_database::{
     ConnectionConfig, ConnectionCredentials, DatabaseCapabilities, DatabaseEngine,
     DatabaseProvider, DatabaseSession, DbError, DbResult, ProviderDescriptor, QueryEvent,
-    QueryExecutionHandle, QueryOptions, SessionInfo, StructuredDbError, TlsMode, TransactionState,
+    QueryExecutionHandle, QueryOptions, SessionInfo, TlsMode, TransactionState,
 };
 use oracledb::{Config, Connection};
 use tokio::sync::mpsc;
@@ -216,9 +216,7 @@ impl DatabaseSession for OracleSession {
     ) -> DbResult<QueryExecutionHandle> {
         let sql_trimmed = sql.trim().trim_end_matches(';').trim().to_string();
         if sql_trimmed.is_empty() {
-            return Err(DbError::QueryError(StructuredDbError::new(
-                "Empty SQL statement",
-            )));
+            return Err(DbError::query_message("Empty SQL statement"));
         }
 
         let conn = self.conn.clone();
@@ -267,7 +265,7 @@ impl DatabaseSession for OracleSession {
                                 }
                                 Err(e) => {
                                     let _ = tx.blocking_send(QueryEvent::Error(
-                                        DbError::QueryError(StructuredDbError::new(e.to_string())),
+                                        DbError::query_message(e.to_string()),
                                     ));
                                     return;
                                 }
@@ -285,8 +283,8 @@ impl DatabaseSession for OracleSession {
                         });
                     }
                     Err(e) => {
-                        let _ = tx.blocking_send(QueryEvent::Error(DbError::QueryError(
-                            StructuredDbError::new(e.to_string()),
+                        let _ = tx.blocking_send(QueryEvent::Error(DbError::query_message(
+                            e.to_string(),
                         )));
                     }
                 }
@@ -313,8 +311,8 @@ impl DatabaseSession for OracleSession {
                         });
                     }
                     Err(e) => {
-                        let _ = tx.blocking_send(QueryEvent::Error(DbError::QueryError(
-                            StructuredDbError::new(e.to_string()),
+                        let _ = tx.blocking_send(QueryEvent::Error(DbError::query_message(
+                            e.to_string(),
                         )));
                     }
                 }
@@ -343,14 +341,14 @@ impl DatabaseSession for OracleSession {
                 .map_err(|_| DbError::ConnectionLost("Oracle session lock poisoned".into()))?;
             guard
                 .commit()
-                .map_err(|e| DbError::QueryError(StructuredDbError::new(e.to_string())))?;
+                .map_err(|e| DbError::query_message(e.to_string()))?;
             if let Ok(mut st) = tx_state.lock() {
                 *st = TransactionState::Idle;
             }
             Ok(())
         })
         .await
-        .map_err(|e| DbError::QueryError(StructuredDbError::new(e.to_string())))?
+        .map_err(|e| DbError::query_message(e.to_string()))?
     }
 
     async fn rollback_transaction(&self) -> DbResult<()> {
@@ -362,14 +360,14 @@ impl DatabaseSession for OracleSession {
                 .map_err(|_| DbError::ConnectionLost("Oracle session lock poisoned".into()))?;
             guard
                 .rollback()
-                .map_err(|e| DbError::QueryError(StructuredDbError::new(e.to_string())))?;
+                .map_err(|e| DbError::query_message(e.to_string()))?;
             if let Ok(mut st) = tx_state.lock() {
                 *st = TransactionState::Idle;
             }
             Ok(())
         })
         .await
-        .map_err(|e| DbError::QueryError(StructuredDbError::new(e.to_string())))?
+        .map_err(|e| DbError::query_message(e.to_string()))?
     }
 
     async fn switch_namespace(&self, namespace: &str) -> DbResult<()> {
@@ -386,14 +384,14 @@ impl DatabaseSession for OracleSession {
                 .map_err(|_| DbError::ConnectionLost("Oracle session lock poisoned".into()))?;
             guard
                 .execute(&format!("ALTER SESSION SET CURRENT_SCHEMA = {quoted}"), &[])
-                .map_err(|e| DbError::QueryError(StructuredDbError::new(e.to_string())))?;
+                .map_err(|e| DbError::query_message(e.to_string()))?;
             if let Ok(mut cur) = current_schema.lock() {
                 *cur = schema;
             }
             Ok(())
         })
         .await
-        .map_err(|e| DbError::QueryError(StructuredDbError::new(e.to_string())))?
+        .map_err(|e| DbError::query_message(e.to_string()))?
     }
 
     async fn close(&self) -> DbResult<()> {

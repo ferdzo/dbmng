@@ -27,7 +27,7 @@ fn map_sqlite_err(err: rusqlite::Error) -> DbError {
     };
     let mut s = StructuredDbError::new(err.to_string());
     s.code = code;
-    DbError::QueryError(s)
+    DbError::query(s)
 }
 
 fn decode_value(val: ValueRef<'_>) -> DbValue {

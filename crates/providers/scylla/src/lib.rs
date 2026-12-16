@@ -12,7 +12,7 @@ use dbmng_database::{
     ColumnMeta, ConnectionConfig, ConnectionCredentials, DatabaseCapabilities, DatabaseEngine,
     DatabaseProvider, DatabaseSession, DbError, DbResult, DbValue, ProviderDescriptor,
     QueryCanceller, QueryEvent, QueryExecutionHandle, QueryOptions, SessionInfo,
-    StructuredDbError, TransactionState,
+    TransactionState,
 };
 use futures::StreamExt;
 use scylla::client::session::Session;
@@ -26,7 +26,7 @@ use crate::tls::build_tls_context;
 use crate::types::{column_type_name, cql_value_to_db_value};
 
 pub(crate) fn map_scylla_err(err: impl std::fmt::Display) -> DbError {
-    DbError::QueryError(StructuredDbError::new(err.to_string()))
+    DbError::query_message(err.to_string())
 }
 
 struct TaskCanceller {
@@ -126,9 +126,9 @@ impl DatabaseSession for ScyllaSession {
     ) -> DbResult<QueryExecutionHandle> {
         let trimmed = sql.trim().to_string();
         if self.read_only && !trimmed.is_empty() && !is_cql_read_only(&trimmed) {
-            return Err(DbError::QueryError(StructuredDbError::new(
+            return Err(DbError::query_message(
                 "Connection is in read-only mode; write CQL statements are blocked.",
-            )));
+            ));
         }
 
         let (tx, rx) = mpsc::channel(options.channel_capacity.max(1));
