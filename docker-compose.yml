@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgres:17-alpine
+    image: public.ecr.aws/docker/library/postgres:17-alpine
     container_name: dbmng-postgres
     environment:
       POSTGRES_USER: dbmng
@@ -17,7 +17,7 @@ services:
       retries: 15
 
   mysql:
-    image: mysql:8.4
+    image: public.ecr.aws/docker/library/mysql:8.4
     container_name: dbmng-mysql
     environment:
       MYSQL_ROOT_PASSWORD: root_dev_password
