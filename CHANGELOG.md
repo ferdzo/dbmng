@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.11](https://github.com/ferdzo/dbmng/compare/v0.2.10...v0.2.11) (2026-12-16)
+
+
+### Performance
+
+* **database,core:** box StructuredDbError in DbError to shrink Result size ([789e256](https://github.com/ferdzo/dbmng/commit/789e25662453e17e7679c54aaea1df7ff4429646))
+* **database,core:** box StructuredDbError in DbError to shrink Result size ([63bda33](https://github.com/ferdzo/dbmng/commit/63bda3381dd3024a90a8d272c0a7e4e42877fa0e))
+
 ## [0.2.10](https://github.com/ferdzo/dbmng/compare/v0.2.9...v0.2.10) (2026-12-15)
 
 
