@@ -1,6 +1,7 @@
 use std::io::{self, BufWriter, Write};
 
 use dbmng_database::{ColumnMeta, DbValue};
+pub use dbmng_result_engine::db_value_to_json;
 use serde_json::{Map, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,31 +35,7 @@ pub fn format_cli_value(val: &DbValue) -> String {
 }
 
 pub fn format_csv_value(val: &DbValue) -> String {
-    if val.is_null() {
-        String::new()
-    } else {
-        val.to_display_string()
-    }
-}
-
-pub fn db_value_to_json(val: &DbValue) -> Value {
-    match val {
-        DbValue::Null => Value::Null,
-        DbValue::Bool(b) => Value::Bool(*b),
-        DbValue::Int16(i) => Value::from(*i),
-        DbValue::Int32(i) => Value::from(*i),
-        DbValue::Int64(i) => Value::from(*i),
-        DbValue::UInt64(u) => Value::from(*u),
-        DbValue::Float32(f) => serde_json::Number::from_f64(*f as f64)
-            .map(Value::Number)
-            .unwrap_or_else(|| Value::String(f.to_string())),
-        DbValue::Float64(f) => serde_json::Number::from_f64(*f)
-            .map(Value::Number)
-            .unwrap_or_else(|| Value::String(f.to_string())),
-        DbValue::Json(v) => v.clone(),
-        DbValue::Array(items) => Value::Array(items.iter().map(db_value_to_json).collect()),
-        other => Value::String(other.to_display_string()),
-    }
+    dbmng_result_engine::db_value_to_csv_cell(val)
 }
 
 pub fn row_to_json(columns: &[ColumnMeta], row: &[DbValue]) -> Value {

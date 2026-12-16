@@ -62,7 +62,9 @@ pub fn db_value_to_json(val: &DbValue) -> serde_json::Value {
     }
 }
 
-fn db_value_to_csv_cell(val: &DbValue) -> String {
+/// Format a single `DbValue` for CSV output (empty string for NULL, full hex for Bytes,
+/// JSON for arrays).
+pub fn db_value_to_csv_cell(val: &DbValue) -> String {
     match val {
         DbValue::Null => String::new(),
         DbValue::Bytes(bytes) => format!("0x{}", encode_hex(bytes)),
@@ -71,7 +73,17 @@ fn db_value_to_csv_cell(val: &DbValue) -> String {
     }
 }
 
-fn db_value_to_sql_literal(val: &DbValue, engine: DatabaseEngine) -> String {
+/// Escape a single CSV cell per RFC-4180 (quoting when containing `,`, `"`, `\n`, or `\r`).
+pub fn escape_csv_cell(s: &str) -> String {
+    if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
+/// Format a single `DbValue` as a dialect-aware SQL literal.
+pub fn db_value_to_sql_literal(val: &DbValue, engine: DatabaseEngine) -> String {
     match val {
         DbValue::Null => "NULL".to_string(),
         DbValue::Bool(b) => match engine {
@@ -135,6 +147,52 @@ impl ResultBuffer {
             obj.insert(col.name.clone(), db_value_to_json(val));
         }
         serde_json::Value::Object(obj)
+    }
+
+    /// Format a single visible row as RFC-4180 CSV.
+    pub fn format_row_csv(&self, visible_idx: usize) -> Option<String> {
+        let row = self.visible_row(visible_idx)?;
+        let cells: Vec<String> = row
+            .iter()
+            .map(|v| escape_csv_cell(&db_value_to_csv_cell(v)))
+            .collect();
+        Some(cells.join(","))
+    }
+
+    /// Format a single visible row as a dialect-aware `INSERT INTO <table> (...) VALUES (...);` statement.
+    pub fn format_row_sql_insert(
+        &self,
+        visible_idx: usize,
+        table_name: &str,
+        engine: DatabaseEngine,
+    ) -> Option<String> {
+        let row = self.visible_row(visible_idx)?;
+        if self.columns.is_empty() {
+            return None;
+        }
+        let table_ident = if table_name.trim().is_empty() {
+            engine.quote_identifier("table_name")
+        } else {
+            table_name
+                .split('.')
+                .map(|part| engine.quote_identifier(part.trim()))
+                .collect::<Vec<_>>()
+                .join(".")
+        };
+        let cols: String = self
+            .columns
+            .iter()
+            .map(|c| engine.quote_identifier(&c.name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let vals: String = (0..self.columns.len())
+            .map(|i| {
+                let val = row.get(i).unwrap_or(&DbValue::Null);
+                db_value_to_sql_literal(val, engine)
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        Some(format!("INSERT INTO {table_ident} ({cols}) VALUES ({vals});"))
     }
 
     /// Export all currently visible (filtered & sorted) rows to a CSV writer.
@@ -333,5 +391,29 @@ mod tests {
         let my_sql = String::from_utf8(my_out).unwrap();
         assert!(my_sql.starts_with("INSERT INTO `items` (`id`, `tags`, `payload`) VALUES (7, "));
         assert!(my_sql.contains("X'00010203"));
+    }
+
+    #[test]
+    fn row_csv_and_sql_helpers_share_canonical_formatting() {
+        let buf = sample_buffer();
+        let row_csv = buf.format_row_csv(0).unwrap();
+        assert!(row_csv.starts_with("7,\"[\"\"a\"\",\"\"b\"\"]\",0x00010203"));
+
+        let row_sql = buf
+            .format_row_sql_insert(0, "public.items", DatabaseEngine::Postgres)
+            .unwrap();
+        assert!(row_sql.starts_with("INSERT INTO \"public\".\"items\" (\"id\", \"tags\", \"payload\") VALUES (7, "));
+        assert!(row_sql.contains("E'\\\\x00010203"));
+
+        assert_eq!(escape_csv_cell("plain"), "plain");
+        assert_eq!(escape_csv_cell("a,b\"c"), "\"a,b\"\"c\"");
+        assert_eq!(
+            db_value_to_sql_literal(&DbValue::Bool(true), DatabaseEngine::Mssql),
+            "1"
+        );
+        assert_eq!(
+            db_value_to_sql_literal(&DbValue::Bool(true), DatabaseEngine::Postgres),
+            "TRUE"
+        );
     }
 }
