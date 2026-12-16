@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 
-use dbmng_database::{ProviderRegistry, QueryCanceller};
+use dbmng_database::{MutexExt, ProviderRegistry, QueryCanceller, RwLockExt};
 use dbmng_storage::{
     default_data_dir, CredentialStore, LocalStore, QueryHistoryEntry, SavedQuery,
 };
@@ -103,22 +103,19 @@ impl DbmngCore {
     }
 
     pub fn list_saved_queries(&self) -> CoreResult<Vec<SavedQuery>> {
-        let guard = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = self.store.lock_ignore_poison();
         Ok(guard.list_saved_queries()?)
     }
 
     pub fn list_history(&self, limit: usize) -> CoreResult<Vec<QueryHistoryEntry>> {
-        let guard = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = self.store.lock_ignore_poison();
         Ok(guard.list_history(limit)?)
     }
 
     /// Cancel all in-flight executions and close all live sessions cleanly.
     pub async fn shutdown(&self) {
         let exec_ids: Vec<ExecutionId> = {
-            let map = self
-                .active_executions
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let map = self.active_executions.lock_ignore_poison();
             map.keys().copied().collect()
         };
         for id in exec_ids {
@@ -126,12 +123,12 @@ impl DbmngCore {
         }
 
         let sessions: Vec<Arc<ManagedSession>> = {
-            let mut map = self.sessions.write().unwrap_or_else(|e| e.into_inner());
+            let mut map = self.sessions.write_ignore_poison();
             map.drain().map(|(_, s)| s).collect()
         };
         for managed in sessions {
             let _ = managed.session.close().await;
-            let tunnel = managed.tunnel.lock().unwrap_or_else(|e| e.into_inner()).take();
+            let tunnel = managed.tunnel.lock_ignore_poison().take();
             if let Some(t) = tunnel {
                 t.close().await;
             }

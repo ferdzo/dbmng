@@ -3,7 +3,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use dbmng_database::{DatabaseSession, DbError, QueryCanceller, QueryEvent, QueryOptions};
+use dbmng_database::{
+    DatabaseSession, DbError, MutexExt, QueryCanceller, QueryEvent, QueryOptions,
+};
 use dbmng_sql_engine::{check_read_only_sql, split_statements};
 use dbmng_storage::LocalStore;
 use tokio::sync::mpsc;
@@ -124,19 +126,12 @@ impl DbmngCore {
     /// Cancel an in-flight execution by ID.
     pub async fn cancel(&self, execution_id: ExecutionId) -> CoreResult<()> {
         let entry = {
-            let map = self
-                .active_executions
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let map = self.active_executions.lock_ignore_poison();
             map.get(&execution_id).cloned()
         };
         if let Some(entry) = entry {
             entry.cancel_flag.store(true, Ordering::SeqCst);
-            let canceller = entry
-                .canceller
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
+            let canceller = entry.canceller.lock_ignore_poison().clone();
             if let Some(c) = canceller {
                 let _ = c.cancel().await;
             }
@@ -178,7 +173,7 @@ pub(crate) fn spawn_statements_execution(
     });
 
     {
-        let mut map = active_executions.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = active_executions.lock_ignore_poison();
         map.insert(execution_id, Arc::clone(&active_entry));
     }
 
@@ -214,7 +209,7 @@ pub(crate) fn spawn_statements_execution(
             })
             .await;
 
-        let mut map = active_executions.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = active_executions.lock_ignore_poison();
         map.remove(&execution_id);
     });
 
@@ -262,7 +257,7 @@ pub(crate) async fn run_single_statement(
     match session.execute_query(stmt_sql, options.clone()).await {
         Ok(mut handle) => {
             {
-                let mut slot = canceller_slot.lock().unwrap_or_else(|e| e.into_inner());
+                let mut slot = canceller_slot.lock_ignore_poison();
                 *slot = handle.canceller.clone();
             }
 
@@ -305,7 +300,7 @@ pub(crate) async fn run_single_statement(
             }
 
             {
-                let mut slot = canceller_slot.lock().unwrap_or_else(|e| e.into_inner());
+                let mut slot = canceller_slot.lock_ignore_poison();
                 *slot = None;
             }
         }

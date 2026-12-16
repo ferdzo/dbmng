@@ -4,6 +4,7 @@ pub mod capabilities;
 pub mod catalog;
 pub mod config;
 pub mod error;
+pub mod sync;
 pub mod traits;
 pub mod types;
 
@@ -18,6 +19,7 @@ pub use config::{
     SshTunnelConfig, TlsConfig, TlsMode,
 };
 pub use error::{DbError, DbResult, StructuredDbError};
+pub use sync::{MutexExt, RwLockExt};
 pub use traits::{
     CatalogProvider, DatabaseProvider, DatabaseSession, DelegatingSession, ProviderDescriptor,
     ProviderRegistry, QueryCanceller, QueryExecutionHandle, QueryOptions,

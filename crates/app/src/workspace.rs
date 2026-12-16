@@ -9,8 +9,8 @@ use chrono::Utc;
 use dbmng_core::{ExecutionEvent, ExecutionId, ExecutionOptions, SessionId};
 use dbmng_database::{
     CatalogCache, ConnectionConfig, ConnectionCredentials, DatabaseEngine, DatabaseSession,
-    DbError, NamespaceModel, QueryEvent, QueryOptions, SessionInfo, TableDetails, TableKind,
-    TransactionState,
+    DbError, MutexExt, NamespaceModel, QueryEvent, QueryOptions, SessionInfo, TableDetails,
+    TableKind, TransactionState,
 };
 use dbmng_result_engine::{build_table_browse_query, ExecutionStatus, ExportFormat, ResultBuffer};
 use dbmng_sql_engine::{
@@ -480,7 +480,7 @@ impl DbmngWorkspace {
         cx: &mut Context<Self>,
     ) -> Self {
         let (connections, preferences, ws_state, saved_queries, query_history) = {
-            let guard = store.lock().unwrap_or_else(|e| e.into_inner());
+            let guard = store.lock_ignore_poison();
             let conns = guard.list_connections().unwrap_or_default();
             let prefs = guard.load_preferences().unwrap_or_default();
             let ws = guard.load_workspace_state().unwrap_or_default();

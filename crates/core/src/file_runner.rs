@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use dbmng_database::{DatabaseSession, DbError, QueryEvent, QueryLanguage};
+use dbmng_database::{DatabaseSession, DbError, MutexExt, QueryEvent, QueryLanguage};
 use dbmng_sql_engine::{check_read_only_sql, extract_complete_statements};
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -67,10 +67,7 @@ impl DbmngCore {
         });
 
         {
-            let mut map = self
-                .active_executions
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let mut map = self.active_executions.lock_ignore_poison();
             map.insert(execution_id, active_entry);
         }
 
@@ -88,7 +85,7 @@ impl DbmngCore {
 
             if transactional && let Err(err) = session.begin_transaction().await {
                 let _ = tx.send(ExecutionEvent::Query(QueryEvent::Error(err))).await;
-                let mut map = active_executions.lock().unwrap_or_else(|e| e.into_inner());
+                let mut map = active_executions.lock_ignore_poison();
                 map.remove(&execution_id);
                 return;
             }
@@ -194,7 +191,7 @@ impl DbmngCore {
                 })
                 .await;
 
-            let mut map = active_executions.lock().unwrap_or_else(|e| e.into_inner());
+            let mut map = active_executions.lock_ignore_poison();
             map.remove(&execution_id);
         });
 

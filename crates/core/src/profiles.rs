@@ -2,7 +2,7 @@ use std::path::Path;
 
 use dbmng_database::{
     ConnectionConfig, ConnectionCredentials, ConnectionExportBundle, DatabaseEngine, DbResult,
-    ProviderDescriptor,
+    MutexExt, ProviderDescriptor,
 };
 use uuid::Uuid;
 
@@ -45,7 +45,7 @@ impl DbmngCore {
     }
 
     pub fn list_connections(&self) -> CoreResult<Vec<ConnectionConfig>> {
-        let guard = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = self.store.lock_ignore_poison();
         Ok(guard.list_connections()?)
     }
 
@@ -72,7 +72,7 @@ impl DbmngCore {
                 })?
             };
 
-        let guard = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = self.store.lock_ignore_poison();
         let existing = guard.list_connections()?;
         let mut count = 0usize;
         for mut cfg in imported {
@@ -121,13 +121,13 @@ impl DbmngCore {
                 ))
             }
             ConnectionRef::Id(id) => {
-                let guard = self.store.lock().unwrap_or_else(|e| e.into_inner());
+                let guard = self.store.lock_ignore_poison();
                 guard
                     .get_connection(id)?
                     .ok_or_else(|| CoreError::ConnectionNotFound(id.to_string()))
             }
             ConnectionRef::Name(name) => {
-                let guard = self.store.lock().unwrap_or_else(|e| e.into_inner());
+                let guard = self.store.lock_ignore_poison();
                 let matches = guard.find_connections_by_name(name)?;
                 match matches.len() {
                     0 => Err(CoreError::ConnectionNotFound(name.to_string())),
@@ -144,7 +144,7 @@ impl DbmngCore {
         password: Option<&str>,
     ) -> CoreResult<()> {
         {
-            let guard = self.store.lock().unwrap_or_else(|e| e.into_inner());
+            let guard = self.store.lock_ignore_poison();
             guard.save_connection(config)?;
         }
         if let Some(pwd) = password {
@@ -157,7 +157,7 @@ impl DbmngCore {
     pub fn delete_connection(&self, id: Uuid) -> CoreResult<()> {
         let key = format!("dbmng:conn:{id}");
         {
-            let guard = self.store.lock().unwrap_or_else(|e| e.into_inner());
+            let guard = self.store.lock_ignore_poison();
             guard.delete_connection(id)?;
         }
         let _ = self.credentials.delete_password(&key);
