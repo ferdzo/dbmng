@@ -11,7 +11,7 @@ pub fn map_mysql_error(err: mysql_async::Error) -> DbError {
             if srv.code == 1045 {
                 return DbError::AuthenticationFailed(srv.message.clone());
             }
-            DbError::QueryError(StructuredDbError {
+            DbError::query(StructuredDbError {
                 message: srv.message.clone(),
                 code: Some(format!("{} / {}", srv.code, srv.state)),
                 severity: Some("ERROR".to_string()),

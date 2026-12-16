@@ -22,7 +22,7 @@ pub fn map_pg_error(err: tokio_postgres::Error) -> DbError {
             ErrorPosition::Internal { position, .. } => *position as usize,
         });
 
-        return DbError::QueryError(StructuredDbError {
+        return DbError::query(StructuredDbError {
             message: db_err.message().to_string(),
             code: Some(code),
             severity: Some(db_err.severity().to_string()),

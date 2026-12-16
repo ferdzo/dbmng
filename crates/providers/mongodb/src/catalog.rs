@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use async_trait::async_trait;
 use dbmng_database::{
     CatalogProvider, ColumnInfo, DatabaseInfo, DbError, DbResult, IndexInfo, NamespaceInfo,
-    RoutineInfo, StructuredDbError, TableDetails, TableInfo, TableKind,
+    RoutineInfo, TableDetails, TableInfo, TableKind,
 };
 use futures::TryStreamExt;
 use mongodb::bson::{doc, Bson, Document};
@@ -24,7 +24,7 @@ impl CatalogProvider for MongoDbSession {
             .client
             .list_database_names()
             .await
-            .map_err(|e| DbError::QueryError(StructuredDbError::new(e.to_string())))?;
+            .map_err(|e| DbError::query_message(e.to_string()))?;
 
         let mut set = BTreeSet::new();
         for n in names {
@@ -58,7 +58,7 @@ impl CatalogProvider for MongoDbSession {
         let mut names = db
             .list_collection_names()
             .await
-            .map_err(|e| DbError::QueryError(StructuredDbError::new(e.to_string())))?;
+            .map_err(|e| DbError::query_message(e.to_string()))?;
         names.sort();
 
         Ok(names

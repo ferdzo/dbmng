@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use async_trait::async_trait;
 use dbmng_database::{
     CatalogProvider, ColumnInfo, ConstraintInfo, DatabaseInfo, DbError, DbResult, ForeignKeyInfo,
-    IndexInfo, NamespaceInfo, RoutineInfo, RoutineKind, StructuredDbError, TableDetails, TableInfo,
+    IndexInfo, NamespaceInfo, RoutineInfo, RoutineKind, TableDetails, TableInfo,
     TableKind, TriggerInfo,
 };
 
@@ -76,12 +76,12 @@ impl CatalogProvider for OracleSession {
                 let sql = "SELECT USERNAME FROM ALL_USERS ORDER BY USERNAME";
                 let cursor = guard
                     .query(sql, &[])
-                    .map_err(|e| DbError::QueryError(StructuredDbError::new(e.to_string())))?;
+                    .map_err(|e| DbError::query_message(e.to_string()))?;
 
                 let mut out = Vec::new();
                 for row_res in cursor {
                     let row = row_res
-                        .map_err(|e| DbError::QueryError(StructuredDbError::new(e.to_string())))?;
+                        .map_err(|e| DbError::query_message(e.to_string()))?;
                     if let Ok(Some(owner)) = row.get::<Option<String>>(0) {
                         let is_system = SYSTEM_SCHEMAS.contains(&owner.as_str());
                         out.push(NamespaceInfo {
@@ -95,7 +95,7 @@ impl CatalogProvider for OracleSession {
             })
         })
         .await
-        .map_err(|e| DbError::QueryError(StructuredDbError::new(e.to_string())))?
+        .map_err(|e| DbError::query_message(e.to_string()))?
     }
 
     async fn list_tables(&self, _database: &str, namespace: &str) -> DbResult<Vec<TableInfo>> {
@@ -115,12 +115,12 @@ impl CatalogProvider for OracleSession {
                            ORDER BY OBJECT_NAME";
                 let cursor = guard
                     .query(sql, &[&owner])
-                    .map_err(|e| DbError::QueryError(StructuredDbError::new(e.to_string())))?;
+                    .map_err(|e| DbError::query_message(e.to_string()))?;
 
                 let mut out = Vec::new();
                 for row_res in cursor {
                     let row = row_res
-                        .map_err(|e| DbError::QueryError(StructuredDbError::new(e.to_string())))?;
+                        .map_err(|e| DbError::query_message(e.to_string()))?;
                     let name = row.get::<Option<String>>(0).ok().flatten().unwrap_or_default();
                     let obj_type = row.get::<Option<String>>(1).ok().flatten().unwrap_or_default();
                     let kind = match obj_type.as_str() {
@@ -141,7 +141,7 @@ impl CatalogProvider for OracleSession {
             })
         })
         .await
-        .map_err(|e| DbError::QueryError(StructuredDbError::new(e.to_string())))?
+        .map_err(|e| DbError::query_message(e.to_string()))?
     }
 
     async fn list_routines(&self, _database: &str, namespace: &str) -> DbResult<Vec<RoutineInfo>> {
@@ -158,12 +158,12 @@ impl CatalogProvider for OracleSession {
                            ORDER BY OBJECT_NAME";
                 let cursor = guard
                     .query(sql, &[&owner])
-                    .map_err(|e| DbError::QueryError(StructuredDbError::new(e.to_string())))?;
+                    .map_err(|e| DbError::query_message(e.to_string()))?;
 
                 let mut out = Vec::new();
                 for row_res in cursor {
                     let row = row_res
-                        .map_err(|e| DbError::QueryError(StructuredDbError::new(e.to_string())))?;
+                        .map_err(|e| DbError::query_message(e.to_string()))?;
                     let name = row.get::<Option<String>>(0).ok().flatten().unwrap_or_default();
                     let kind_str = row.get::<Option<String>>(1).ok().flatten().unwrap_or_default();
                     let kind = if kind_str == "PROCEDURE" {
@@ -184,7 +184,7 @@ impl CatalogProvider for OracleSession {
             })
         })
         .await
-        .map_err(|e| DbError::QueryError(StructuredDbError::new(e.to_string())))?
+        .map_err(|e| DbError::query_message(e.to_string()))?
     }
 
     async fn get_table_details(
@@ -306,10 +306,10 @@ impl CatalogProvider for OracleSession {
                            ORDER BY COLUMN_ID";
             let cur = guard
                 .query(col_sql, &[&owner, &table_name])
-                .map_err(|e| DbError::QueryError(StructuredDbError::new(e.to_string())))?;
+                .map_err(|e| DbError::query_message(e.to_string()))?;
             for r in cur {
                 let row =
-                    r.map_err(|e| DbError::QueryError(StructuredDbError::new(e.to_string())))?;
+                    r.map_err(|e| DbError::query_message(e.to_string()))?;
                 let name = row.get::<Option<String>>(0).ok().flatten().unwrap_or_default();
                 let base_type = row.get::<Option<String>>(1).ok().flatten().unwrap_or_default();
                 let length = row.get::<Option<i64>>(2).ok().flatten();
@@ -424,6 +424,6 @@ impl CatalogProvider for OracleSession {
             })
         })
         .await
-        .map_err(|e| DbError::QueryError(StructuredDbError::new(e.to_string())))?
+        .map_err(|e| DbError::query_message(e.to_string()))?
     }
 }

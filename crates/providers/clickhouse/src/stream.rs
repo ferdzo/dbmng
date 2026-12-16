@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use clickhouse::query::BytesCursor;
-use dbmng_database::{ColumnMeta, DbError, DbValue, QueryEvent, StructuredDbError};
+use dbmng_database::{ColumnMeta, DbError, DbValue, QueryEvent};
 use tokio::sync::mpsc;
 
 /// Returns `true` for read/inspection queries that produce a tabular result set
@@ -111,9 +111,7 @@ pub(crate) async fn stream_compact_rows(
                             }
                             LineControl::ParseError(msg) => {
                                 let _ = tx
-                                    .send(QueryEvent::Error(DbError::QueryError(
-                                        StructuredDbError::new(msg),
-                                    )))
+                                    .send(QueryEvent::Error(DbError::query_message(msg)))
                                     .await;
                                 return;
                             }
@@ -152,9 +150,7 @@ pub(crate) async fn stream_compact_rows(
                 LineControl::ReachedMaxRows => {}
                 LineControl::ParseError(msg) => {
                     let _ = tx
-                        .send(QueryEvent::Error(DbError::QueryError(
-                            StructuredDbError::new(msg),
-                        )))
+                        .send(QueryEvent::Error(DbError::query_message(msg)))
                         .await;
                     return;
                 }

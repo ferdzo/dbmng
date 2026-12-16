@@ -67,7 +67,7 @@ pub enum DbError {
     TlsError(String),
 
     #[error("Database error: {0}")]
-    QueryError(StructuredDbError),
+    QueryError(Box<StructuredDbError>),
 
     #[error("Query cancelled")]
     Cancelled,
@@ -83,6 +83,14 @@ pub enum DbError {
 }
 
 impl DbError {
+    pub fn query(err: StructuredDbError) -> Self {
+        Self::QueryError(Box::new(err))
+    }
+
+    pub fn query_message(message: impl Into<String>) -> Self {
+        Self::QueryError(Box::new(StructuredDbError::new(message)))
+    }
+
     pub fn is_connection_lost(&self) -> bool {
         matches!(self, DbError::ConnectionLost(_))
     }
@@ -93,3 +101,17 @@ impl DbError {
 }
 
 pub type DbResult<T> = Result<T, DbError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn db_error_stays_compact_on_stack() {
+        assert!(
+            std::mem::size_of::<DbError>() <= 48,
+            "DbError grew too large: {} bytes",
+            std::mem::size_of::<DbError>()
+        );
+    }
+}

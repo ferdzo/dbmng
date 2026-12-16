@@ -12,7 +12,7 @@ use dbmng_database::{
     CatalogProvider, ColumnInfo, ConnectionConfig, ConnectionCredentials, DatabaseCapabilities,
     DatabaseEngine, DatabaseInfo, DatabaseProvider, DatabaseSession, DbError, DbResult,
     NamespaceInfo, ProviderDescriptor, QueryEvent, QueryExecutionHandle, QueryOptions, RoutineInfo,
-    SessionInfo, StructuredDbError, TableDetails, TableInfo, TableKind, TlsMode, TransactionState,
+    SessionInfo, TableDetails, TableInfo, TableKind, TlsMode, TransactionState,
 };
 use dbmng_sql_engine::check_read_only_sql;
 use redis::aio::MultiplexedConnection;
@@ -187,7 +187,7 @@ impl CatalogProvider for RedisSession {
                 .arg(100)
                 .query_async(&mut conn)
                 .await
-                .map_err(|e| DbError::QueryError(StructuredDbError::new(e.to_string())))?;
+                .map_err(|e| DbError::query_message(e.to_string()))?;
 
             seen += batch.len();
             for key in batch {
@@ -234,7 +234,7 @@ impl CatalogProvider for RedisSession {
             let (next_cursor, batch): (u64, Vec<String>) = cmd
                 .query_async(&mut conn)
                 .await
-                .map_err(|e| DbError::QueryError(StructuredDbError::new(e.to_string())))?;
+                .map_err(|e| DbError::query_message(e.to_string()))?;
 
             for k in batch {
                 if is_root && k.contains(':') {
@@ -450,17 +450,14 @@ impl DatabaseSession for RedisSession {
         if self.config.read_only
             && let Err(reason) = check_read_only_sql(sql, self.engine)
         {
-            return Err(DbError::QueryError(StructuredDbError::new(format!(
+            return Err(DbError::query_message(format!(
                 "Read-only connection blocked command: {reason}"
-            ))));
+            )));
         }
 
-        let args = commands::parse_command_args(sql.trim())
-            .map_err(|e| DbError::QueryError(StructuredDbError::new(e)))?;
+        let args = commands::parse_command_args(sql.trim()).map_err(DbError::query_message)?;
         let Some(cmd) = commands::build_cmd(&args) else {
-            return Err(DbError::QueryError(StructuredDbError::new(
-                "Empty Redis/Valkey command",
-            )));
+            return Err(DbError::query_message("Empty Redis/Valkey command"));
         };
 
         let cmd_upper = args[0].to_ascii_uppercase();
@@ -472,9 +469,9 @@ impl DatabaseSession for RedisSession {
                 .get(1)
                 .and_then(|s| s.parse::<u16>().ok())
                 .ok_or_else(|| {
-                    DbError::QueryError(StructuredDbError::new(
+                    DbError::query_message(
                         "SELECT expects a numeric database index (e.g. SELECT 0)",
-                    ))
+                    )
                 })?;
             let _ = self.conn_for_db(idx).await?;
             *self.current_db.lock().await = idx;
@@ -534,9 +531,7 @@ impl DatabaseSession for RedisSession {
                 }
                 Err(e) => {
                     let _ = tx
-                        .send(QueryEvent::Error(DbError::QueryError(
-                            StructuredDbError::new(e.to_string()),
-                        )))
+                        .send(QueryEvent::Error(DbError::query_message(e.to_string())))
                         .await;
                 }
             }

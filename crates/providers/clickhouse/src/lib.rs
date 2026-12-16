@@ -14,7 +14,7 @@ use dbmng_database::{
     CatalogProvider, ColumnInfo, ConnectionConfig, ConnectionCredentials, DatabaseCapabilities,
     DatabaseEngine, DatabaseInfo, DatabaseProvider, DatabaseSession, DbError, DbResult, IndexInfo,
     NamespaceInfo, ProviderDescriptor, QueryCanceller, QueryEvent, QueryExecutionHandle,
-    QueryOptions, RoutineInfo, RoutineKind, SessionInfo, StructuredDbError, TableDetails,
+    QueryOptions, RoutineInfo, RoutineKind, SessionInfo, TableDetails,
     TableInfo, TableKind, TlsMode, TransactionState,
 };
 use serde::Deserialize;
@@ -49,9 +49,9 @@ pub(crate) fn map_ch_error(err: clickhouse::error::Error) -> DbError {
             DbError::Timeout("ClickHouse request timed out".into())
         }
         clickhouse::error::Error::BadResponse(msg) => {
-            DbError::QueryError(StructuredDbError::new(msg.trim()))
+            DbError::query_message(msg.trim())
         }
-        other => DbError::QueryError(StructuredDbError::new(other.to_string())),
+        other => DbError::query_message(other.to_string()),
     }
 }
 

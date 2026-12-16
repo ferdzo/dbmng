@@ -27,7 +27,7 @@ fn map_tds_err(err: tiberius::error::Error) -> DbError {
         tiberius::error::Error::Server(token) => {
             let mut e = StructuredDbError::new(token.message());
             e.code = Some(token.code().to_string());
-            DbError::QueryError(e)
+            DbError::query(e)
         }
         other => DbError::ConnectionFailed(other.to_string()),
     }
