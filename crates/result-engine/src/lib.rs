@@ -6,7 +6,9 @@
 
 mod export;
 
-pub use export::{db_value_to_json, ExportFormat};
+pub use export::{
+    db_value_to_csv_cell, db_value_to_json, db_value_to_sql_literal, escape_csv_cell, ExportFormat,
+};
 
 use std::cmp::Ordering;
 

@@ -115,64 +115,6 @@ pub fn try_pretty_json(val: &DbValue) -> Option<String> {
     }
 }
 
-/// Format a single `DbValue` as a SQL literal for `Copy Row as SQL INSERT`.
-fn db_value_to_sql_literal(val: &DbValue) -> String {
-    match val {
-        DbValue::Null => "NULL".to_string(),
-        DbValue::Bool(b) => if *b { "TRUE" } else { "FALSE" }.to_string(),
-        DbValue::Int16(n) => n.to_string(),
-        DbValue::Int32(n) => n.to_string(),
-        DbValue::Int64(n) => n.to_string(),
-        DbValue::UInt64(n) => n.to_string(),
-        DbValue::Float32(f) => f.to_string(),
-        DbValue::Float64(f) => f.to_string(),
-        DbValue::Decimal(d) => d.to_string(),
-        _ => format!("'{}'", val.to_display_string().replace('\'', "''")),
-    }
-}
-
-/// Format a visible row as a portable `INSERT INTO <table> (...) VALUES (...);` statement.
-pub fn format_row_sql_insert(buffer: &ResultBuffer, visible_idx: usize) -> Option<String> {
-    let row = buffer.visible_row(visible_idx)?;
-    if buffer.columns.is_empty() {
-        return None;
-    }
-    let cols = buffer
-        .columns
-        .iter()
-        .map(|c| format!("\"{}\"", c.name.replace('"', "\"\"")))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let vals = row
-        .iter()
-        .map(db_value_to_sql_literal)
-        .collect::<Vec<_>>()
-        .join(", ");
-    Some(format!("INSERT INTO \"table_name\" ({cols}) VALUES ({vals});"))
-}
-
-/// Format a single visible row as RFC-4180 CSV.
-pub fn format_row_csv(buffer: &ResultBuffer, visible_idx: usize) -> Option<String> {
-    let row = buffer.visible_row(visible_idx)?;
-    let cells = row
-        .iter()
-        .map(|v| {
-            if v.is_null() {
-                String::new()
-            } else {
-                let s = v.to_display_string();
-                if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
-                    format!("\"{}\"", s.replace('"', "\"\""))
-                } else {
-                    s
-                }
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(",");
-    Some(cells)
-}
-
 /// `gpui-kit` `TableDelegate` backed by `ResultBuffer` for native resizable columns,
 /// sticky typed headers, sorting, virtualization, and keyboard navigation.
 pub struct ResultTableDelegate {
@@ -482,7 +424,11 @@ impl TableDelegate for ResultTableDelegate {
                 cx.write_to_clipboard(ClipboardItem::new_string(json_str.clone()));
             }));
         }
-        if let Some(sql_str) = format_row_sql_insert(&self.buffer, visible_idx) {
+        if let Some(sql_str) = self.buffer.format_row_sql_insert(
+            visible_idx,
+            "table_name",
+            dbmng_database::DatabaseEngine::Postgres,
+        ) {
             m = m.item(PopupMenuItem::new("Copy Row (SQL INSERT)").on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(sql_str.clone()));
             }));
@@ -492,7 +438,7 @@ impl TableDelegate for ResultTableDelegate {
                 cx.write_to_clipboard(ClipboardItem::new_string(tsv_str.clone()));
             }));
         }
-        if let Some(csv_str) = format_row_csv(&self.buffer, visible_idx) {
+        if let Some(csv_str) = self.buffer.format_row_csv(visible_idx) {
             m = m.item(PopupMenuItem::new("Copy Row (CSV)").on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(csv_str.clone()));
             }));
