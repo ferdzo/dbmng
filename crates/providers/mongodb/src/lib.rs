@@ -44,18 +44,7 @@ impl DatabaseProvider for MongoDbProvider {
     }
 
     fn descriptor(&self) -> ProviderDescriptor {
-        ProviderDescriptor {
-            engine: DatabaseEngine::MongoDb,
-            display_name: "MongoDB",
-            description: "Document database (BSON / JSON)",
-            aliases: &["mongodb", "mongo", "document", "nosql"],
-            icon_asset: "engines/mongodb.svg",
-            brand_color_hex: 0x00ED64,
-            default_port: 27017,
-            default_username: "",
-            is_file_based: false,
-            capabilities: DatabaseCapabilities::mongodb(),
-        }
+        DatabaseEngine::MongoDb.descriptor()
     }
 
     async fn test_connection(

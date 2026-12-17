@@ -31,18 +31,7 @@ impl DatabaseProvider for TiDbProvider {
     }
 
     fn descriptor(&self) -> ProviderDescriptor {
-        ProviderDescriptor {
-            engine: DatabaseEngine::TiDb,
-            display_name: "TiDB",
-            description: "Distributed HTAP SQL database",
-            aliases: &["tidb", "pingcap"],
-            icon_asset: "engines/tidb.svg",
-            brand_color_hex: 0xE30C34,
-            default_port: 4000,
-            default_username: "root",
-            is_file_based: false,
-            capabilities: DatabaseCapabilities::tidb(),
-        }
+        DatabaseEngine::TiDb.descriptor()
     }
 
     async fn test_connection(

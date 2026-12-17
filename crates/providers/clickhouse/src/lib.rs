@@ -448,18 +448,7 @@ impl DatabaseProvider for ClickHouseProvider {
     }
 
     fn descriptor(&self) -> ProviderDescriptor {
-        ProviderDescriptor {
-            engine: DatabaseEngine::ClickHouse,
-            display_name: "ClickHouse",
-            description: "Columnar OLAP analytics database",
-            aliases: &["clickhouse", "ch", "olap"],
-            icon_asset: "engines/clickhouse.svg",
-            brand_color_hex: 0xFFCC00,
-            default_port: 8123,
-            default_username: "default",
-            is_file_based: false,
-            capabilities: DatabaseCapabilities::clickhouse(),
-        }
+        DatabaseEngine::ClickHouse.descriptor()
     }
 
     async fn test_connection(
