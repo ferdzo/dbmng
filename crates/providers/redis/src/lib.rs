@@ -53,32 +53,7 @@ impl DatabaseProvider for RedisProvider {
     }
 
     fn descriptor(&self) -> ProviderDescriptor {
-        match self.engine {
-            DatabaseEngine::Valkey => ProviderDescriptor {
-                engine: DatabaseEngine::Valkey,
-                display_name: "Valkey",
-                description: "In-memory key-value store",
-                aliases: &["valkey", "kv", "cache", "resp"],
-                icon_asset: "engines/valkey.svg",
-                brand_color_hex: 0x4F6DF5,
-                default_port: 6379,
-                default_username: "",
-                is_file_based: false,
-                capabilities: DatabaseCapabilities::redis(),
-            },
-            _ => ProviderDescriptor {
-                engine: DatabaseEngine::Redis,
-                display_name: "Redis",
-                description: "In-memory key-value store",
-                aliases: &["redis", "kv", "cache", "resp"],
-                icon_asset: "engines/redis.svg",
-                brand_color_hex: 0xDC382D,
-                default_port: 6379,
-                default_username: "",
-                is_file_based: false,
-                capabilities: DatabaseCapabilities::redis(),
-            },
-        }
+        self.engine.descriptor()
     }
 
     async fn test_connection(

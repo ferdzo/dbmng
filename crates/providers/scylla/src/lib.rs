@@ -384,32 +384,7 @@ impl DatabaseProvider for ScyllaProvider {
     }
 
     fn descriptor(&self) -> ProviderDescriptor {
-        match self.engine {
-            DatabaseEngine::Cassandra => ProviderDescriptor {
-                engine: DatabaseEngine::Cassandra,
-                display_name: "Cassandra",
-                description: "Distributed wide-column CQL database",
-                aliases: &["cassandra", "cql", "apache-cassandra"],
-                icon_asset: "engines/cassandra.svg",
-                brand_color_hex: 0x1287B1,
-                default_port: 9042,
-                default_username: "cassandra",
-                is_file_based: false,
-                capabilities: DatabaseCapabilities::cql(),
-            },
-            _ => ProviderDescriptor {
-                engine: DatabaseEngine::ScyllaDb,
-                display_name: "ScyllaDB",
-                description: "Low-latency wide-column CQL database",
-                aliases: &["scylla", "scylladb", "cql"],
-                icon_asset: "engines/scylladb.svg",
-                brand_color_hex: 0x57D2E5,
-                default_port: 9042,
-                default_username: "cassandra",
-                is_file_based: false,
-                capabilities: DatabaseCapabilities::cql(),
-            },
-        }
+        self.engine.descriptor()
     }
 
     async fn test_connection(

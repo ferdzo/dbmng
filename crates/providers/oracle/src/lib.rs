@@ -40,18 +40,7 @@ impl DatabaseProvider for OracleProvider {
     }
 
     fn descriptor(&self) -> ProviderDescriptor {
-        ProviderDescriptor {
-            engine: DatabaseEngine::Oracle,
-            display_name: "Oracle",
-            description: "Relational database",
-            aliases: &["oracle", "oracledb", "ora", "tns"],
-            icon_asset: "engines/oracle.svg",
-            brand_color_hex: 0xEA1B22,
-            default_port: 1521,
-            default_username: "system",
-            is_file_based: false,
-            capabilities: DatabaseCapabilities::oracle(),
-        }
+        DatabaseEngine::Oracle.descriptor()
     }
 
     async fn test_connection(

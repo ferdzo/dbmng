@@ -44,22 +44,10 @@ impl AssetSource for DbmngAssets {
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         if path == "engines" {
-            return Ok(vec![
-                "engines/postgresql.svg".into(),
-                "engines/mysql.svg".into(),
-                "engines/mariadb.svg".into(),
-                "engines/sqlite.svg".into(),
-                "engines/cockroachdb.svg".into(),
-                "engines/tidb.svg".into(),
-                "engines/clickhouse.svg".into(),
-                "engines/mssql.svg".into(),
-                "engines/redis.svg".into(),
-                "engines/valkey.svg".into(),
-                "engines/mongodb.svg".into(),
-                "engines/oracle.svg".into(),
-                "engines/scylladb.svg".into(),
-                "engines/cassandra.svg".into(),
-            ]);
+            return Ok(dbmng_database::ENGINE_METAS
+                .iter()
+                .map(|m| m.icon_asset.into())
+                .collect());
         }
         gpui_kit::assets::AllAssets.list(path)
     }

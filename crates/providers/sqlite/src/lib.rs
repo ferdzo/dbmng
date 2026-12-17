@@ -659,18 +659,7 @@ impl DatabaseProvider for SqliteProvider {
     }
 
     fn descriptor(&self) -> ProviderDescriptor {
-        ProviderDescriptor {
-            engine: DatabaseEngine::Sqlite,
-            display_name: "SQLite",
-            description: "Local embedded file database",
-            aliases: &["sqlite", "sqlite3", "db", "local", "file"],
-            icon_asset: "engines/sqlite.svg",
-            brand_color_hex: 0x4EA3D1,
-            default_port: 0,
-            default_username: "",
-            is_file_based: true,
-            capabilities: DatabaseCapabilities::sqlite(),
-        }
+        DatabaseEngine::Sqlite.descriptor()
     }
 
     async fn test_connection(

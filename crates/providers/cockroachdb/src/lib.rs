@@ -45,18 +45,7 @@ impl DatabaseProvider for CockroachDbProvider {
     }
 
     fn descriptor(&self) -> ProviderDescriptor {
-        ProviderDescriptor {
-            engine: DatabaseEngine::CockroachDb,
-            display_name: "CockroachDB",
-            description: "Distributed SQL database",
-            aliases: &["cockroachdb", "cockroach", "crdb"],
-            icon_asset: "engines/cockroachdb.svg",
-            brand_color_hex: 0x6933FF,
-            default_port: 26257,
-            default_username: "root",
-            is_file_based: false,
-            capabilities: DatabaseCapabilities::cockroachdb(),
-        }
+        DatabaseEngine::CockroachDb.descriptor()
     }
 
     async fn test_connection(

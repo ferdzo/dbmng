@@ -3,6 +3,7 @@
 pub mod capabilities;
 pub mod catalog;
 pub mod config;
+pub mod engine_meta;
 pub mod error;
 pub mod sync;
 pub mod traits;
@@ -18,6 +19,7 @@ pub use config::{
     ConnectionConfig, ConnectionCredentials, ConnectionExportBundle, DatabaseEngine, SshAuthMethod,
     SshTunnelConfig, TlsConfig, TlsMode,
 };
+pub use engine_meta::{EngineMeta, ENGINE_METAS};
 pub use error::{DbError, DbResult, StructuredDbError};
 pub use sync::{MutexExt, RwLockExt};
 pub use traits::{

@@ -31,18 +31,7 @@ impl DatabaseProvider for MariaDbProvider {
     }
 
     fn descriptor(&self) -> ProviderDescriptor {
-        ProviderDescriptor {
-            engine: DatabaseEngine::MariaDb,
-            display_name: "MariaDB",
-            description: "Relational database",
-            aliases: &["mariadb", "maria", "mysql"],
-            icon_asset: "engines/mariadb.svg",
-            brand_color_hex: 0xC0765A,
-            default_port: 3306,
-            default_username: "root",
-            is_file_based: false,
-            capabilities: DatabaseCapabilities::mariadb(),
-        }
+        DatabaseEngine::MariaDb.descriptor()
     }
 
     async fn test_connection(

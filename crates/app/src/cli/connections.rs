@@ -954,23 +954,7 @@ fn read_password_stdin() -> io::Result<String> {
 }
 
 pub(crate) fn parse_engine(raw: &str) -> Result<DatabaseEngine, String> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "postgres" | "postgresql" | "pg" => Ok(DatabaseEngine::Postgres),
-        "mysql" => Ok(DatabaseEngine::MySql),
-        "mariadb" => Ok(DatabaseEngine::MariaDb),
-        "sqlite" | "sqlite3" => Ok(DatabaseEngine::Sqlite),
-        "cockroach" | "cockroachdb" | "crdb" => Ok(DatabaseEngine::CockroachDb),
-        "tidb" => Ok(DatabaseEngine::TiDb),
-        "clickhouse" | "ch" => Ok(DatabaseEngine::ClickHouse),
-        "mssql" | "sqlserver" | "sql-server" => Ok(DatabaseEngine::Mssql),
-        "redis" => Ok(DatabaseEngine::Redis),
-        "valkey" => Ok(DatabaseEngine::Valkey),
-        "mongo" | "mongodb" => Ok(DatabaseEngine::MongoDb),
-        "oracle" | "oracledb" => Ok(DatabaseEngine::Oracle),
-        "scylla" | "scylladb" => Ok(DatabaseEngine::ScyllaDb),
-        "cassandra" | "cql" | "apache-cassandra" => Ok(DatabaseEngine::Cassandra),
-        other => Err(format!("unsupported engine '{other}'")),
-    }
+    DatabaseEngine::from_alias(raw).ok_or_else(|| format!("unsupported engine '{}'", raw.trim()))
 }
 
 pub(crate) fn parse_tls_mode(raw: &str) -> Result<TlsMode, String> {
@@ -993,23 +977,8 @@ pub(crate) fn parse_connection_url(
         .split_once("://")
         .ok_or_else(|| format!("invalid connection URL '{raw}' (expected scheme://...)"))?;
 
-    let engine = match scheme.to_ascii_lowercase().as_str() {
-        "postgres" | "postgresql" => DatabaseEngine::Postgres,
-        "mysql" => DatabaseEngine::MySql,
-        "mariadb" => DatabaseEngine::MariaDb,
-        "sqlite" => DatabaseEngine::Sqlite,
-        "cockroachdb" => DatabaseEngine::CockroachDb,
-        "tidb" => DatabaseEngine::TiDb,
-        "clickhouse" | "http" | "https" => DatabaseEngine::ClickHouse,
-        "mssql" | "sqlserver" => DatabaseEngine::Mssql,
-        "redis" | "rediss" => DatabaseEngine::Redis,
-        "valkey" | "valkeys" => DatabaseEngine::Valkey,
-        "mongodb" | "mongodb+srv" => DatabaseEngine::MongoDb,
-        "oracle" => DatabaseEngine::Oracle,
-        "scylla" | "scylladb" => DatabaseEngine::ScyllaDb,
-        "cassandra" | "cql" => DatabaseEngine::Cassandra,
-        other => return Err(format!("unsupported URL scheme '{other}'")),
-    };
+    let engine = DatabaseEngine::from_url_scheme(scheme)
+        .ok_or_else(|| format!("unsupported URL scheme '{scheme}'"))?;
 
     if engine == DatabaseEngine::Sqlite {
         return Ok(ConnectionConfig::new(

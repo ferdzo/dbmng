@@ -701,18 +701,7 @@ impl DatabaseProvider for MssqlProvider {
     }
 
     fn descriptor(&self) -> ProviderDescriptor {
-        ProviderDescriptor {
-            engine: DatabaseEngine::Mssql,
-            display_name: "SQL Server",
-            description: "Microsoft SQL Server (TDS)",
-            aliases: &["mssql", "sqlserver", "sql server", "tsql"],
-            icon_asset: "engines/mssql.svg",
-            brand_color_hex: 0xCC2927,
-            default_port: 1433,
-            default_username: "sa",
-            is_file_based: false,
-            capabilities: DatabaseCapabilities::mssql(),
-        }
+        DatabaseEngine::Mssql.descriptor()
     }
 
     async fn test_connection(

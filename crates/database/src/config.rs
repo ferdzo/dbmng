@@ -25,50 +25,19 @@ pub enum DatabaseEngine {
 
 impl DatabaseEngine {
     pub fn display_name(&self) -> &'static str {
-        match self {
-            DatabaseEngine::Postgres => "PostgreSQL",
-            DatabaseEngine::MySql => "MySQL",
-            DatabaseEngine::MariaDb => "MariaDB",
-            DatabaseEngine::Sqlite => "SQLite",
-            DatabaseEngine::CockroachDb => "CockroachDB",
-            DatabaseEngine::TiDb => "TiDB",
-            DatabaseEngine::ClickHouse => "ClickHouse",
-            DatabaseEngine::Mssql => "SQL Server",
-            DatabaseEngine::Redis => "Redis",
-            DatabaseEngine::Valkey => "Valkey",
-            DatabaseEngine::MongoDb => "MongoDB",
-            DatabaseEngine::Oracle => "Oracle",
-            DatabaseEngine::ScyllaDb => "ScyllaDB",
-            DatabaseEngine::Cassandra => "Cassandra",
-        }
+        self.meta().display_name
     }
 
     pub fn default_port(&self) -> u16 {
-        match self {
-            DatabaseEngine::Postgres => 5432,
-            DatabaseEngine::MySql | DatabaseEngine::MariaDb => 3306,
-            DatabaseEngine::Sqlite => 0,
-            DatabaseEngine::CockroachDb => 26257,
-            DatabaseEngine::TiDb => 4000,
-            DatabaseEngine::ClickHouse => 8123,
-            DatabaseEngine::Mssql => 1433,
-            DatabaseEngine::Redis | DatabaseEngine::Valkey => 6379,
-            DatabaseEngine::MongoDb => 27017,
-            DatabaseEngine::Oracle => 1521,
-            DatabaseEngine::ScyllaDb | DatabaseEngine::Cassandra => 9042,
-        }
+        self.meta().default_port
     }
 
     pub fn query_language(&self) -> QueryLanguage {
-        match self {
-            DatabaseEngine::Redis | DatabaseEngine::Valkey => QueryLanguage::RedisCommand,
-            DatabaseEngine::MongoDb => QueryLanguage::MongoQuery,
-            _ => QueryLanguage::Sql,
-        }
+        self.meta().query_language
     }
 
     pub fn is_file_based(&self) -> bool {
-        matches!(self, DatabaseEngine::Sqlite)
+        self.meta().is_file_based
     }
 
     pub fn quote_identifier(&self, ident: &str) -> String {

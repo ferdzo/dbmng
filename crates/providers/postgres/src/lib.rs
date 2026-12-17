@@ -497,18 +497,7 @@ impl DatabaseProvider for PostgresProvider {
     }
 
     fn descriptor(&self) -> ProviderDescriptor {
-        ProviderDescriptor {
-            engine: DatabaseEngine::Postgres,
-            display_name: "PostgreSQL",
-            description: "Relational database",
-            aliases: &["postgres", "postgresql", "pg", "psql"],
-            icon_asset: "engines/postgresql.svg",
-            brand_color_hex: 0x5294E2,
-            default_port: 5432,
-            default_username: "postgres",
-            is_file_based: false,
-            capabilities: DatabaseCapabilities::postgres(),
-        }
+        DatabaseEngine::Postgres.descriptor()
     }
 
     async fn test_connection(
