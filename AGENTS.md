@@ -73,3 +73,4 @@ crates/
   - Run `cargo test` on modified crates (and `--workspace` when touching shared contracts).
   - Run `cargo check --bin dbmng` and confirm zero new warnings.
   - For CLI/MCP changes, verify headless execution with `DISPLAY= WAYLAND_DISPLAY=`.
+  - **Local Cargo parallelism:** Always cap local `cargo` commands (`check`, `test`, `build`, `clippy`) to at most 4 jobs (`-j 4` or `CARGO_BUILD_JOBS=4`) so compilation does not saturate all CPU cores and freeze the workstation.
