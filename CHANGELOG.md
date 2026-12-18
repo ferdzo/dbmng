@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.12](https://github.com/ferdzo/dbmng/compare/v0.2.11...v0.2.12) (2026-12-18)
+
+
+### Bug Fixes
+
+* **clickhouse:** tolerate invalid UTF-8 and lone surrogates in JSON rows ([38d3bc2](https://github.com/ferdzo/dbmng/commit/38d3bc2f50f3d86ffedb56f772fe6951cc9d2929))
+* **clickhouse:** tolerate invalid UTF-8 and lone surrogates in JSON rows ([508c3ce](https://github.com/ferdzo/dbmng/commit/508c3cef9ebe83f7b85b8669a0d567d47261dec6))
+
 ## [0.2.11](https://github.com/ferdzo/dbmng/compare/v0.2.10...v0.2.11) (2026-12-16)
 
 
