@@ -262,7 +262,7 @@ async fn handle_line(
                 return Err(LineControl::ReachedMaxRows);
             }
 
-            let raw_row: Vec<serde_json::Value> = serde_json::from_slice(trimmed).map_err(|e| {
+            let raw_row = parse_ch_json_row(trimmed).map_err(|e| {
                 LineControl::ParseError(format!("Failed to parse ClickHouse row: {e}"))
             })?;
             let row: Vec<DbValue> = raw_row
@@ -312,6 +312,95 @@ fn trim_ascii_whitespace(mut bytes: &[u8]) -> &[u8] {
     bytes
 }
 
+/// Parse a ClickHouse `JSONCompactEachRow` row, falling back to lossy UTF-8 and
+/// lone-surrogate replacement if ClickHouse emitted binary/non-UTF-8 `String` bytes.
+fn parse_ch_json_row(trimmed: &[u8]) -> Result<Vec<serde_json::Value>, serde_json::Error> {
+    match serde_json::from_slice(trimmed) {
+        Ok(row) => Ok(row),
+        Err(_) => {
+            let lossy = String::from_utf8_lossy(trimmed);
+            let sanitized = sanitize_json_unicode(&lossy);
+            serde_json::from_str(&sanitized)
+        }
+    }
+}
+
+fn sanitize_json_unicode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    let mut in_string = false;
+
+    while i < bytes.len() {
+        let ch = input[i..].chars().next().unwrap();
+        if !in_string {
+            if ch == '"' {
+                in_string = true;
+            }
+            out.push(ch);
+            i += ch.len_utf8();
+            continue;
+        }
+
+        if ch == '"' {
+            in_string = false;
+            out.push('"');
+            i += 1;
+            continue;
+        }
+
+        if ch == '\\' {
+            if i + 1 < bytes.len() && bytes[i + 1] == b'u' {
+                if let Some(code) = parse_hex4(bytes.get(i + 2..i + 6)) {
+                    if (0xD800..=0xDBFF).contains(&code) {
+                        // High surrogate: keep only if immediately followed by a low surrogate.
+                        if bytes.get(i + 6..i + 8) == Some(b"\\u")
+                            && parse_hex4(bytes.get(i + 8..i + 12))
+                                .is_some_and(|low| (0xDC00..=0xDFFF).contains(&low))
+                        {
+                            out.push_str(&input[i..i + 12]);
+                            i += 12;
+                        } else {
+                            out.push_str("\\uFFFD");
+                            i += 6;
+                        }
+                        continue;
+                    } else if (0xDC00..=0xDFFF).contains(&code) {
+                        // Unpaired low surrogate.
+                        out.push_str("\\uFFFD");
+                        i += 6;
+                        continue;
+                    }
+                }
+            }
+            // Copy escaped pair (`\\`, `\"`, `\n`, `\uXXXX`, etc.) verbatim so `\\uD800` isn't rewritten.
+            if let Some(next_ch) = input[i + 1..].chars().next() {
+                out.push('\\');
+                out.push(next_ch);
+                i += 1 + next_ch.len_utf8();
+            } else {
+                out.push('\\');
+                i += 1;
+            }
+            continue;
+        }
+
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    out
+}
+
+fn parse_hex4(slice: Option<&[u8]>) -> Option<u16> {
+    let s = slice?;
+    if s.len() != 4 {
+        return None;
+    }
+    let hex = std::str::from_utf8(s).ok()?;
+    u16::from_str_radix(hex, 16).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -344,5 +433,20 @@ mod tests {
             decode_ch_value(serde_json::Value::Null, "Nullable(String)"),
             DbValue::Null
         );
+    }
+
+    #[test]
+    fn parses_clickhouse_rows_with_invalid_unicode_or_lone_surrogates() {
+        // Lone high and low surrogates become U+FFFD while valid pairs & escaped \\u stay intact.
+        let row = br#"["bad\uD83Dmid\uDC00", "ok\uD83D\uDE00", "\\uD83D"]"#;
+        let parsed = parse_ch_json_row(row).unwrap();
+        assert_eq!(parsed[0], serde_json::json!("bad\u{FFFD}mid\u{FFFD}"));
+        assert_eq!(parsed[1], serde_json::json!("ok😀"));
+        assert_eq!(parsed[2], serde_json::json!("\\uD83D"));
+
+        // Raw invalid UTF-8 bytes inside JSON String column.
+        let raw_bytes = b"[\"hello\xffworld\"]";
+        let parsed_bytes = parse_ch_json_row(raw_bytes).unwrap();
+        assert_eq!(parsed_bytes[0], serde_json::json!("hello\u{FFFD}world"));
     }
 }
