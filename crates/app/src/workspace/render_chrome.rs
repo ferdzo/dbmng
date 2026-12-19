@@ -1,0 +1,283 @@
+
+use dbmng_database::{
+    TransactionState,
+};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::Icon;
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+
+
+use super::keys::*;
+use super::state::*;
+use super::DbmngWorkspace;
+
+impl DbmngWorkspace {
+    pub(super) fn render_activity_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette;
+
+        let rail_btn = |id: &'static str,
+                        icon: IconName,
+                        label: SharedString,
+                        active: bool,
+                        on_click: Box<dyn Fn(&mut Self, &ClickEvent, &mut Window, &mut Context<Self>)>| {
+            div()
+                .id(id)
+                .focusable()
+                .w_full()
+                .h(px(38.0))
+                .cursor_pointer()
+                .relative()
+                .flex()
+                .items_center()
+                .justify_center()
+                .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+                .focus(|s| s.border_1().border_color(p.accent))
+                .when(active, |el| {
+                    el.border_l_2()
+                        .border_color(p.accent)
+                        .text_color(p.accent)
+                        .hover(|s| s.bg(p.hover))
+                        .active(|s| s.bg(p.pressed))
+                })
+                .when(!active, |el| {
+                    el.text_color(p.fg_muted)
+                        .hover(|s| s.text_color(p.fg_primary).bg(p.hover))
+                        .active(|s| s.bg(p.pressed))
+                })
+                .on_click(cx.listener(move |this, ev, window, cx| {
+                    on_click(this, ev, window, cx);
+                }))
+                .child(Icon::new(icon).size(px(17.0)))
+        };
+
+        div()
+            .w(px(36.0))
+            .h_full()
+            .flex_shrink_0()
+            .bg(p.panel)
+            .border_r_1()
+            .border_color(p.border_default)
+            .overflow_hidden()
+            .py_2()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(rail_btn(
+                        "act-explorer",
+                        IconName::Database,
+                        format!("Database Explorer ({})", mod_key("B")).into(),
+                        self.sidebar_open && self.activity == ActivityView::Explorer,
+                        Box::new(|this, _, window, cx| {
+                            if this.activity == ActivityView::Explorer {
+                                this.sidebar_open = !this.sidebar_open;
+                            } else {
+                                this.activity = ActivityView::Explorer;
+                                this.sidebar_open = true;
+                                this.sidebar_filter_input.update(cx, |s, cx| {
+                                    s.set_placeholder("Filter objects...", window, cx);
+                                });
+                            }
+                            cx.notify();
+                        }),
+                    ))
+                    .child(rail_btn(
+                        "act-saved",
+                        IconName::Bookmark,
+                        "Saved Queries".into(),
+                        self.sidebar_open && self.activity == ActivityView::Saved,
+                        Box::new(|this, _, window, cx| {
+                            if this.activity == ActivityView::Saved {
+                                this.sidebar_open = !this.sidebar_open;
+                            } else {
+                                this.activity = ActivityView::Saved;
+                                this.sidebar_open = true;
+                                this.sidebar_filter_input.update(cx, |s, cx| {
+                                    s.set_placeholder("Search saved queries...", window, cx);
+                                });
+                            }
+                            cx.notify();
+                        }),
+                    ))
+                    .child(rail_btn(
+                        "act-history",
+                        IconName::Clock,
+                        "Query History".into(),
+                        self.sidebar_open && self.activity == ActivityView::History,
+                        Box::new(|this, _, window, cx| {
+                            if this.activity == ActivityView::History {
+                                this.sidebar_open = !this.sidebar_open;
+                            } else {
+                                this.activity = ActivityView::History;
+                                this.sidebar_open = true;
+                                this.sidebar_filter_input.update(cx, |s, cx| {
+                                    s.set_placeholder("Search query history...", window, cx);
+                                });
+                            }
+                            cx.notify();
+                        }),
+                    ))
+                    .child(rail_btn(
+                        "act-search",
+                        IconName::Search,
+                        format!("Command Palette ({})", mod_key("K")).into(),
+                        self.palette_open,
+                        Box::new(|this, _, window, cx| {
+                            this.open_command_palette(window, cx);
+                        }),
+                    )),
+            )
+            .child(
+                div().w_full().flex().flex_col().gap_1().child(rail_btn(
+                    "act-theme",
+                    if p.is_dark {
+                        IconName::Sun
+                    } else {
+                        IconName::Moon
+                    },
+                    if p.is_dark {
+                        "Switch to Light Theme".into()
+                    } else {
+                        "Switch to Dark Theme".into()
+                    },
+                    false,
+                    Box::new(|this, _, window, cx| {
+                        this.toggle_theme(window, cx);
+                    }),
+                )),
+            )
+    }
+
+
+    pub(super) fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette;
+        let active_live = self
+            .active_connection_id
+            .and_then(|id| self.live_connections.get(&id));
+        let tx_state = active_live
+            .and_then(|l| l.session_info.as_ref())
+            .map(|i| i.transaction_state)
+            .unwrap_or(TransactionState::Idle);
+        let status = self
+            .status_message
+            .clone()
+            .unwrap_or_else(|| "Ready".to_string());
+        let cursor_pos = self
+            .tabs
+            .get(self.active_tab_idx)
+            .map(|t| t.editor.read(cx).cursor_position());
+        let cursor_text = cursor_pos
+            .map(|pos| format!("Ln {}, Col {}", pos.line + 1, pos.character + 1))
+            .unwrap_or_default();
+
+        div()
+            .h(px(24.0))
+            .px_3()
+            .bg(p.toolbar)
+            .border_t_1()
+            .border_color(p.border_subtle)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_4()
+            .text_size(px(11.0))
+            // Primary left: connection state + active connection name
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if active_live.is_some() {
+                                p.success
+                            } else {
+                                p.fg_muted
+                            })
+                            .child(if active_live.is_some() { "●" } else { "○" }),
+                    )
+                    .when_some(active_live, |el, live| {
+                        el.child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.fg_primary)
+                                .child(live.config.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(p.fg_muted)
+                                .child(live.config.engine.display_name()),
+                        )
+                    })
+                    .when(active_live.is_none(), |el| {
+                        el.child(div().text_color(p.fg_muted).child("Not connected"))
+                    }),
+            )
+            // Primary right: execution status (truncates cleanly) + active TX badge + cursor
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(p.fg_secondary)
+                            .child(status),
+                    )
+                    .when(
+                        active_live.is_some() && tx_state != TransactionState::Idle,
+                        |el| {
+                            el.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .px(px(5.0))
+                                    .py(px(1.0))
+                                    .rounded(px(3.0))
+                                    .bg(if tx_state == TransactionState::FailedTransaction {
+                                        p.error.opacity(0.16)
+                                    } else {
+                                        p.warning.opacity(0.16)
+                                    })
+                                    .text_color(
+                                        if tx_state == TransactionState::FailedTransaction {
+                                            p.error
+                                        } else {
+                                            p.warning
+                                        },
+                                    )
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(tx_state.label()),
+                            )
+                        },
+                    )
+                    .when(!cursor_text.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(p.fg_muted)
+                                .child(cursor_text),
+                        )
+                    }),
+            )
+    }
+}
