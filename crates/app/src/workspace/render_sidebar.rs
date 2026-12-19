@@ -292,20 +292,38 @@ impl DbmngWorkspace {
             .flex_col()
             .children(filtered.into_iter().map(|h| {
                 let sql = h.sql.clone();
-                let full_sql_tip: SharedString = if h.sql.chars().count() > 600 {
-                    let prefix: String = h.sql.chars().take(600).collect();
-                    format!("{prefix}…").into()
+                let tip_end = h
+                    .sql
+                    .char_indices()
+                    .nth(600)
+                    .map(|(idx, _)| idx)
+                    .unwrap_or(h.sql.len());
+                let full_sql_tip: SharedString = if tip_end < h.sql.len() {
+                    format!("{}…", &h.sql[..tip_end]).into()
                 } else {
                     h.sql.clone().into()
                 };
                 let time_label = h.executed_at.format("%H:%M:%S").to_string();
-                let preview = h
+                let preview_end = h
                     .sql
-                    .lines()
-                    .map(str::trim)
-                    .filter(|l| !l.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" ");
+                    .char_indices()
+                    .nth(200)
+                    .map(|(idx, _)| idx)
+                    .unwrap_or(h.sql.len());
+                let mut preview = String::with_capacity(preview_end.min(200));
+                for line in h.sql[..preview_end].lines() {
+                    let t = line.trim();
+                    if t.is_empty() {
+                        continue;
+                    }
+                    if !preview.is_empty() {
+                        preview.push(' ');
+                    }
+                    preview.push_str(t);
+                    if preview.len() >= 180 {
+                        break;
+                    }
+                }
                 let conn_meta = h
                     .connection_id
                     .and_then(|cid| self.connections.iter().find(|c| c.id == cid))
