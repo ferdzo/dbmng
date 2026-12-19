@@ -192,10 +192,12 @@ impl DbmngWorkspace {
             // Primary left: connection state + active connection name
             .child(
                 div()
+                    .flex_shrink_0()
+                    .max_w(px(280.0))
+                    .overflow_hidden()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .min_w_0()
                     .child(
                         div()
                             .flex_shrink_0()
@@ -227,20 +229,31 @@ impl DbmngWorkspace {
                         )
                     })
                     .when(active_live.is_none(), |el| {
-                        el.child(div().text_color(p.fg_muted).child("Not connected"))
+                        el.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(p.fg_muted)
+                                .child("Not connected"),
+                        )
                     }),
             )
             // Primary right: execution status (truncates cleanly) + active TX badge + cursor
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
                     .flex()
                     .items_center()
+                    .justify_end()
                     .gap_3()
-                    .min_w_0()
                     .child(
                         div()
+                            .flex_1()
                             .min_w_0()
+                            .overflow_hidden()
                             .truncate()
+                            .text_right()
                             .text_color(p.fg_secondary)
                             .child(status),
                     )
