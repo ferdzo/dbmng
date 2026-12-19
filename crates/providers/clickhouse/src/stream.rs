@@ -38,6 +38,9 @@ pub(crate) fn decode_ch_value(val: serde_json::Value, ch_type: &str) -> DbValue 
         }
         serde_json::Value::String(s) => {
             let lower = ch_type.to_ascii_lowercase();
+            if lower.starts_with("aggregatefunction(") {
+                return DbValue::Bytes(s.into_bytes());
+            }
             if lower.contains("bool") {
                 if s == "true" || s == "1" {
                     return DbValue::Bool(true);
@@ -432,6 +435,13 @@ mod tests {
         assert_eq!(
             decode_ch_value(serde_json::Value::Null, "Nullable(String)"),
             DbValue::Null
+        );
+        assert_eq!(
+            decode_ch_value(
+                serde_json::json!("\u{0001}\u{0000}abc"),
+                "AggregateFunction(quantile(0.95), Nullable(Float64))"
+            ),
+            DbValue::Bytes(vec![0x01, 0x00, b'a', b'b', b'c'])
         );
     }
 
