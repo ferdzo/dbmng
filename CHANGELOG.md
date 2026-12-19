@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.2.13](https://github.com/ferdzo/dbmng/compare/v0.2.12...v0.2.13) (2026-12-19)
+
+
+### Bug Fixes
+
+* **clickhouse:** decode AggregateFunction state columns as Bytes ([5338a6d](https://github.com/ferdzo/dbmng/commit/5338a6dd21826814fc2b85538d150d554df6f71b))
+* **clickhouse:** decode AggregateFunction state columns as Bytes ([ebcde29](https://github.com/ferdzo/dbmng/commit/ebcde29f21e91c6e4184a8c802db7ab5c8bdc660))
+* **ui:** prevent status bar text overlap and cap history preview work ([044e763](https://github.com/ferdzo/dbmng/commit/044e7631199c5ccd42dcc4e665c37da46b207876))
+* **ui:** prevent status bar text overlap and cap history preview work ([33d0f40](https://github.com/ferdzo/dbmng/commit/33d0f40a611dfd173d4eacd261a8833067ee0594))
+
 ## [0.2.12](https://github.com/ferdzo/dbmng/compare/v0.2.11...v0.2.12) (2026-12-18)
 
 
