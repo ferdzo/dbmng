@@ -533,7 +533,7 @@ fn layout_er_nodes(nodes: &mut [ErTableNode], edges: &[ErEdge]) {
         }
     }
 
-    connected_comps.sort_by(|a, b| b.len().cmp(&a.len()));
+    connected_comps.sort_by_key(|a| std::cmp::Reverse(a.len()));
 
     let mut cursor_y: f32 = 40.0;
     let origin_x: f32 = 40.0;
@@ -549,12 +549,11 @@ fn layout_er_nodes(nodes: &mut [ErTableNode], edges: &[ErEdge]) {
             }
         }
         // Break pure cycles by seeding the most-referenced node.
-        if queue.is_empty() {
-            if let Some(&root) = comp.iter().max_by_key(|&&u| in_refs[u].len()) {
+        if queue.is_empty()
+            && let Some(&root) = comp.iter().max_by_key(|&&u| in_refs[u].len()) {
                 layer_of.insert(root, 0);
                 queue.push_back(root);
             }
-        }
 
         let max_depth = comp.len();
         while let Some(u) = queue.pop_front() {
@@ -568,8 +567,8 @@ fn layout_er_nodes(nodes: &mut [ErTableNode], edges: &[ErEdge]) {
                 }
             }
             for &parent in &out_refs[u] {
-                if !layer_of.contains_key(&parent) {
-                    layer_of.insert(parent, 0);
+                if let std::collections::hash_map::Entry::Vacant(e) = layer_of.entry(parent) {
+                    e.insert(0);
                     queue.push_back(parent);
                 }
             }

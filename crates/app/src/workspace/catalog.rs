@@ -13,11 +13,10 @@ impl DbmngWorkspace {
     pub(super) fn toggle_expand_database(&mut self, conn_id: Uuid, db_name: String, cx: &mut Context<Self>) {
         self.active_connection_id = Some(conn_id);
         self.selected_tree_key = Some(format!("db:{conn_id}:{db_name}"));
-        if let Some(live) = self.live_connections.get(&conn_id) {
-            if live.catalog.namespace_model == NamespaceModel::DatabaseAsSchema {
+        if let Some(live) = self.live_connections.get(&conn_id)
+            && live.catalog.namespace_model == NamespaceModel::DatabaseAsSchema {
                 self.set_active_namespace(conn_id, db_name.clone(), cx);
             }
-        }
         let key = (conn_id, db_name.clone());
         if !self.expanded_dbs.insert(key.clone()) {
             self.expanded_dbs.remove(&key);
@@ -88,11 +87,10 @@ impl DbmngWorkspace {
                         );
                     }
 
-                    if model == NamespaceModel::DatabaseAndSchema {
-                        if let Some(ns) = auto_expand_ns {
+                    if model == NamespaceModel::DatabaseAndSchema
+                        && let Some(ns) = auto_expand_ns {
                             ws.toggle_expand_namespace(conn_id, db_name, ns, cx);
                         }
-                    }
                     cx.notify();
                 });
             }

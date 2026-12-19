@@ -16,6 +16,7 @@ use super::state::*;
 use super::DbmngWorkspace;
 
 impl DbmngWorkspace {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn inspect_table(
         &mut self,
         conn_id: Uuid,

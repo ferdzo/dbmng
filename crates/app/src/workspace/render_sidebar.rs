@@ -119,9 +119,6 @@ impl DbmngWorkspace {
             )
     }
 
-    /// Unified connection + database + schema + table + column tree per Graphite spec.
-    /// No always-visible edit/delete buttons per row; actions live in right-click context menus.
-
     pub(super) fn render_saved_queries(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
         let filter = self.sidebar_filter.trim().to_ascii_lowercase();

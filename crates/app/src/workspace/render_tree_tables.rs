@@ -317,8 +317,8 @@ impl DbmngWorkspace {
                 .into_any_element(),
         );
 
-        if expanded {
-            if let Some(details) = live.catalog.get_table_details(db_name, ns_name, &t_name) {
+        if expanded
+            && let Some(details) = live.catalog.get_table_details(db_name, ns_name, &t_name) {
                 for col in &details.columns {
                     nodes.push(
                         div()
@@ -367,7 +367,6 @@ impl DbmngWorkspace {
                     );
                 }
             }
-        }
     }
 
 

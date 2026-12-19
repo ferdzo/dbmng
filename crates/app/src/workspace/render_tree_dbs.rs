@@ -15,7 +15,7 @@ use super::DbmngWorkspace;
 impl DbmngWorkspace {
     pub(super) fn push_database_tree_nodes(
         &self,
-        mut nodes: &mut Vec<AnyElement>,
+        nodes: &mut Vec<AnyElement>,
         conn_id: Uuid,
         live: &LiveConnection,
         filter: &str,
@@ -170,12 +170,12 @@ impl DbmngWorkspace {
                         if let Some(tables) = live.catalog.get_tables(&db_name, &db_name) {
                             for tbl in tables {
                                 if !filter.is_empty()
-                                    && !tbl.name.to_ascii_lowercase().contains(&filter)
+                                    && !tbl.name.to_ascii_lowercase().contains(filter)
                                 {
                                     continue;
                                 }
                                 self.push_table_tree_nodes(
-                                    &mut nodes,
+                                    nodes,
                                     conn_id,
                                     live,
                                     &db_name,
@@ -319,17 +319,17 @@ impl DbmngWorkspace {
                                         .into_any_element(),
                                 );
 
-                                if ns_expanded {
-                                    if let Some(tables) = live.catalog.get_tables(&db_name, &ns_name)
+                                if ns_expanded
+                                    && let Some(tables) = live.catalog.get_tables(&db_name, &ns_name)
                                     {
                                         for tbl in tables {
                                             if !filter.is_empty()
-                                                && !tbl.name.to_ascii_lowercase().contains(&filter)
+                                                && !tbl.name.to_ascii_lowercase().contains(filter)
                                             {
                                                 continue;
                                             }
                                             self.push_table_tree_nodes(
-                                                &mut nodes,
+                                                nodes,
                                                 conn_id,
                                                 live,
                                                 &db_name,
@@ -340,7 +340,6 @@ impl DbmngWorkspace {
                                             );
                                         }
                                     }
-                                }
                             }
                         }
                     }

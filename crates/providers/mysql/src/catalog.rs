@@ -143,7 +143,8 @@ pub async fn get_table_details(
         namespace
     };
 
-    let col_rows: Vec<(String, String, String, Option<String>, String, i32, Option<String>)> = conn
+    type MysqlColRow = (String, String, String, Option<String>, String, i32, Option<String>);
+    let col_rows: Vec<MysqlColRow> = conn
         .exec(
             "SELECT
                 COLUMN_NAME,

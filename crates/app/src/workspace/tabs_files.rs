@@ -101,15 +101,14 @@ impl DbmngWorkspace {
         let sub_table = cx.subscribe_in(&table, window, |this, table, event, window, cx| match event {
             TableEvent::SelectCell(row_ix, col_ix) => {
                 if *col_ix > 0 {
-                    this.sync_value_viewer_from_table(&table, *row_ix, *col_ix, window, cx);
+                    this.sync_value_viewer_from_table(table, *row_ix, *col_ix, window, cx);
                 }
             }
-            TableEvent::DoubleClickedCell(row_ix, col_ix) => {
-                if *col_ix > 0 {
+            TableEvent::DoubleClickedCell(row_ix, col_ix)
+                if *col_ix > 0 => {
                     this.value_viewer_open = true;
-                    this.sync_value_viewer_from_table(&table, *row_ix, *col_ix, window, cx);
+                    this.sync_value_viewer_from_table(table, *row_ix, *col_ix, window, cx);
                 }
-            }
             _ => {}
         });
 

@@ -225,31 +225,26 @@ fn render_mongodb_ddl(
         if let Some(max) = opts.max {
             create_opts.insert("max".into(), serde_json::json!(max));
         }
-        if let Some(ref validator) = opts.validator {
-            if let Ok(v) = serde_json::to_value(validator) {
+        if let Some(ref validator) = opts.validator
+            && let Ok(v) = serde_json::to_value(validator) {
                 create_opts.insert("validator".into(), v);
             }
-        }
-        if let Some(ref level) = opts.validation_level {
-            if let Ok(v) = serde_json::to_value(level) {
+        if let Some(ref level) = opts.validation_level
+            && let Ok(v) = serde_json::to_value(level) {
                 create_opts.insert("validationLevel".into(), v);
             }
-        }
-        if let Some(ref action) = opts.validation_action {
-            if let Ok(v) = serde_json::to_value(action) {
+        if let Some(ref action) = opts.validation_action
+            && let Ok(v) = serde_json::to_value(action) {
                 create_opts.insert("validationAction".into(), v);
             }
-        }
-        if let Some(ref ts) = opts.timeseries {
-            if let Ok(v) = serde_json::to_value(ts) {
+        if let Some(ref ts) = opts.timeseries
+            && let Ok(v) = serde_json::to_value(ts) {
                 create_opts.insert("timeseries".into(), v);
             }
-        }
-        if let Some(ref collation) = opts.collation {
-            if let Ok(v) = serde_json::to_value(collation) {
+        if let Some(ref collation) = opts.collation
+            && let Ok(v) = serde_json::to_value(collation) {
                 create_opts.insert("collation".into(), v);
             }
-        }
     }
 
     if create_opts.is_empty() {
@@ -286,11 +281,10 @@ fn render_mongodb_ddl(
                     serde_json::json!(ttl.as_secs()),
                 );
             }
-            if let Some(ref partial) = o.partial_filter_expression {
-                if let Ok(v) = serde_json::to_value(partial) {
+            if let Some(ref partial) = o.partial_filter_expression
+                && let Ok(v) = serde_json::to_value(partial) {
                     idx_opts.insert("partialFilterExpression".into(), v);
                 }
-            }
         }
 
         if idx_opts.is_empty() {

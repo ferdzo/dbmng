@@ -75,6 +75,7 @@ pub struct ErDiagramView {
 impl EventEmitter<ErDiagramEvent> for ErDiagramView {}
 
 impl ErDiagramView {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         conn_id: Uuid,
         conn_name: String,

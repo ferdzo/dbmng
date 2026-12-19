@@ -17,11 +17,12 @@ impl DbmngWorkspace {
     pub(super) fn render_activity_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
 
+        type RailClick = Box<dyn Fn(&mut DbmngWorkspace, &ClickEvent, &mut Window, &mut Context<DbmngWorkspace>)>;
         let rail_btn = |id: &'static str,
                         icon: IconName,
                         label: SharedString,
                         active: bool,
-                        on_click: Box<dyn Fn(&mut Self, &ClickEvent, &mut Window, &mut Context<Self>)>| {
+                        on_click: RailClick| {
             div()
                 .id(id)
                 .focusable()

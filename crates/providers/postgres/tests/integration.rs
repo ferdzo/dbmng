@@ -229,11 +229,10 @@ async fn postgres_transactions_and_cancellation() {
         .unwrap();
     let mut count = -1i64;
     while let Some(ev) = h.events.recv().await {
-        if let QueryEvent::RowsBatch(rows) = ev {
-            if let DbValue::Int64(c) = rows[0][0] {
+        if let QueryEvent::RowsBatch(rows) = ev
+            && let DbValue::Int64(c) = rows[0][0] {
                 count = c;
             }
-        }
     }
     assert_eq!(count, 0);
 

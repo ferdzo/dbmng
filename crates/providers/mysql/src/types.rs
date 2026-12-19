@@ -139,12 +139,11 @@ fn decode_value(val: Value, col_type: ColumnType, flags: ColumnFlags, col_len: u
         }
         Value::Time(neg, days, hours, mins, secs, micros) => {
             let total_hours = days * 24 + hours as u32;
-            if !neg && total_hours < 24 {
-                if let Some(t) = NaiveTime::from_hms_micro_opt(total_hours, mins as u32, secs as u32, micros)
+            if !neg && total_hours < 24
+                && let Some(t) = NaiveTime::from_hms_micro_opt(total_hours, mins as u32, secs as u32, micros)
                 {
                     return DbValue::Time(t);
                 }
-            }
             let sign = if neg { "-" } else { "" };
             DbValue::Custom {
                 type_name: "time".into(),
@@ -183,11 +182,10 @@ fn decode_bytes_for_type(
 
     match col_type {
         ColumnType::MYSQL_TYPE_TINY => {
-            if col_len == 1 {
-                if let Ok(n) = s.parse::<i8>() {
+            if col_len == 1
+                && let Ok(n) = s.parse::<i8>() {
                     return DbValue::Bool(n != 0);
                 }
-            }
             s.parse::<i16>()
                 .map(DbValue::Int16)
                 .unwrap_or_else(|_| DbValue::Text(s.to_string()))

@@ -58,11 +58,10 @@ fn detached_stdio() -> (Stdio, Stdio) {
     let Some(path) = log_file_path() else {
         return (Stdio::null(), Stdio::null());
     };
-    if let Some(parent) = path.parent() {
-        if fs::create_dir_all(parent).is_err() {
+    if let Some(parent) = path.parent()
+        && fs::create_dir_all(parent).is_err() {
             return (Stdio::null(), Stdio::null());
         }
-    }
     let Ok(file) = OpenOptions::new()
         .create(true)
         .write(true)

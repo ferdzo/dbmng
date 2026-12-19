@@ -330,11 +330,10 @@ fn split_top_level_args(s: &str) -> Vec<&str> {
 
 fn parse_string_arg(raw: &str) -> Result<String, String> {
     let t = raw.trim();
-    if (t.starts_with('"') && t.ends_with('"')) || (t.starts_with('\'') && t.ends_with('\'')) {
-        if t.len() >= 2 {
+    if ((t.starts_with('"') && t.ends_with('"')) || (t.starts_with('\'') && t.ends_with('\'')))
+        && t.len() >= 2 {
             return Ok(t[1..t.len() - 1].to_string());
         }
-    }
     serde_json::from_str::<String>(t).map_err(|e| format!("Expected quoted string argument: {e}"))
 }
 
@@ -385,7 +384,7 @@ mod tests {
                 skip,
             } => {
                 assert_eq!(collection, "users");
-                assert_eq!(filter.get_bool("active").unwrap(), true);
+                assert!(filter.get_bool("active").unwrap());
                 assert!(projection.is_some());
                 assert!(sort.is_some());
                 assert_eq!(limit, Some(25));

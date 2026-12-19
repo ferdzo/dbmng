@@ -135,10 +135,10 @@ impl DbmngWorkspace {
                             .h_full(),
                     )
                     .into_any_element(),
-                InspectorSection::Columns => self.render_inspector_columns(&insp),
-                InspectorSection::Keys => self.render_inspector_keys(&insp),
-                InspectorSection::Indexes => self.render_inspector_indexes(&insp),
-                InspectorSection::Triggers => self.render_inspector_triggers(&insp),
+                InspectorSection::Columns => self.render_inspector_columns(insp),
+                InspectorSection::Keys => self.render_inspector_keys(insp),
+                InspectorSection::Indexes => self.render_inspector_indexes(insp),
+                InspectorSection::Triggers => self.render_inspector_triggers(insp),
             }
         };
 

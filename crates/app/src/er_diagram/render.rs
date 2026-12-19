@@ -26,7 +26,8 @@ impl Render for ErDiagramView {
         }
 
         // Precompute screen-space edge paths for the canvas paint closure.
-        let edge_draw_specs: Vec<(Point<Pixels>, Point<Pixels>, Point<Pixels>, Point<Pixels>, bool, bool)> =
+        type EdgeDrawSpec = (Point<Pixels>, Point<Pixels>, Point<Pixels>, Point<Pixels>, bool, bool);
+        let edge_draw_specs: Vec<EdgeDrawSpec> =
             if let Some(data) = &self.data {
                 let z = self.zoom;
                 let pan = self.pan;
@@ -154,12 +155,11 @@ impl Render for ErDiagramView {
                             } => {
                                 let dx = f32::from(ev.position.x - start_mouse.x) / this.zoom;
                                 let dy = f32::from(ev.position.y - start_mouse.y) / this.zoom;
-                                if let Some(data) = &mut this.data {
-                                    if let Some(node) = data.tables.get_mut(idx) {
+                                if let Some(data) = &mut this.data
+                                    && let Some(node) = data.tables.get_mut(idx) {
                                         node.x = start_pos.0 + dx;
                                         node.y = start_pos.1 + dy;
                                     }
-                                }
                                 cx.notify();
                             }
                         }
