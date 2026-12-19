@@ -6101,20 +6101,38 @@ impl DbmngWorkspace {
             .flex_col()
             .children(filtered.into_iter().map(|h| {
                 let sql = h.sql.clone();
-                let full_sql_tip: SharedString = if h.sql.chars().count() > 600 {
-                    let prefix: String = h.sql.chars().take(600).collect();
-                    format!("{prefix}…").into()
+                let tip_end = h
+                    .sql
+                    .char_indices()
+                    .nth(600)
+                    .map(|(idx, _)| idx)
+                    .unwrap_or(h.sql.len());
+                let full_sql_tip: SharedString = if tip_end < h.sql.len() {
+                    format!("{}…", &h.sql[..tip_end]).into()
                 } else {
                     h.sql.clone().into()
                 };
                 let time_label = h.executed_at.format("%H:%M:%S").to_string();
-                let preview = h
+                let preview_end = h
                     .sql
-                    .lines()
-                    .map(str::trim)
-                    .filter(|l| !l.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" ");
+                    .char_indices()
+                    .nth(200)
+                    .map(|(idx, _)| idx)
+                    .unwrap_or(h.sql.len());
+                let mut preview = String::with_capacity(preview_end.min(200));
+                for line in h.sql[..preview_end].lines() {
+                    let t = line.trim();
+                    if t.is_empty() {
+                        continue;
+                    }
+                    if !preview.is_empty() {
+                        preview.push(' ');
+                    }
+                    preview.push_str(t);
+                    if preview.len() >= 180 {
+                        break;
+                    }
+                }
                 let conn_meta = h
                     .connection_id
                     .and_then(|cid| self.connections.iter().find(|c| c.id == cid))
@@ -9837,10 +9855,12 @@ impl DbmngWorkspace {
             // Primary left: connection state + active connection name
             .child(
                 div()
+                    .flex_shrink_0()
+                    .max_w(px(280.0))
+                    .overflow_hidden()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .min_w_0()
                     .child(
                         div()
                             .flex_shrink_0()
@@ -9872,20 +9892,31 @@ impl DbmngWorkspace {
                         )
                     })
                     .when(active_live.is_none(), |el| {
-                        el.child(div().text_color(p.fg_muted).child("Not connected"))
+                        el.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(p.fg_muted)
+                                .child("Not connected"),
+                        )
                     }),
             )
             // Primary right: execution status (truncates cleanly) + active TX badge + cursor
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
                     .flex()
                     .items_center()
+                    .justify_end()
                     .gap_3()
-                    .min_w_0()
                     .child(
                         div()
+                            .flex_1()
                             .min_w_0()
+                            .overflow_hidden()
                             .truncate()
+                            .text_right()
                             .text_color(p.fg_secondary)
                             .child(status),
                     )
