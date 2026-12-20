@@ -212,6 +212,54 @@ impl DbmngWorkspace {
                                         .menu("Save Query", Box::new(SaveQueryAction))
                                 }),
                         )
+                    })
+                    .when(active_tab.is_none(), |el| {
+                        el.child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(10.0))
+                                .child(
+                                    div()
+                                        .text_size(px(13.0))
+                                        .text_color(p.fg_muted)
+                                        .child("No open tabs"),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .child(
+                                            Button::new("empty-new-tab")
+                                                .ghost()
+                                                .xsmall()
+                                                .icon(IconName::Plus)
+                                                .label(format!("New Query ({})", mod_key("T")))
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.add_tab(
+                                                        "Query 1".into(),
+                                                        String::new(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new("empty-open-file")
+                                                .ghost()
+                                                .xsmall()
+                                                .icon(IconName::FolderOpen)
+                                                .label(format!("Open File ({})", mod_key("O")))
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.open_sql_file(window, cx);
+                                                })),
+                                        ),
+                                ),
+                        )
                     }),
             )
     }

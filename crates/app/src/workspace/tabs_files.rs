@@ -157,7 +157,7 @@ impl DbmngWorkspace {
         self.force_close_tab(idx, window, cx);
     }
 
-    pub(super) fn force_close_tab(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn force_close_tab(&mut self, idx: usize, _window: &mut Window, cx: &mut Context<Self>) {
         self.pending_close_tab = None;
         if let Some(tab) = self.tabs.get(idx) {
             let sql = tab.editor.read(cx).value().to_string();
@@ -182,33 +182,13 @@ impl DbmngWorkspace {
                 self.runtime.spawn_close_session(ded.session_id);
             }
         }
-        if self.tabs.len() <= 1 {
-            if let Some(tab) = self.tabs.first_mut() {
-                tab.editor.update(cx, |e, cx| e.set_value("", window, cx));
-                tab.dirty = false;
-                tab.saved_query_id = None;
-                tab.file_path = None;
-                tab.file_mtime = None;
-                tab.external_change_detected = false;
-                let fresh = ResultBuffer::new(
-                    self.preferences.max_buffered_rows,
-                    self.preferences.page_size,
-                );
-                tab.table.update(cx, |t, cx| {
-                    t.delegate_mut().buffer = fresh;
-                    t.delegate_mut().rebuild_columns();
-                    t.refresh(cx);
-                });
-                tab.diagnostics.clear();
-            }
-            cx.notify();
-            return;
-        }
         if idx < self.tabs.len() {
             self.tabs.remove(idx);
-            if self.active_tab_idx >= self.tabs.len() {
-                self.active_tab_idx = self.tabs.len() - 1;
-            }
+            self.active_tab_idx = if self.tabs.is_empty() {
+                0
+            } else {
+                self.active_tab_idx.min(self.tabs.len() - 1)
+            };
             self.reset_value_viewer();
             self.persist_workspace_state(cx);
             cx.notify();
@@ -223,7 +203,7 @@ impl DbmngWorkspace {
         }
     }
 
-    pub(super) fn close_all_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_all_tabs(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         for tab in &self.tabs {
             let sql = tab.editor.read(cx).value().to_string();
             if !sql.trim().is_empty() {
@@ -235,8 +215,9 @@ impl DbmngWorkspace {
         }
         self.tabs.clear();
         self.active_tab_idx = 0;
-        self.add_tab("Query 1".into(), String::new(), window, cx);
+        self.reset_value_viewer();
         self.persist_workspace_state(cx);
+        cx.notify();
     }
 
 
