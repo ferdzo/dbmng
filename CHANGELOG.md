@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.2.15](https://github.com/ferdzo/dbmng/compare/v0.2.14...v0.2.15) (2026-12-20)
+
+
+### Bug Fixes
+
+* **core:** implement ExecutionStream Drop cancellation and harden storage/profiles ([d9bf43e](https://github.com/ferdzo/dbmng/commit/d9bf43e88f4cbc847569834a2cbcc90491262399))
+* **core:** implement ExecutionStream Drop cancellation and harden storage/profiles ([8283547](https://github.com/ferdzo/dbmng/commit/8283547f183efd470700e59800c1c5752159d6df))
+* **security:** harden read-only checks, variable escaping, and MongoDB key order ([d704496](https://github.com/ferdzo/dbmng/commit/d704496106873f42ded60b7fe37c54454071e7a0))
+* **security:** harden read-only checks, variable escaping, and MongoDB key order ([13d72ec](https://github.com/ferdzo/dbmng/commit/13d72ec8bce3f95341f2c36afb9f13f58a3bb119))
+
 ## [0.2.14](https://github.com/ferdzo/dbmng/compare/v0.2.13...v0.2.14) (2026-12-20)
 
 
