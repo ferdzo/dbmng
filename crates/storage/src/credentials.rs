@@ -48,24 +48,22 @@ impl CredentialStore {
     }
 
     pub fn get_password(&self, key: &str) -> Result<Option<String>, StorageError> {
-        if self.prefer_keyring {
-            if let Ok(entry) = keyring::Entry::new(SERVICE_NAME, key) {
+        if self.prefer_keyring
+            && let Ok(entry) = keyring::Entry::new(SERVICE_NAME, key) {
                 match entry.get_password() {
                     Ok(pwd) => return Ok(Some(pwd)),
                     Err(keyring::Error::NoEntry) => {}
                     Err(_) => {}
                 }
             }
-        }
         self.get_fallback(key)
     }
 
     pub fn delete_password(&self, key: &str) -> Result<(), StorageError> {
-        if self.prefer_keyring {
-            if let Ok(entry) = keyring::Entry::new(SERVICE_NAME, key) {
+        if self.prefer_keyring
+            && let Ok(entry) = keyring::Entry::new(SERVICE_NAME, key) {
                 let _ = entry.delete_credential();
             }
-        }
         self.delete_fallback(key)
     }
 

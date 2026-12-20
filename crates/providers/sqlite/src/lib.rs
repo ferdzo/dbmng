@@ -310,8 +310,8 @@ impl CatalogProvider for SqliteSession {
             let mut ddl_parts: Vec<String> = Vec::new();
             if let Ok(mut stmt) = guard.prepare(&format!(
                 "SELECT sql FROM {quoted_db}.sqlite_master WHERE name = ?1 AND type IN ('table', 'view') AND sql IS NOT NULL"
-            )) {
-                if let Ok(mut rows) = stmt.query([&tbl]) {
+            ))
+                && let Ok(mut rows) = stmt.query([&tbl]) {
                     while let Ok(Some(row)) = rows.next() {
                         if let Ok(sql) = row.get::<_, String>(0) {
                             let trimmed = sql.trim().trim_end_matches(';');
@@ -321,11 +321,10 @@ impl CatalogProvider for SqliteSession {
                         }
                     }
                 }
-            }
             if let Ok(mut stmt) = guard.prepare(&format!(
                 "SELECT sql FROM {quoted_db}.sqlite_master WHERE tbl_name = ?1 AND type = 'index' AND sql IS NOT NULL ORDER BY name"
-            )) {
-                if let Ok(mut rows) = stmt.query([&tbl]) {
+            ))
+                && let Ok(mut rows) = stmt.query([&tbl]) {
                     while let Ok(Some(row)) = rows.next() {
                         if let Ok(sql) = row.get::<_, String>(0) {
                             let trimmed = sql.trim().trim_end_matches(';');
@@ -335,7 +334,6 @@ impl CatalogProvider for SqliteSession {
                         }
                     }
                 }
-            }
             let ddl = if ddl_parts.is_empty() {
                 None
             } else {
@@ -345,8 +343,8 @@ impl CatalogProvider for SqliteSession {
             let mut triggers = Vec::new();
             if let Ok(mut stmt) = guard.prepare(&format!(
                 "SELECT name, sql FROM {quoted_db}.sqlite_master WHERE tbl_name = ?1 AND type = 'trigger' ORDER BY name"
-            )) {
-                if let Ok(mut rows) = stmt.query([&tbl]) {
+            ))
+                && let Ok(mut rows) = stmt.query([&tbl]) {
                     while let Ok(Some(row)) = rows.next() {
                         if let Ok(name) = row.get::<_, String>(0) {
                             let sql = row.get::<_, Option<String>>(1).ok().flatten();
@@ -376,7 +374,6 @@ impl CatalogProvider for SqliteSession {
                         }
                     }
                 }
-            }
 
             Ok(TableDetails {
                 columns,

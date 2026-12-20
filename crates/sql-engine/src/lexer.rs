@@ -30,7 +30,7 @@ impl Token {
         &sql[self.range.clone()]
     }
 
-    pub fn unquoted_ident<'a>(&self, sql: &'a str) -> String {
+    pub fn unquoted_ident(&self, sql: &str) -> String {
         let raw = self.text(sql);
         match self.kind {
             TokenKind::QuotedIdentifier => {
@@ -181,8 +181,8 @@ pub fn tokenize(sql: &str, engine: DatabaseEngine) -> Vec<Token> {
         }
 
         // PostgreSQL dollar-quoted string: `$$...$$` or `$tag$...$tag$`
-        if matches!(engine, DatabaseEngine::Postgres | DatabaseEngine::CockroachDb) && b == b'$' {
-            if let Some(tag_end) = parse_dollar_tag(bytes, i) {
+        if matches!(engine, DatabaseEngine::Postgres | DatabaseEngine::CockroachDb) && b == b'$'
+            && let Some(tag_end) = parse_dollar_tag(bytes, i) {
                 let tag = &bytes[i..=tag_end];
                 i = tag_end + 1;
                 while i + tag.len() <= len {
@@ -201,7 +201,6 @@ pub fn tokenize(sql: &str, engine: DatabaseEngine) -> Vec<Token> {
                 });
                 continue;
             }
-        }
 
         // Double-quoted identifier (PG) or string/identifier
         if b == b'"' {

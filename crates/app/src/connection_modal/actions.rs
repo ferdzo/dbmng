@@ -226,17 +226,15 @@ impl ConnectionModal {
 
         // Auto-fill the connection name from the file stem if still empty or default.
         let current_name = self.name_input.read(cx).value().trim().to_string();
-        if current_name.is_empty()
+        if (current_name.is_empty()
             || current_name.eq_ignore_ascii_case("New SQLite")
-            || current_name.eq_ignore_ascii_case("SQLite")
-        {
-            if let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+            || current_name.eq_ignore_ascii_case("SQLite"))
+            && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
                 && !stem.is_empty()
             {
                 self.name_input
                     .update(cx, |s, cx| s.set_value(stem.to_string(), window, cx));
             }
-        }
         self.test_status = None;
         cx.notify();
     }

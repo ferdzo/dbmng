@@ -16,6 +16,7 @@ use crate::runtime::AppRuntime;
 use crate::theme::GraphitePalette;
 
 /// Event emitted when the connection dialog saves or closes.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum ConnectionModalEvent {
     Saved {

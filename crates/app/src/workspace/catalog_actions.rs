@@ -122,7 +122,7 @@ impl DbmngWorkspace {
         });
         cx.spawn(async move |_, cx| {
             let res = task.await;
-            let _ = er.update(cx, |view, cx| match res {
+            er.update(cx, |view, cx| match res {
                 Ok(Ok(data)) => view.set_data(data, cx),
                 Ok(Err(e)) => view.set_error(e.to_string(), cx),
                 Err(e) => view.set_error(format!("ER diagram task failed: {e}"), cx),

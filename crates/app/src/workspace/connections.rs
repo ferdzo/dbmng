@@ -11,6 +11,8 @@ use uuid::Uuid;
 use super::state::*;
 use super::DbmngWorkspace;
 
+type ActiveTabSession<'a> = (Uuid, Arc<dyn DatabaseSession>, Option<&'a SessionInfo>, bool);
+
 impl DbmngWorkspace {
     pub(super) fn active_tab_connection_id(&self) -> Option<Uuid> {
         self.tabs
@@ -21,9 +23,7 @@ impl DbmngWorkspace {
     /// Returns `(conn_id, session, session_info, is_dedicated)` for the active SQL tab.
     /// If the tab has an independent dedicated session for its bound connection, uses that;
     /// otherwise falls back to the connection's shared live session.
-    pub(super) fn active_tab_session(
-        &self,
-    ) -> Option<(Uuid, Arc<dyn DatabaseSession>, Option<&SessionInfo>, bool)> {
+    pub(super) fn active_tab_session(&self) -> Option<ActiveTabSession<'_>> {
         let tab = self.tabs.get(self.active_tab_idx)?;
         let conn_id = tab.connection_id?;
         if let Some(ded) = tab.dedicated_session.as_ref()

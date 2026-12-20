@@ -178,10 +178,11 @@ impl DbmngWorkspace {
     pub(super) fn render_top_menu_dropdown(&self, menu: TopMenu, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
 
+        type MenuAction = Box<dyn Fn(&mut DbmngWorkspace, &mut Window, &mut Context<DbmngWorkspace>)>;
         let item = |id: &'static str,
                     label: &'static str,
                     shortcut: String,
-                    action: Box<dyn Fn(&mut Self, &mut Window, &mut Context<Self>)>| {
+                    action: MenuAction| {
             div()
                 .id(id)
                 .px_2()

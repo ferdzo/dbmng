@@ -135,8 +135,8 @@ pub(crate) async fn stream_compact_rows(
     }
 
     // Handle a final line without a trailing newline, if any.
-    if !line_buf.is_empty() {
-        if let Err(err) = handle_line(
+    if !line_buf.is_empty()
+        && let Err(err) = handle_line(
             &line_buf,
             &mut parser,
             &mut col_types,
@@ -159,7 +159,6 @@ pub(crate) async fn stream_compact_rows(
                 }
             }
         }
-    }
 
     flush_and_complete(&mut batch, total_rows, started, tx).await;
 }
@@ -353,8 +352,8 @@ fn sanitize_json_unicode(input: &str) -> String {
         }
 
         if ch == '\\' {
-            if i + 1 < bytes.len() && bytes[i + 1] == b'u' {
-                if let Some(code) = parse_hex4(bytes.get(i + 2..i + 6)) {
+            if i + 1 < bytes.len() && bytes[i + 1] == b'u'
+                && let Some(code) = parse_hex4(bytes.get(i + 2..i + 6)) {
                     if (0xD800..=0xDBFF).contains(&code) {
                         // High surrogate: keep only if immediately followed by a low surrogate.
                         if bytes.get(i + 6..i + 8) == Some(b"\\u")
@@ -375,7 +374,6 @@ fn sanitize_json_unicode(input: &str) -> String {
                         continue;
                     }
                 }
-            }
             // Copy escaped pair (`\\`, `\"`, `\n`, `\uXXXX`, etc.) verbatim so `\\uD800` isn't rewritten.
             if let Some(next_ch) = input[i + 1..].chars().next() {
                 out.push('\\');

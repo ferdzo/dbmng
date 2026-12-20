@@ -699,7 +699,7 @@ async fn enrich_scan_result(
             pipe.cmd("TYPE").arg(k).cmd("TTL").arg(k);
         }
         if let Ok(results) = pipe.query_async::<Vec<redis::Value>>(conn).await {
-            for (i, pair) in results.chunks_exact(2).enumerate() {
+            for (i, pair) in results.as_chunks::<2>().0.iter().enumerate() {
                 if i >= keys.len() {
                     break;
                 }

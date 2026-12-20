@@ -97,15 +97,14 @@ impl DbmngWorkspace {
                                     break;
                                 }
                             }
-                            ExecutionEvent::ScriptCompleted { .. } => {
-                                if final_msg.is_none() {
+                            ExecutionEvent::ScriptCompleted { .. }
+                                if final_msg.is_none() => {
                                     final_msg = Some(format!(
                                         "Streamed {} successfully ({executed} statements · {:.1} MB)",
                                         path.display(),
                                         total_bytes as f64 / (1024.0 * 1024.0)
                                     ));
                                 }
-                            }
                             _ => {}
                         }
                     }

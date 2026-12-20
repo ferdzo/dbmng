@@ -145,8 +145,8 @@ where
 
                     ctx_task.finish_request(&req_id);
 
-                    if !handle.is_cancelled() {
-                        if let Some(result) = call_result {
+                    if !handle.is_cancelled()
+                        && let Some(result) = call_result {
                             let _ = out_task
                                 .send(json!({
                                     "jsonrpc": "2.0",
@@ -155,7 +155,6 @@ where
                                 }))
                                 .await;
                         }
-                    }
                 });
             }
             other => {

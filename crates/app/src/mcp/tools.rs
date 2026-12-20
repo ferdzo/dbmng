@@ -232,13 +232,12 @@ impl McpContext {
 
         // If database wasn't specified and the default maintenance DB has 0 tables,
         // automatically inspect the first non-system user database in this same call.
-        if database.is_none() && tables.is_empty() {
-            if let Some(user_db) = db_names
+        if database.is_none() && tables.is_empty()
+            && let Some(user_db) = db_names
                 .iter()
                 .find(|d| *d != &active_db && !is_system_db(d))
                 .cloned()
-            {
-                if let Ok(user_sid) = self.get_or_open_session(conn, Some(&user_db)).await {
+                && let Ok(user_sid) = self.get_or_open_session(conn, Some(&user_db)).await {
                     let (u_db, u_ns) =
                         resolve_context(&self.core, user_sid, Some(&user_db), schema).await;
                     if let Ok(user_tables) =
@@ -250,8 +249,6 @@ impl McpContext {
                         tables = user_tables;
                     }
                 }
-            }
-        }
 
         let filtered: Vec<_> = tables
             .into_iter()
