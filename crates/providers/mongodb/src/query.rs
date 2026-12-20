@@ -83,22 +83,27 @@ pub fn parse_mongo_query(input: &str) -> Result<MongoOperation, String> {
             .ok_or_else(|| "Expected `.method(...)` after `db.getCollection(...)`".to_string())?;
         (coll_name, remainder)
     } else {
-        let dot_pos = rest
-            .find('.')
+        let paren_pos = find_top_level_open_paren(rest)
             .ok_or_else(|| "Expected `db.<collection>.<method>(...)`".to_string())?;
-        let coll = rest[..dot_pos].trim().to_string();
+        let prefix = &rest[..paren_pos];
+        let dot_pos = prefix
+            .rfind('.')
+            .ok_or_else(|| "Expected `db.<collection>.<method>(...)`".to_string())?;
+        let coll = prefix[..dot_pos].trim().to_string();
         if coll.is_empty() {
             return Err("Missing collection name in `db.<collection>.<method>(...)`".to_string());
         }
         (coll, &rest[dot_pos + 1..])
     };
 
-    let paren_pos = after_coll
-        .find('(')
+    let paren_pos = find_top_level_open_paren(after_coll)
         .ok_or_else(|| format!("Expected `(` after method name in `{after_coll}`"))?;
     let method = after_coll[..paren_pos].trim();
     let (args_raw, chain_raw) = extract_balanced_parens(&after_coll[paren_pos + 1..])?;
-    let args = split_top_level_args(args_raw);
+    let args = split_top_level_args(args_raw)?;
+    if args.iter().any(|a| a.is_empty()) {
+        return Err("Empty positional argument in MongoDB query".to_string());
+    }
 
     match method {
         "find" | "findOne" => {
@@ -225,8 +230,7 @@ fn parse_find_chain(
         let Some(rest) = chain.strip_prefix('.') else {
             return Err(format!("Unexpected trailing tokens in query: `{chain}`"));
         };
-        let paren_pos = rest
-            .find('(')
+        let paren_pos = find_top_level_open_paren(rest)
             .ok_or_else(|| format!("Expected `(` in chained call `.{rest}`"))?;
         let method = rest[..paren_pos].trim();
         let (arg_raw, next_chain) = extract_balanced_parens(&rest[paren_pos + 1..])?;
@@ -255,8 +259,7 @@ fn parse_find_chain(
     }
 }
 
-fn extract_balanced_parens(s: &str) -> Result<(&str, &str), String> {
-    let mut depth = 1usize;
+fn find_top_level_open_paren(s: &str) -> Option<usize> {
     let mut in_string: Option<char> = None;
     let mut escaped = false;
     for (idx, ch) in s.char_indices() {
@@ -272,10 +275,38 @@ fn extract_balanced_parens(s: &str) -> Result<(&str, &str), String> {
         }
         match ch {
             '"' | '\'' => in_string = Some(ch),
-            '(' => depth += 1,
-            ')' => {
-                depth -= 1;
-                if depth == 0 {
+            '(' => return Some(idx),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn extract_balanced_parens(s: &str) -> Result<(&str, &str), String> {
+    let mut stack = vec![')'];
+    let mut in_string: Option<char> = None;
+    let mut escaped = false;
+    for (idx, ch) in s.char_indices() {
+        if let Some(q) = in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                in_string = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => in_string = Some(ch),
+            '(' => stack.push(')'),
+            '{' => stack.push('}'),
+            '[' => stack.push(']'),
+            ')' | '}' | ']' => {
+                if stack.pop() != Some(ch) {
+                    return Err("Unbalanced brackets in MongoDB query".to_string());
+                }
+                if stack.is_empty() {
                     return Ok((&s[..idx], &s[idx + 1..]));
                 }
             }
@@ -285,13 +316,13 @@ fn extract_balanced_parens(s: &str) -> Result<(&str, &str), String> {
     Err("Unbalanced parentheses in MongoDB query".to_string())
 }
 
-fn split_top_level_args(s: &str) -> Vec<&str> {
+fn split_top_level_args(s: &str) -> Result<Vec<&str>, String> {
     let trimmed = s.trim();
     if trimmed.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let mut parts = Vec::new();
-    let mut depth = 0usize;
+    let mut stack: Vec<char> = Vec::new();
     let mut in_string: Option<char> = None;
     let mut escaped = false;
     let mut start = 0usize;
@@ -309,32 +340,76 @@ fn split_top_level_args(s: &str) -> Vec<&str> {
         }
         match ch {
             '"' | '\'' => in_string = Some(ch),
-            '{' | '[' | '(' => depth += 1,
-            '}' | ']' | ')' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => {
-                let piece = trimmed[start..idx].trim();
-                if !piece.is_empty() {
-                    parts.push(piece);
+            '{' => stack.push('}'),
+            '[' => stack.push(']'),
+            '(' => stack.push(')'),
+            '}' | ']' | ')' => {
+                if stack.pop() != Some(ch) {
+                    return Err("Unbalanced brackets in MongoDB query arguments".to_string());
                 }
+            }
+            ',' if stack.is_empty() => {
+                parts.push(trimmed[start..idx].trim());
                 start = idx + 1;
             }
             _ => {}
         }
     }
-    let tail = trimmed[start..].trim();
-    if !tail.is_empty() {
-        parts.push(tail);
+    if in_string.is_some() || !stack.is_empty() {
+        return Err("Unclosed string or bracket in MongoDB query arguments".to_string());
     }
-    parts
+    parts.push(trimmed[start..].trim());
+    Ok(parts)
 }
 
 fn parse_string_arg(raw: &str) -> Result<String, String> {
     let t = raw.trim();
-    if ((t.starts_with('"') && t.ends_with('"')) || (t.starts_with('\'') && t.ends_with('\'')))
-        && t.len() >= 2 {
-            return Ok(t[1..t.len() - 1].to_string());
+    if t.starts_with('"') && t.ends_with('"') && t.len() >= 2 {
+        return serde_json::from_str::<String>(t)
+            .map_err(|e| format!("Invalid double-quoted string argument: {e}"));
+    }
+    if t.starts_with('\'') && t.ends_with('\'') && t.len() >= 2 {
+        let mut out = String::with_capacity(t.len() - 2);
+        let mut chars = t[1..t.len() - 1].chars();
+        while let Some(ch) = chars.next() {
+            if ch == '\\' {
+                match chars.next() {
+                    Some('\\') => out.push('\\'),
+                    Some('\'') => out.push('\''),
+                    Some('"') => out.push('"'),
+                    Some('n') => out.push('\n'),
+                    Some('r') => out.push('\r'),
+                    Some('t') => out.push('\t'),
+                    Some('b') => out.push('\x08'),
+                    Some('f') => out.push('\x0c'),
+                    Some('/') => out.push('/'),
+                    Some('u') => {
+                        let hex: String = chars.by_ref().take(4).collect();
+                        if hex.len() != 4 {
+                            return Err("Invalid \\u escape in string argument".to_string());
+                        }
+                        let code = u16::from_str_radix(&hex, 16)
+                            .map_err(|_| format!("Invalid \\u escape '\\u{hex}'"))?;
+                        let decoded = char::from_u32(code as u32)
+                            .ok_or_else(|| format!("Invalid unicode scalar '\\u{hex}'"))?;
+                        out.push(decoded);
+                    }
+                    Some(other) => {
+                        out.push(other);
+                    }
+                    None => {
+                        return Err("Unterminated escape sequence in string argument".to_string());
+                    }
+                }
+            } else if ch == '\'' {
+                return Err("Unescaped single quote inside string argument".to_string());
+            } else {
+                out.push(ch);
+            }
         }
-    serde_json::from_str::<String>(t).map_err(|e| format!("Expected quoted string argument: {e}"))
+        return Ok(out);
+    }
+    Err("Expected quoted string argument".to_string())
 }
 
 fn parse_json_doc(raw: &str) -> Result<Document, String> {
@@ -422,5 +497,57 @@ mod tests {
             }
             other => panic!("unexpected op: {other:?}"),
         }
+    }
+
+    #[test]
+    fn preserves_key_order_for_raw_command_and_sort() {
+        let cmd = parse_mongo_query(r#"{"find": "users", "filter": {"a": 1}}"#).unwrap();
+        match cmd {
+            MongoOperation::RawCommand { command } => {
+                let keys: Vec<&str> = command.keys().map(String::as_str).collect();
+                assert_eq!(keys, vec!["find", "filter"]);
+            }
+            other => panic!("unexpected op: {other:?}"),
+        }
+
+        let find = parse_mongo_query(
+            r#"db.users.find({}).sort({"year": -1, "name": 1})"#,
+        )
+        .unwrap();
+        match find {
+            MongoOperation::Find { sort: Some(sort), .. } => {
+                let keys: Vec<&str> = sort.keys().map(String::as_str).collect();
+                assert_eq!(keys, vec!["year", "name"]);
+            }
+            other => panic!("unexpected op: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn handles_dotted_collections_empty_args_escapes_and_brackets() {
+        let op = parse_mongo_query(r#"db.system.profile.find({"ns": "a.b"})"#).unwrap();
+        assert!(matches!(
+            op,
+            MongoOperation::Find { collection, .. } if collection == "system.profile"
+        ));
+
+        // Empty positional argument must not shift projection into filter
+        assert!(parse_mongo_query(r#"db.users.find(, {"a": 1})"#).is_err());
+
+        // Escaped string arg in getCollection & distinct
+        let gc = parse_mongo_query(r#"db.getCollection("my\"coll\\1").find({})"#).unwrap();
+        assert!(matches!(
+            gc,
+            MongoOperation::Find { collection, .. } if collection == "my\"coll\\1"
+        ));
+        let dist = parse_mongo_query(r#"db.users.distinct('user\'s\nfield')"#).unwrap();
+        assert!(matches!(
+            dist,
+            MongoOperation::Distinct { field, .. } if field == "user's\nfield"
+        ));
+
+        // Mismatched brackets rejected
+        assert!(parse_mongo_query(r#"db.users.find({"a": [1, 2})"#).is_err());
+        assert!(parse_mongo_query(r#"db.users.find({"a": 1])"#).is_err());
     }
 }

@@ -251,13 +251,21 @@ impl DbmngWorkspace {
                                             values.insert(name, val);
                                         }
                                         let engine = this.active_engine();
-                                        let substituted: Vec<String> = stmts
-                                            .into_iter()
-                                            .map(|s| {
-                                                substitute_variables(&s, &values, engine)
-                                                    .unwrap_or(s)
-                                            })
-                                            .collect();
+                                        let mut substituted = Vec::with_capacity(stmts.len());
+                                        for s in stmts {
+                                            match substitute_variables(&s, &values, engine) {
+                                                Ok(rendered) => substituted.push(rendered),
+                                                Err(missing) => {
+                                                    this.status_message = Some(format!(
+                                                        "Missing query parameter(s): {}",
+                                                        missing.join(", ")
+                                                    ));
+                                                    this.restore_workspace_focus(window, cx);
+                                                    cx.notify();
+                                                    return;
+                                                }
+                                            }
+                                        }
                                         this.restore_workspace_focus(window, cx);
                                         this.execute_script_after_vars(substituted, cx);
                                     }))

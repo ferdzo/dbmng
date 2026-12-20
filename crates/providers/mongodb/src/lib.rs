@@ -14,8 +14,8 @@ use dbmng_database::{
     QueryExecutionHandle, QueryOptions, SessionInfo, TlsMode, TransactionState,
 };
 use futures::TryStreamExt;
-use mongodb::bson::{doc, Document};
-use mongodb::options::{ClientOptions, Credential, FindOptions, ServerAddress, Tls, TlsOptions};
+use mongodb::bson::{doc, Bson, Document};
+use mongodb::options::{ClientOptions, FindOptions, ServerAddress, Tls, TlsOptions};
 use mongodb::Client;
 use tokio::sync::{mpsc, RwLock};
 
@@ -236,34 +236,59 @@ fn is_write_op(op: &MongoOperation) -> bool {
         MongoOperation::Find { .. }
         | MongoOperation::Count { .. }
         | MongoOperation::Distinct { .. } => false,
-        MongoOperation::Aggregate { pipeline, .. } => pipeline
-            .iter()
-            .any(|stage| stage.contains_key("$out") || stage.contains_key("$merge")),
+        MongoOperation::Aggregate { pipeline, .. } => {
+            pipeline.iter().any(doc_contains_forbidden_stage)
+        }
         MongoOperation::InsertOne { .. }
         | MongoOperation::InsertMany { .. }
         | MongoOperation::Update { .. }
         | MongoOperation::Delete { .. }
         | MongoOperation::Drop { .. } => true,
-        MongoOperation::RawCommand { command } => {
-            let first_key = command.keys().next().map(|s| s.to_ascii_lowercase());
-            !matches!(
-                first_key.as_deref(),
-                Some(
-                    "find"
-                        | "count"
-                        | "distinct"
-                        | "ping"
-                        | "buildinfo"
-                        | "serverstatus"
-                        | "listcollections"
-                        | "listdatabases"
-                        | "listindexes"
-                        | "collstats"
-                        | "dbstats"
-                        | "explain"
-                )
-            )
-        }
+        MongoOperation::RawCommand { command } => is_write_command_doc(command),
+    }
+}
+
+fn is_write_command_doc(command: &Document) -> bool {
+    if doc_contains_forbidden_stage(command) {
+        return true;
+    }
+    let Some((first_key, first_val)) = command.iter().next() else {
+        return true;
+    };
+    match first_key.to_ascii_lowercase().as_str() {
+        "find"
+        | "count"
+        | "distinct"
+        | "ping"
+        | "buildinfo"
+        | "serverstatus"
+        | "listcollections"
+        | "listdatabases"
+        | "listindexes"
+        | "collstats"
+        | "dbstats"
+        | "aggregate" => false,
+        "explain" => match first_val.as_document() {
+            Some(inner) => is_write_command_doc(inner),
+            None => true,
+        },
+        _ => true,
+    }
+}
+
+fn doc_contains_forbidden_stage(doc: &Document) -> bool {
+    doc.iter().any(|(k, v)| {
+        k.eq_ignore_ascii_case("$out")
+            || k.eq_ignore_ascii_case("$merge")
+            || bson_contains_forbidden_stage(v)
+    })
+}
+
+fn bson_contains_forbidden_stage(val: &Bson) -> bool {
+    match val {
+        Bson::Document(d) => doc_contains_forbidden_stage(d),
+        Bson::Array(items) => items.iter().any(bson_contains_forbidden_stage),
+        _ => false,
     }
 }
 
@@ -635,7 +660,7 @@ async fn build_client_options(
     let user = config.username.trim();
     let pass = creds.password.as_deref().filter(|s| !s.is_empty());
     if !user.is_empty() || pass.is_some() {
-        let mut cred = Credential::default();
+        let mut cred = opts.credential.unwrap_or_default();
         if !user.is_empty() {
             cred.username = Some(user.to_string());
         }
@@ -696,5 +721,58 @@ mod tests {
         assert_eq!(desc.default_port, 27017);
         assert_eq!(desc.icon_asset, "engines/mongodb.svg");
         assert!(!desc.capabilities.is_sql());
+    }
+
+    #[test]
+    fn is_write_op_blocks_explain_write_and_nested_out_merge() {
+        let explain_find = parse_mongo_query(r#"{"explain": {"find": "users"}}"#).unwrap();
+        assert!(!is_write_op(&explain_find));
+
+        let explain_delete =
+            parse_mongo_query(r#"{"explain": {"delete": "users", "deletes": []}}"#).unwrap();
+        assert!(is_write_op(&explain_delete));
+
+        let explain_invalid = parse_mongo_query(r#"{"explain": 1}"#).unwrap();
+        assert!(is_write_op(&explain_invalid));
+
+        let nested_out = parse_mongo_query(
+            r#"{"aggregate": "users", "pipeline": [{"$facet": {"a": [{"$out": "dump"}]}}]}"#,
+        )
+        .unwrap();
+        assert!(is_write_op(&nested_out));
+
+        let agg_merge = parse_mongo_query(
+            r#"db.users.aggregate([{"$facet": {"a": [{"$merge": {"into": "dump"}}]}}])"#,
+        )
+        .unwrap();
+        assert!(is_write_op(&agg_merge));
+
+        let safe_find = parse_mongo_query(r#"{"find": "users", "filter": {}}"#).unwrap();
+        assert!(!is_write_op(&safe_find));
+    }
+
+    #[tokio::test]
+    async fn build_client_options_preserves_uri_credential_metadata() {
+        let cfg = ConnectionConfig::new(
+            "test-mongo",
+            DatabaseEngine::MongoDb,
+            "mongodb://orig:old@127.0.0.1:27017/mydb?authSource=custom_auth&authMechanism=SCRAM-SHA-256",
+            27017,
+            "alice",
+            Some("mydb".to_string()),
+        );
+        let creds = ConnectionCredentials {
+            password: Some("secret".to_string()),
+            ..Default::default()
+        };
+        let opts = build_client_options(&cfg, &creds).await.unwrap();
+        let cred = opts.credential.expect("credential should be set");
+        assert_eq!(cred.username.as_deref(), Some("alice"));
+        assert_eq!(cred.password.as_deref(), Some("secret"));
+        assert_eq!(cred.source.as_deref(), Some("custom_auth"));
+        assert_eq!(
+            cred.mechanism,
+            Some(mongodb::options::AuthMechanism::ScramSha256)
+        );
     }
 }

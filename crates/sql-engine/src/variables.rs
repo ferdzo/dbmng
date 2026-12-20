@@ -9,7 +9,6 @@ use crate::lexer::{tokenize, TokenKind};
 struct VarOccurrence {
     name: String,
     range: Range<usize>,
-    is_mustache: bool,
 }
 
 /// Extract unique variable names (`:param` or `{{var}}`) referenced in `sql`,
@@ -58,37 +57,63 @@ pub fn substitute_variables(
         }
         out.push_str(&sql[cursor..occ.range.start]);
         let raw = &values[&occ.name];
-        if engine.query_language() == QueryLanguage::RedisCommand || occ.is_mustache {
-            out.push_str(&format_sql_param(raw, engine, occ.is_mustache));
-        } else {
-            out.push_str(&format_sql_param(raw, engine, false));
-        }
+        out.push_str(&format_sql_param(raw, engine));
         cursor = occ.range.end;
     }
     out.push_str(&sql[cursor..]);
     Ok(out)
 }
 
-fn format_sql_param(raw: &str, engine: DatabaseEngine, is_mustache: bool) -> String {
-    let trimmed = raw.trim();
+fn format_sql_param(raw: &str, engine: DatabaseEngine) -> String {
     if engine.query_language() == QueryLanguage::RedisCommand {
-        return raw.to_string();
+        return format_redis_param(raw);
     }
-    // Pass through NULL, booleans, numbers, or already single-quoted literals.
+    let trimmed = raw.trim();
+    // Pass through NULL, booleans, integers, and finite floating-point numbers.
     if trimmed.eq_ignore_ascii_case("null")
         || trimmed.eq_ignore_ascii_case("true")
         || trimmed.eq_ignore_ascii_case("false")
         || trimmed.parse::<i64>().is_ok()
-        || trimmed.parse::<f64>().is_ok()
-        || (trimmed.starts_with('\'') && trimmed.ends_with('\'') && trimmed.len() >= 2)
+        || trimmed.parse::<f64>().is_ok_and(f64::is_finite)
     {
         return trimmed.to_string();
     }
-    // For `{{var}}`, also allow explicit identifier/expression passthrough if empty is quoted.
-    if is_mustache && trimmed.is_empty() {
-        return "''".to_string();
+    let mut escaped = raw.to_string();
+    if matches!(
+        engine,
+        DatabaseEngine::MySql
+            | DatabaseEngine::MariaDb
+            | DatabaseEngine::TiDb
+            | DatabaseEngine::ClickHouse
+    ) {
+        escaped = escaped.replace('\\', "\\\\");
     }
-    format!("'{}'", raw.replace('\'', "''"))
+    escaped = escaped.replace('\'', "''");
+    format!("'{escaped}'")
+}
+
+fn format_redis_param(raw: &str) -> String {
+    let needs_quoting = raw.is_empty()
+        || raw
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '\\' | '\r' | '\n'));
+    if !needs_quoting {
+        return raw.to_string();
+    }
+    let mut out = String::with_capacity(raw.len() + 2);
+    out.push('"');
+    for ch in raw.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+    out
 }
 
 fn scan_variables(sql: &str, engine: DatabaseEngine) -> Vec<VarOccurrence> {
@@ -147,7 +172,6 @@ fn scan_mustache_only(segment: &str, base: usize) -> Vec<VarOccurrence> {
                     out.push(VarOccurrence {
                         name: segment[name_start..name_end].to_string(),
                         range: (base + start)..(base + j + 2),
-                        is_mustache: true,
                     });
                     i = j + 2;
                     continue;
@@ -184,7 +208,6 @@ fn scan_sql_segment(segment: &str, base: usize, out: &mut Vec<VarOccurrence>) {
                     out.push(VarOccurrence {
                         name: segment[name_start..name_end].to_string(),
                         range: (base + start)..(base + j + 2),
-                        is_mustache: true,
                     });
                     i = j + 2;
                     continue;
@@ -212,7 +235,6 @@ fn scan_sql_segment(segment: &str, base: usize, out: &mut Vec<VarOccurrence>) {
                 out.push(VarOccurrence {
                     name: segment[start + 1..j].to_string(),
                     range: (base + start)..(base + j),
-                    is_mustache: false,
                 });
                 i = j;
                 continue;
@@ -263,6 +285,62 @@ mod tests {
         assert_eq!(
             substitute_variables(redis_sql, &map, DatabaseEngine::Redis).unwrap(),
             "GET user:123:profile"
+        );
+    }
+
+    #[test]
+    fn escapes_sql_and_redis_injection_payloads() {
+        let mut map = HashMap::new();
+        map.insert("val".to_string(), "'a' OR 1=1 --'".to_string());
+        assert_eq!(
+            substitute_variables("SELECT * FROM t WHERE x = :val", &map, DatabaseEngine::Postgres)
+                .unwrap(),
+            "SELECT * FROM t WHERE x = '''a'' OR 1=1 --'''"
+        );
+
+        // Trailing backslash must be escaped on MySQL/MariaDB/TiDB/ClickHouse
+        let mut bs = HashMap::new();
+        bs.insert("val".to_string(), "foo\\".to_string());
+        assert_eq!(
+            substitute_variables("SELECT * FROM t WHERE x = :val", &bs, DatabaseEngine::MySql)
+                .unwrap(),
+            r"SELECT * FROM t WHERE x = 'foo\\'"
+        );
+        assert_eq!(
+            substitute_variables("SELECT * FROM t WHERE x = :val", &bs, DatabaseEngine::ClickHouse)
+                .unwrap(),
+            r"SELECT * FROM t WHERE x = 'foo\\'"
+        );
+
+        // Non-finite floats must be quoted
+        for bad in ["NaN", "inf", "-inf", "Infinity"] {
+            let mut m = HashMap::new();
+            m.insert("n".to_string(), bad.to_string());
+            assert_eq!(
+                substitute_variables("SELECT :n", &m, DatabaseEngine::Postgres).unwrap(),
+                format!("SELECT '{bad}'")
+            );
+        }
+
+        // Finite float stays unquoted
+        let mut fin = HashMap::new();
+        fin.insert("n".to_string(), "3.14".to_string());
+        assert_eq!(
+            substitute_variables("SELECT :n", &fin, DatabaseEngine::Postgres).unwrap(),
+            "SELECT 3.14"
+        );
+
+        // Redis newline/quote injection is wrapped and escaped
+        let mut r = HashMap::new();
+        r.insert("k".to_string(), "foo\nFLUSHALL".to_string());
+        assert_eq!(
+            substitute_variables("GET {{k}}", &r, DatabaseEngine::Redis).unwrap(),
+            r#"GET "foo\nFLUSHALL""#
+        );
+        r.insert("k".to_string(), "a\"b\\c\r\t".to_string());
+        assert_eq!(
+            substitute_variables("GET {{k}}", &r, DatabaseEngine::Redis).unwrap(),
+            r#"GET "a\"b\\c\r\t""#
         );
     }
 }

@@ -53,7 +53,7 @@ pub fn build_kill_query_sql(engine: DatabaseEngine, target_id: &str) -> Result<S
             Ok(format!("KILL QUERY {id}"))
         }
         DatabaseEngine::ClickHouse => {
-            let escaped = trimmed.replace('\'', "''");
+            let escaped = trimmed.replace('\\', "\\\\").replace('\'', "''");
             Ok(format!("KILL QUERY WHERE query_id = '{escaped}' SYNC"))
         }
         DatabaseEngine::Mssql => {
@@ -92,6 +92,14 @@ mod tests {
         assert_eq!(
             build_kill_query_sql(DatabaseEngine::ClickHouse, "abc'1").unwrap(),
             "KILL QUERY WHERE query_id = 'abc''1' SYNC"
+        );
+        assert_eq!(
+            build_kill_query_sql(DatabaseEngine::ClickHouse, "abc\\").unwrap(),
+            r"KILL QUERY WHERE query_id = 'abc\\' SYNC"
+        );
+        assert_eq!(
+            build_kill_query_sql(DatabaseEngine::ClickHouse, "a\\'b").unwrap(),
+            r"KILL QUERY WHERE query_id = 'a\\''b' SYNC"
         );
         assert_eq!(
             build_kill_query_sql(DatabaseEngine::Mssql, "55").unwrap(),

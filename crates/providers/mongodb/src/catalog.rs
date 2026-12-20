@@ -114,12 +114,11 @@ impl CatalogProvider for MongoDbSession {
             ordinal += 1;
         }
         for (name, types) in field_types {
-            let is_nullable = types.contains("null");
             let data_type = types.into_iter().collect::<Vec<_>>().join(" | ");
             columns.push(ColumnInfo {
                 name,
                 data_type,
-                nullable: is_nullable || true,
+                nullable: true,
                 default_value: None,
                 is_primary_key: false,
                 ordinal_position: ordinal,
@@ -200,8 +199,10 @@ fn render_mongodb_ddl(
     spec: Option<&CollectionSpecification>,
     indexes: &[IndexModel],
 ) -> String {
+    let safe_db = db_name.replace(['\r', '\n'], " ");
+    let safe_table = table.replace(['\r', '\n'], " ");
     let mut lines = vec![
-        format!("// Collection: {db_name}.{table}"),
+        format!("// Collection: {safe_db}.{safe_table}"),
         format!(
             "// Estimated documents: {}",
             est_count
@@ -212,7 +213,7 @@ fn render_mongodb_ddl(
         String::new(),
     ];
 
-    let escaped_table = table.replace('"', "\\\"");
+    let quoted_table = serde_json::to_string(table).unwrap_or_else(|_| "\"\"".to_string());
     let mut create_opts = serde_json::Map::new();
     if let Some(sp) = spec {
         let opts = &sp.options;
@@ -248,12 +249,12 @@ fn render_mongodb_ddl(
     }
 
     if create_opts.is_empty() {
-        lines.push(format!("db.createCollection(\"{escaped_table}\");"));
+        lines.push(format!("db.createCollection({quoted_table});"));
     } else {
         let opts_json = serde_json::to_string_pretty(&serde_json::Value::Object(create_opts))
             .unwrap_or_else(|_| "{}".to_string());
         lines.push(format!(
-            "db.createCollection(\"{escaped_table}\", {opts_json});"
+            "db.createCollection({quoted_table}, {opts_json});"
         ));
     }
 
@@ -289,14 +290,14 @@ fn render_mongodb_ddl(
 
         if idx_opts.is_empty() {
             lines.push(format!(
-                "db.getCollection(\"{escaped_table}\").createIndex({keys_json});"
+                "db.getCollection({quoted_table}).createIndex({keys_json});"
             ));
         } else {
             let opts_json =
                 serde_json::to_string(&serde_json::Value::Object(idx_opts))
                     .unwrap_or_else(|_| "{}".to_string());
             lines.push(format!(
-                "db.getCollection(\"{escaped_table}\").createIndex({keys_json}, {opts_json});"
+                "db.getCollection({quoted_table}).createIndex({keys_json}, {opts_json});"
             ));
         }
     }
@@ -349,5 +350,21 @@ mod tests {
         assert!(ddl.contains("db.getCollection(\"users\").createIndex({\"email\":1}"));
         assert!(ddl.contains("\"unique\":true"));
         assert!(ddl.contains("\"expireAfterSeconds\":3600"));
+    }
+
+    #[test]
+    fn escapes_collection_names_and_comment_newlines_in_ddl() {
+        let ddl = render_mongodb_ddl(
+            "app\ndb",
+            "col\"\\name\ninjected",
+            Some(1),
+            1,
+            None,
+            &[],
+        );
+        let first_line = ddl.lines().next().unwrap();
+        assert!(!first_line.contains('\n'));
+        assert!(first_line.contains("// Collection: app db.col\"\\name injected"));
+        assert!(ddl.contains(r#"db.createCollection("col\"\\name\ninjected");"#));
     }
 }
