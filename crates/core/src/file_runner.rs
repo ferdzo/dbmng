@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use dbmng_database::{DatabaseSession, DbError, MutexExt, QueryEvent, QueryLanguage};
 use dbmng_sql_engine::{check_read_only_sql, extract_complete_statements};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 use uuid::Uuid;
 
 use crate::{
@@ -31,6 +31,7 @@ impl DbmngCore {
         let effective_read_only = options.read_only || managed.config.read_only;
         self.execute_file_on_session(
             Arc::clone(&managed.session),
+            Some(session_id),
             Some(managed.config.id),
             path,
             ExecutionOptions {
@@ -44,9 +45,11 @@ impl DbmngCore {
 
     /// Stream-execute a SQL file directly on an existing `DatabaseSession` handle
     /// (shared by both `execute_file` and the desktop workspace's large-file runner).
+    #[allow(clippy::too_many_arguments)]
     pub fn execute_file_on_session(
         &self,
         session: Arc<dyn DatabaseSession>,
+        session_id: Option<SessionId>,
         conn_id: Option<Uuid>,
         path: &Path,
         options: ExecutionOptions,
@@ -60,15 +63,18 @@ impl DbmngCore {
         let (tx, rx) = mpsc::channel(cap);
 
         let cancel_flag = external_cancel.unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+        let cancel_notify = Arc::new(Notify::new());
         let canceller_slot = Arc::new(Mutex::new(None));
         let active_entry = Arc::new(ActiveExecution {
+            session_id,
             cancel_flag: Arc::clone(&cancel_flag),
+            cancel_notify: Arc::clone(&cancel_notify),
             canceller: Arc::clone(&canceller_slot),
         });
 
         {
             let mut map = self.active_executions.lock_ignore_poison();
-            map.insert(execution_id, active_entry);
+            map.insert(execution_id, Arc::clone(&active_entry));
         }
 
         let active_executions = Arc::clone(&self.active_executions);
@@ -85,13 +91,19 @@ impl DbmngCore {
 
             if transactional && let Err(err) = session.begin_transaction().await {
                 let _ = tx.send(ExecutionEvent::Query(QueryEvent::Error(err))).await;
+                let _ = tx
+                    .send(ExecutionEvent::ScriptCompleted {
+                        total_statements: 0,
+                        duration_ms: script_started.elapsed().as_millis() as u64,
+                    })
+                    .await;
                 let mut map = active_executions.lock_ignore_poison();
                 map.remove(&execution_id);
                 return;
             }
 
             loop {
-                if cancel_flag.load(Ordering::SeqCst) {
+                if cancel_flag.load(Ordering::SeqCst) || tx.is_closed() {
                     failed = true;
                     break;
                 }
@@ -151,6 +163,7 @@ impl DbmngCore {
                         conn_id,
                         &store,
                         &cancel_flag,
+                        &cancel_notify,
                         &canceller_slot,
                         &tx,
                     )
@@ -181,6 +194,7 @@ impl DbmngCore {
                     let _ = session.rollback_transaction().await;
                 } else if let Err(err) = session.commit_transaction().await {
                     let _ = tx.send(ExecutionEvent::Query(QueryEvent::Error(err))).await;
+                    let _ = session.rollback_transaction().await;
                 }
             }
 
@@ -198,6 +212,7 @@ impl DbmngCore {
         Ok(ExecutionStream {
             execution_id,
             events: rx,
+            cancel_handle: active_entry,
         })
     }
 }
@@ -206,7 +221,163 @@ impl DbmngCore {
 mod tests {
     use super::*;
     use crate::ConnectionRef;
-    use dbmng_database::DbValue;
+    use dbmng_database::{
+        CatalogProvider, DatabaseCapabilities, DatabaseEngine, DatabaseInfo, DbResult, DbValue,
+        NamespaceInfo, QueryExecutionHandle, QueryOptions, RoutineInfo, SessionInfo, TableDetails,
+        TableInfo,
+    };
+    use std::future::Future;
+    use std::pin::Pin;
+
+    type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+    struct FailingBeginSession;
+
+    impl CatalogProvider for FailingBeginSession {
+        fn list_databases<'life0, 'async_trait>(
+            &'life0 self,
+        ) -> BoxFut<'async_trait, DbResult<Vec<DatabaseInfo>>>
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async move { Ok(vec![]) })
+        }
+        fn list_namespaces<'life0, 'life1, 'async_trait>(
+            &'life0 self,
+            _database: &'life1 str,
+        ) -> BoxFut<'async_trait, DbResult<Vec<NamespaceInfo>>>
+        where
+            'life0: 'async_trait,
+            'life1: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async move { Ok(vec![]) })
+        }
+        fn list_tables<'life0, 'life1, 'life2, 'async_trait>(
+            &'life0 self,
+            _database: &'life1 str,
+            _namespace: &'life2 str,
+        ) -> BoxFut<'async_trait, DbResult<Vec<TableInfo>>>
+        where
+            'life0: 'async_trait,
+            'life1: 'async_trait,
+            'life2: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async move { Ok(vec![]) })
+        }
+        fn list_routines<'life0, 'life1, 'life2, 'async_trait>(
+            &'life0 self,
+            _database: &'life1 str,
+            _namespace: &'life2 str,
+        ) -> BoxFut<'async_trait, DbResult<Vec<RoutineInfo>>>
+        where
+            'life0: 'async_trait,
+            'life1: 'async_trait,
+            'life2: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async move { Ok(vec![]) })
+        }
+        fn get_table_details<'life0, 'life1, 'life2, 'life3, 'async_trait>(
+            &'life0 self,
+            _database: &'life1 str,
+            _namespace: &'life2 str,
+            _table: &'life3 str,
+        ) -> BoxFut<'async_trait, DbResult<TableDetails>>
+        where
+            'life0: 'async_trait,
+            'life1: 'async_trait,
+            'life2: 'async_trait,
+            'life3: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async move { Err(DbError::Unsupported("mock".into())) })
+        }
+    }
+
+    impl DatabaseSession for FailingBeginSession {
+        fn engine(&self) -> DatabaseEngine {
+            DatabaseEngine::Sqlite
+        }
+        fn capabilities(&self) -> DatabaseCapabilities {
+            DatabaseCapabilities::sqlite()
+        }
+        fn session_info<'life0, 'async_trait>(
+            &'life0 self,
+        ) -> BoxFut<'async_trait, DbResult<SessionInfo>>
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async move { Err(DbError::Unsupported("mock".into())) })
+        }
+        fn ping<'life0, 'async_trait>(&'life0 self) -> BoxFut<'async_trait, DbResult<()>>
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async move { Ok(()) })
+        }
+        fn execute_query<'life0, 'life1, 'async_trait>(
+            &'life0 self,
+            _sql: &'life1 str,
+            _options: QueryOptions,
+        ) -> BoxFut<'async_trait, DbResult<QueryExecutionHandle>>
+        where
+            'life0: 'async_trait,
+            'life1: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async move { Err(DbError::Unsupported("mock".into())) })
+        }
+        fn begin_transaction<'life0, 'async_trait>(
+            &'life0 self,
+        ) -> BoxFut<'async_trait, DbResult<()>>
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async move { Err(DbError::Internal("begin failed".into())) })
+        }
+        fn commit_transaction<'life0, 'async_trait>(
+            &'life0 self,
+        ) -> BoxFut<'async_trait, DbResult<()>>
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async move { Ok(()) })
+        }
+        fn rollback_transaction<'life0, 'async_trait>(
+            &'life0 self,
+        ) -> BoxFut<'async_trait, DbResult<()>>
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async move { Ok(()) })
+        }
+        fn switch_namespace<'life0, 'life1, 'async_trait>(
+            &'life0 self,
+            _namespace: &'life1 str,
+        ) -> BoxFut<'async_trait, DbResult<()>>
+        where
+            'life0: 'async_trait,
+            'life1: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async move { Ok(()) })
+        }
+        fn close<'life0, 'async_trait>(&'life0 self) -> BoxFut<'async_trait, DbResult<()>>
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async move { Ok(()) })
+        }
+    }
 
     #[tokio::test]
     async fn execute_file_handles_multiline_string_with_semicolon() {
@@ -242,5 +413,86 @@ mod tests {
         assert!(errors.is_empty(), "unexpected errors: {errors:?}");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0][0], DbValue::Text("first;\nsecond".to_string()));
+    }
+
+    #[tokio::test]
+    async fn execute_file_emits_script_completed_when_begin_transaction_fails() {
+        let core = DbmngCore::open_in_memory().unwrap();
+        let sql_path = std::env::temp_dir().join(format!("dbmng_begin_fail_{}.sql", Uuid::new_v4()));
+        std::fs::write(&sql_path, "SELECT 1;\n").unwrap();
+
+        let mut stream = core
+            .execute_file_on_session(
+                Arc::new(FailingBeginSession),
+                None,
+                None,
+                &sql_path,
+                ExecutionOptions::default(),
+                true,
+                None,
+            )
+            .unwrap();
+
+        let mut saw_error = false;
+        let mut saw_completed = false;
+        while let Some(ev) = stream.events.recv().await {
+            match ev {
+                ExecutionEvent::Query(QueryEvent::Error(_)) => saw_error = true,
+                ExecutionEvent::ScriptCompleted {
+                    total_statements, ..
+                } => {
+                    assert_eq!(total_statements, 0);
+                    saw_completed = true;
+                }
+                _ => {}
+            }
+        }
+        let _ = std::fs::remove_file(&sql_path);
+
+        assert!(saw_error);
+        assert!(saw_completed);
+    }
+
+    #[tokio::test]
+    async fn execute_file_drop_stops_execution_without_semicolons() {
+        let core = DbmngCore::open_in_memory().unwrap();
+        let sid = core
+            .open_session(ConnectionRef::parse(":memory:"), None)
+            .await
+            .unwrap();
+
+        let sql_path = std::env::temp_dir().join(format!("dbmng_drop_scan_{}.sql", Uuid::new_v4()));
+        let mut content = String::new();
+        for i in 0..500 {
+            content.push_str(&format!("-- comment line {i}\n"));
+        }
+        content.push_str("CREATE TABLE should_not_exist (id INTEGER)\n");
+        std::fs::write(&sql_path, content).unwrap();
+
+        let stream = core
+            .execute_file(sid, &sql_path, ExecutionOptions::default(), false)
+            .await
+            .unwrap();
+        let exec_id = stream.execution_id;
+        drop(stream);
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if !core
+                    .active_executions
+                    .lock_ignore_poison()
+                    .contains_key(&exec_id)
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("file runner should abort promptly after stream drop");
+
+        let tables = core.list_tables(sid, "main", "main", true).await.unwrap();
+        let _ = std::fs::remove_file(&sql_path);
+        assert!(!tables.iter().any(|t| t.name == "should_not_exist"));
     }
 }

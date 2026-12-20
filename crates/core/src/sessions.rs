@@ -1,3 +1,4 @@
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
 
 use dbmng_database::{
@@ -7,13 +8,23 @@ use dbmng_database::{
 use uuid::Uuid;
 
 use crate::ssh_tunnel::{open_ssh_tunnel, ActiveSshTunnel};
-use crate::{ConnectionRef, CoreError, CoreResult, DbmngCore, SessionId};
+use crate::{ActiveExecution, ConnectionRef, CoreError, CoreResult, DbmngCore, SessionId};
 
 pub(crate) struct ManagedSession {
     pub config: ConnectionConfig,
     pub session: Arc<dyn DatabaseSession>,
     pub catalog: RwLock<CatalogCache>,
     pub tunnel: StdMutex<Option<ActiveSshTunnel>>,
+}
+
+impl ManagedSession {
+    pub(crate) async fn close(&self) {
+        let _ = self.session.close().await;
+        let tunnel = self.tunnel.lock_ignore_poison().take();
+        if let Some(t) = tunnel {
+            t.close().await;
+        }
+    }
 }
 
 impl DbmngCore {
@@ -124,12 +135,23 @@ impl DbmngCore {
             let mut map = self.sessions.write_ignore_poison();
             map.remove(&session_id)
         };
-        if let Some(m) = managed {
-            let _ = m.session.close().await;
-            let tunnel = m.tunnel.lock_ignore_poison().take();
-            if let Some(t) = tunnel {
-                t.close().await;
+        let matching_execs: Vec<Arc<ActiveExecution>> = {
+            let map = self.active_executions.lock_ignore_poison();
+            map.values()
+                .filter(|entry| entry.session_id == Some(session_id))
+                .cloned()
+                .collect()
+        };
+        for exec in matching_execs {
+            exec.cancel_flag.store(true, Ordering::SeqCst);
+            exec.cancel_notify.notify_waiters();
+            let canceller = exec.canceller.lock_ignore_poison().clone();
+            if let Some(c) = canceller {
+                let _ = c.cancel().await;
             }
+        }
+        if let Some(m) = managed {
+            m.close().await;
         }
         Ok(())
     }
