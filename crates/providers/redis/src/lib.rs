@@ -430,7 +430,8 @@ impl DatabaseSession for RedisSession {
             )));
         }
 
-        let args = commands::parse_command_args(sql.trim()).map_err(DbError::query_message)?;
+        let cmd_line = normalize_redis_command(sql, self.engine).map_err(DbError::query_message)?;
+        let args = commands::parse_command_args(&cmd_line).map_err(DbError::query_message)?;
         let Some(cmd) = commands::build_cmd(&args) else {
             return Err(DbError::query_message("Empty Redis/Valkey command"));
         };
@@ -777,6 +778,15 @@ fn parse_db_index(raw: Option<&str>) -> u16 {
         .unwrap_or(0)
 }
 
+fn normalize_redis_command(sql: &str, engine: DatabaseEngine) -> Result<String, String> {
+    let mut stmts = dbmng_sql_engine::split_statements(sql, engine);
+    match stmts.len() {
+        0 => Err("Empty Redis/Valkey command".to_string()),
+        1 => Ok(stmts.pop().unwrap().sql),
+        _ => Err("Multiple Redis/Valkey commands must be executed separately".to_string()),
+    }
+}
+
 async fn fetch_server_version(conn: &mut MultiplexedConnection, engine: DatabaseEngine) -> String {
     let raw: String = redis::cmd("INFO")
         .arg("server")
@@ -792,4 +802,21 @@ async fn fetch_server_version(conn: &mut MultiplexedConnection, engine: Database
         }
     }
     engine.display_name().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_comments_and_rejects_multiline_commands() {
+        let cmd = normalize_redis_command("# header comment\n\n-- another\nGET user:1\n", DatabaseEngine::Redis)
+            .unwrap();
+        assert_eq!(cmd, "GET user:1");
+        let args = commands::parse_command_args(&cmd).unwrap();
+        assert_eq!(args, vec!["GET", "user:1"]);
+
+        assert!(normalize_redis_command("# only comments\n  \n", DatabaseEngine::Redis).is_err());
+        assert!(normalize_redis_command("GET a\nFLUSHALL", DatabaseEngine::Redis).is_err());
+    }
 }
