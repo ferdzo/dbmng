@@ -1,6 +1,5 @@
 
 use super::keys::*;
-use super::state::*;
 
 
 use gpui_kit::component::input::InputState;
@@ -138,18 +137,7 @@ impl Render for DbmngWorkspace {
                     this.palette_open = false;
                     this.restore_workspace_focus(window, cx);
                     cx.notify();
-                } else if this.tabs.len() <= 1
-                    && this
-                        .tabs
-                        .first()
-                        .map(|t| {
-                            !t.dirty
-                                && (t.editor.read(cx).text().len() == 0
-                                    || (t.editor.read(cx).text().len() <= LARGE_SQL_THRESHOLD
-                                        && t.editor.read(cx).value().trim().is_empty()))
-                        })
-                        .unwrap_or(true)
-                {
+                } else if this.tabs.is_empty() {
                     window.remove_window();
                 } else {
                     let idx = this.active_tab_idx;
