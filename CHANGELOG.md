@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.14](https://github.com/ferdzo/dbmng/compare/v0.2.13...v0.2.14) (2026-12-20)
+
+
+### Bug Fixes
+
+* **ui:** allow closing the last tab with an empty state ([d504825](https://github.com/ferdzo/dbmng/commit/d504825025ea54f50f9147460803a0360c9f1828))
+* **ui:** allow closing the last tab with an empty state ([9ae580c](https://github.com/ferdzo/dbmng/commit/9ae580c9bc7400dd0b95bf887c886206e2869c9d))
+
 ## [0.2.13](https://github.com/ferdzo/dbmng/compare/v0.2.12...v0.2.13) (2026-12-19)
 
 
