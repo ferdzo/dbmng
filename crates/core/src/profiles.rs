@@ -65,6 +65,12 @@ impl DbmngCore {
     pub fn import_connections_json(&self, json: &str, overwrite: bool) -> CoreResult<usize> {
         let imported: Vec<ConnectionConfig> =
             if let Ok(bundle) = serde_json::from_str::<ConnectionExportBundle>(json) {
+                if bundle.version != 1 {
+                    return Err(CoreError::InvalidInput(format!(
+                        "Unsupported connection export bundle version: {} (expected 1)",
+                        bundle.version
+                    )));
+                }
                 bundle.connections
             } else {
                 serde_json::from_str::<Vec<ConnectionConfig>>(json).map_err(|e| {
@@ -73,28 +79,42 @@ impl DbmngCore {
             };
 
         let guard = self.store.lock_ignore_poison();
-        let existing = guard.list_connections()?;
-        let mut count = 0usize;
+        let mut existing = guard.list_connections()?;
+        let mut to_save: Vec<ConnectionConfig> = Vec::new();
         for mut cfg in imported {
-            if let Some(prev) = existing.iter().find(|e| e.id == cfg.id) {
+            if cfg.name.trim().is_empty() {
+                return Err(CoreError::InvalidInput(
+                    "Connection profile name cannot be empty".to_string(),
+                ));
+            }
+            if let Some(pos) = existing.iter().position(|e| e.id == cfg.id) {
                 if !overwrite {
                     continue;
                 }
-                let _ = prev;
-            } else if existing
+                existing[pos] = cfg.clone();
+            } else if let Some(pos) = existing
                 .iter()
-                .any(|e| e.name.eq_ignore_ascii_case(&cfg.name))
-                && !overwrite
+                .position(|e| e.name.eq_ignore_ascii_case(&cfg.name))
             {
-                continue;
-            } else if let Some(prev_by_name) = existing
-                .iter()
-                .find(|e| e.name.eq_ignore_ascii_case(&cfg.name))
-            {
-                cfg.id = prev_by_name.id;
+                if !overwrite {
+                    continue;
+                }
+                cfg.id = existing[pos].id;
+                existing[pos] = cfg.clone();
+            } else {
+                existing.push(cfg.clone());
             }
-            guard.save_connection(&cfg)?;
-            count += 1;
+
+            if let Some(batch_pos) = to_save.iter().position(|c| c.id == cfg.id) {
+                to_save[batch_pos] = cfg;
+            } else {
+                to_save.push(cfg);
+            }
+        }
+
+        let count = to_save.len();
+        if !to_save.is_empty() {
+            guard.save_connections_batch(&to_save)?;
         }
         Ok(count)
     }
@@ -102,6 +122,15 @@ impl DbmngCore {
     pub fn resolve_connection(&self, target: ConnectionRef<'_>) -> CoreResult<ConnectionConfig> {
         match target {
             ConnectionRef::SqlitePath(path) => {
+                if path != ":memory:" {
+                    let guard = self.store.lock_ignore_poison();
+                    let matches = guard.find_connections_by_name(path)?;
+                    match matches.len() {
+                        0 => {}
+                        1 => return Ok(matches.into_iter().next().unwrap()),
+                        _ => return Err(CoreError::AmbiguousConnection(path.to_string())),
+                    }
+                }
                 let name = if path == ":memory:" {
                     "SQLite :memory:".to_string()
                 } else {
@@ -274,5 +303,93 @@ mod tests {
         assert_eq!(loaded[0].environment.as_deref(), Some("prod"));
         assert_eq!(loaded[0].group.as_deref(), Some("Core Infra"));
         assert!(dst.resolve_credentials(&loaded[0]).password.is_none());
+    }
+
+    #[test]
+    fn resolve_saved_profile_with_slash_before_sqlite_fallback() {
+        let core = DbmngCore::open_in_memory().unwrap();
+        let cfg = ConnectionConfig::new(
+            "prod/analytics",
+            DatabaseEngine::Postgres,
+            "pg.internal",
+            5432,
+            "reader",
+            Some("analytics".to_string()),
+        );
+        core.save_connection(&cfg, None).unwrap();
+
+        let parsed = ConnectionRef::parse("prod/analytics");
+        assert!(matches!(parsed, ConnectionRef::SqlitePath("prod/analytics")));
+        let resolved = core.resolve_connection(parsed).unwrap();
+        assert_eq!(resolved.id, cfg.id);
+        assert_eq!(resolved.engine, DatabaseEngine::Postgres);
+    }
+
+    #[test]
+    fn import_connections_deduplicates_within_bundle_and_validates() {
+        let core = DbmngCore::open_in_memory().unwrap();
+
+        let bad_version = serde_json::json!({
+            "version": 2,
+            "connections": []
+        })
+        .to_string();
+        assert!(matches!(
+            core.import_connections_json(&bad_version, false),
+            Err(CoreError::InvalidInput(_))
+        ));
+
+        let empty_name = serde_json::to_string(&ConnectionExportBundle {
+            version: 1,
+            connections: vec![ConnectionConfig::new(
+                "   ",
+                DatabaseEngine::Sqlite,
+                "",
+                0,
+                "",
+                Some(":memory:".into()),
+            )],
+        })
+        .unwrap();
+        assert!(matches!(
+            core.import_connections_json(&empty_name, false),
+            Err(CoreError::InvalidInput(_))
+        ));
+        assert!(core.list_connections().unwrap().is_empty());
+
+        let first = ConnectionConfig::new(
+            "Analytics",
+            DatabaseEngine::Postgres,
+            "first.internal",
+            5432,
+            "u1",
+            Some("db1".into()),
+        );
+        let second = ConnectionConfig::new(
+            "analytics",
+            DatabaseEngine::Postgres,
+            "second.internal",
+            5432,
+            "u2",
+            Some("db2".into()),
+        );
+        let bundle = serde_json::to_string(&ConnectionExportBundle {
+            version: 1,
+            connections: vec![first.clone(), second.clone()],
+        })
+        .unwrap();
+
+        let imported = core.import_connections_json(&bundle, false).unwrap();
+        assert_eq!(imported, 1);
+        let loaded = core.list_connections().unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].host, "first.internal");
+
+        let updated = core.import_connections_json(&bundle, true).unwrap();
+        assert_eq!(updated, 1);
+        let loaded = core.list_connections().unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].id, first.id);
+        assert_eq!(loaded[0].host, "second.internal");
     }
 }

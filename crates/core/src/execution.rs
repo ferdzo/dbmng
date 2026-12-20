@@ -8,7 +8,7 @@ use dbmng_database::{
 };
 use dbmng_sql_engine::{check_read_only_sql, split_statements};
 use dbmng_storage::LocalStore;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 use uuid::Uuid;
 
 use crate::{
@@ -50,6 +50,24 @@ pub enum ExecutionEvent {
 pub struct ExecutionStream {
     pub execution_id: ExecutionId,
     pub events: mpsc::Receiver<ExecutionEvent>,
+    pub(crate) cancel_handle: Arc<ActiveExecution>,
+}
+
+impl Drop for ExecutionStream {
+    fn drop(&mut self) {
+        self.cancel_handle
+            .cancel_flag
+            .store(true, Ordering::SeqCst);
+        self.cancel_handle.cancel_notify.notify_waiters();
+        let canceller = self.cancel_handle.canceller.lock_ignore_poison().clone();
+        if let Some(c) = canceller
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            handle.spawn(async move {
+                let _ = c.cancel().await;
+            });
+        }
+    }
 }
 
 impl DbmngCore {
@@ -84,7 +102,7 @@ impl DbmngCore {
             .map(|s| s.sql.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect();
-        self.execute_statements_on_managed(managed, statements, options)
+        self.execute_statements_on_managed(managed, Some(session_id), statements, options)
     }
 
     /// Execute pre-split statements sequentially on a managed session through the
@@ -101,18 +119,20 @@ impl DbmngCore {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect();
-        self.execute_statements_on_managed(managed, cleaned, options)
+        self.execute_statements_on_managed(managed, Some(session_id), cleaned, options)
     }
 
     fn execute_statements_on_managed(
         &self,
         managed: Arc<ManagedSession>,
+        session_id: Option<SessionId>,
         statements: Vec<String>,
         options: ExecutionOptions,
     ) -> CoreResult<ExecutionStream> {
         let effective_read_only = options.read_only || managed.config.read_only;
         spawn_statements_execution(
             managed,
+            session_id,
             statements,
             ExecutionOptions {
                 query: options.query,
@@ -131,6 +151,7 @@ impl DbmngCore {
         };
         if let Some(entry) = entry {
             entry.cancel_flag.store(true, Ordering::SeqCst);
+            entry.cancel_notify.notify_waiters();
             let canceller = entry.canceller.lock_ignore_poison().clone();
             if let Some(c) = canceller {
                 let _ = c.cancel().await;
@@ -142,6 +163,7 @@ impl DbmngCore {
 
 pub(crate) fn spawn_statements_execution(
     managed: Arc<ManagedSession>,
+    session_id: Option<SessionId>,
     statements: Vec<String>,
     options: ExecutionOptions,
     store: Arc<Mutex<LocalStore>>,
@@ -166,9 +188,12 @@ pub(crate) fn spawn_statements_execution(
     let (tx, rx) = mpsc::channel(cap);
 
     let cancel_flag = Arc::new(AtomicBool::new(false));
+    let cancel_notify = Arc::new(Notify::new());
     let canceller_slot = Arc::new(Mutex::new(None));
     let active_entry = Arc::new(ActiveExecution {
+        session_id,
         cancel_flag: Arc::clone(&cancel_flag),
+        cancel_notify: Arc::clone(&cancel_notify),
         canceller: Arc::clone(&canceller_slot),
     });
 
@@ -192,6 +217,7 @@ pub(crate) fn spawn_statements_execution(
                 conn_id,
                 &store,
                 &cancel_flag,
+                &cancel_notify,
                 &canceller_slot,
                 &tx,
             )
@@ -216,6 +242,7 @@ pub(crate) fn spawn_statements_execution(
     Ok(ExecutionStream {
         execution_id,
         events: rx,
+        cancel_handle: active_entry,
     })
 }
 
@@ -230,10 +257,12 @@ pub(crate) async fn run_single_statement(
     conn_id: Option<Uuid>,
     store: &Arc<Mutex<LocalStore>>,
     cancel_flag: &Arc<AtomicBool>,
+    cancel_notify: &Arc<Notify>,
     canceller_slot: &Arc<Mutex<Option<Arc<dyn QueryCanceller>>>>,
     tx: &mpsc::Sender<ExecutionEvent>,
 ) -> bool {
-    if cancel_flag.load(Ordering::SeqCst) {
+    if cancel_flag.load(Ordering::SeqCst) || tx.is_closed() {
+        cancel_flag.store(true, Ordering::SeqCst);
         return false;
     }
 
@@ -254,66 +283,164 @@ pub(crate) async fn run_single_statement(
     let mut rows_affected = None;
     let mut stmt_error: Option<String> = None;
 
-    match session.execute_query(stmt_sql, options.clone()).await {
-        Ok(mut handle) => {
-            {
-                let mut slot = canceller_slot.lock_ignore_poison();
-                *slot = handle.canceller.clone();
+    let exec_result = {
+        let notified = cancel_notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if cancel_flag.load(Ordering::SeqCst) || tx.is_closed() {
+            cancel_flag.store(true, Ordering::SeqCst);
+            stmt_error = Some(DbError::Cancelled.to_string());
+            if !tx.is_closed() {
+                let _ = tx
+                    .send(ExecutionEvent::Query(QueryEvent::Error(DbError::Cancelled)))
+                    .await;
             }
-
-            while let Some(qev) = handle.events.recv().await {
-                if cancel_flag.load(Ordering::SeqCst) {
-                    if let Some(c) = handle.canceller.as_ref() {
-                        let _ = c.cancel().await;
-                    }
-                    if stmt_error.is_none() {
-                        stmt_error = Some(DbError::Cancelled.to_string());
+            None
+        } else {
+            tokio::select! {
+                biased;
+                _ = &mut notified => {
+                    cancel_flag.store(true, Ordering::SeqCst);
+                    stmt_error = Some(DbError::Cancelled.to_string());
+                    if !tx.is_closed() {
                         let _ = tx
                             .send(ExecutionEvent::Query(QueryEvent::Error(DbError::Cancelled)))
                             .await;
                     }
-                    break;
+                    None
+                }
+                _ = tx.closed() => {
+                    cancel_flag.store(true, Ordering::SeqCst);
+                    stmt_error = Some(DbError::Cancelled.to_string());
+                    None
+                }
+                res = session.execute_query(stmt_sql, options.clone()) => Some(res),
+            }
+        }
+    };
+
+    if let Some(res) = exec_result {
+        match res {
+            Ok(mut handle) => {
+                {
+                    let mut slot = canceller_slot.lock_ignore_poison();
+                    *slot = handle.canceller.clone();
                 }
 
-                match &qev {
-                    QueryEvent::RowsBatch(batch) => {
-                        row_count += batch.len();
-                    }
-                    QueryEvent::Complete {
-                        rows_affected: aff, ..
-                    } => {
-                        rows_affected = *aff;
-                    }
-                    QueryEvent::Error(err) => {
-                        stmt_error = Some(err.to_string());
-                    }
-                    QueryEvent::Columns(_) => {}
-                }
-
-                if tx.send(ExecutionEvent::Query(qev)).await.is_err() {
+                if cancel_flag.load(Ordering::SeqCst) || tx.is_closed() {
                     cancel_flag.store(true, Ordering::SeqCst);
                     if let Some(c) = handle.canceller.as_ref() {
                         let _ = c.cancel().await;
                     }
-                    break;
+                    stmt_error = Some(DbError::Cancelled.to_string());
+                    if !tx.is_closed() {
+                        let _ = tx
+                            .send(ExecutionEvent::Query(QueryEvent::Error(DbError::Cancelled)))
+                            .await;
+                    }
+                } else {
+                    loop {
+                        let notified = cancel_notify.notified();
+                        tokio::pin!(notified);
+                        notified.as_mut().enable();
+                        if cancel_flag.load(Ordering::SeqCst) || tx.is_closed() {
+                            cancel_flag.store(true, Ordering::SeqCst);
+                            if let Some(c) = handle.canceller.as_ref() {
+                                let _ = c.cancel().await;
+                            }
+                            if stmt_error.is_none() {
+                                stmt_error = Some(DbError::Cancelled.to_string());
+                                if !tx.is_closed() {
+                                    let _ = tx
+                                        .send(ExecutionEvent::Query(QueryEvent::Error(
+                                            DbError::Cancelled,
+                                        )))
+                                        .await;
+                                }
+                            }
+                            break;
+                        }
+
+                        let qev = tokio::select! {
+                            biased;
+                            _ = &mut notified => {
+                                cancel_flag.store(true, Ordering::SeqCst);
+                                if let Some(c) = handle.canceller.as_ref() {
+                                    let _ = c.cancel().await;
+                                }
+                                if stmt_error.is_none() {
+                                    stmt_error = Some(DbError::Cancelled.to_string());
+                                    if !tx.is_closed() {
+                                        let _ = tx
+                                            .send(ExecutionEvent::Query(QueryEvent::Error(
+                                                DbError::Cancelled,
+                                            )))
+                                            .await;
+                                    }
+                                }
+                                break;
+                            }
+                            _ = tx.closed() => {
+                                cancel_flag.store(true, Ordering::SeqCst);
+                                if let Some(c) = handle.canceller.as_ref() {
+                                    let _ = c.cancel().await;
+                                }
+                                if stmt_error.is_none() {
+                                    stmt_error = Some(DbError::Cancelled.to_string());
+                                }
+                                break;
+                            }
+                            ev = handle.events.recv() => match ev {
+                                Some(ev) => ev,
+                                None => break,
+                            },
+                        };
+
+                        match &qev {
+                            QueryEvent::RowsBatch(batch) => {
+                                row_count += batch.len();
+                            }
+                            QueryEvent::Complete {
+                                rows_affected: aff, ..
+                            } => {
+                                rows_affected = *aff;
+                            }
+                            QueryEvent::Error(err) => {
+                                stmt_error = Some(err.to_string());
+                            }
+                            QueryEvent::Columns(_) => {}
+                        }
+
+                        if tx.send(ExecutionEvent::Query(qev)).await.is_err() {
+                            cancel_flag.store(true, Ordering::SeqCst);
+                            if let Some(c) = handle.canceller.as_ref() {
+                                let _ = c.cancel().await;
+                            }
+                            if stmt_error.is_none() {
+                                stmt_error = Some(DbError::Cancelled.to_string());
+                            }
+                            break;
+                        }
+                    }
+                }
+
+                {
+                    let mut slot = canceller_slot.lock_ignore_poison();
+                    *slot = None;
                 }
             }
-
-            {
-                let mut slot = canceller_slot.lock_ignore_poison();
-                *slot = None;
+            Err(err) => {
+                stmt_error = Some(err.to_string());
+                let _ = tx.send(ExecutionEvent::Query(QueryEvent::Error(err))).await;
             }
-        }
-        Err(err) => {
-            stmt_error = Some(err.to_string());
-            let _ = tx.send(ExecutionEvent::Query(QueryEvent::Error(err))).await;
         }
     }
 
     let duration_ms = stmt_started.elapsed().as_millis() as u64;
     let success = stmt_error.is_none() && !cancel_flag.load(Ordering::SeqCst);
 
-    if let Ok(guard) = store.lock() {
+    {
+        let guard = store.lock_ignore_poison();
         let _ = guard.record_history(
             conn_id,
             stmt_sql,
@@ -339,4 +466,405 @@ pub(crate) async fn run_single_statement(
     }
 
     success
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dbmng_database::{
+        CatalogCache, CatalogProvider, ConnectionConfig, DatabaseCapabilities, DatabaseEngine,
+        DatabaseInfo, DatabaseSession, DbResult, NamespaceInfo, QueryExecutionHandle, RoutineInfo,
+        RwLockExt, SessionInfo, TableDetails, TableInfo,
+    };
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::RwLock;
+    use std::time::Duration;
+
+    type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+    struct CountingCanceller {
+        count: Arc<AtomicUsize>,
+        notify: Arc<Notify>,
+    }
+
+    impl QueryCanceller for CountingCanceller {
+        fn cancel<'life0, 'async_trait>(&'life0 self) -> BoxFut<'async_trait, DbResult<()>>
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async move {
+                self.count.fetch_add(1, Ordering::SeqCst);
+                self.notify.notify_waiters();
+                Ok(())
+            })
+        }
+    }
+
+    enum MockMode {
+        SilentStream,
+        PendingExecuteQuery,
+    }
+
+    struct MockSession {
+        mode: MockMode,
+        cancel_count: Arc<AtomicUsize>,
+        cancel_notify: Arc<Notify>,
+        entered_notify: Arc<Notify>,
+    }
+
+    impl CatalogProvider for MockSession {
+        fn list_databases<'life0, 'async_trait>(
+            &'life0 self,
+        ) -> BoxFut<'async_trait, DbResult<Vec<DatabaseInfo>>>
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async move { Ok(vec![]) })
+        }
+        fn list_namespaces<'life0, 'life1, 'async_trait>(
+            &'life0 self,
+            _database: &'life1 str,
+        ) -> BoxFut<'async_trait, DbResult<Vec<NamespaceInfo>>>
+        where
+            'life0: 'async_trait,
+            'life1: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async move { Ok(vec![]) })
+        }
+        fn list_tables<'life0, 'life1, 'life2, 'async_trait>(
+            &'life0 self,
+            _database: &'life1 str,
+            _namespace: &'life2 str,
+        ) -> BoxFut<'async_trait, DbResult<Vec<TableInfo>>>
+        where
+            'life0: 'async_trait,
+            'life1: 'async_trait,
+            'life2: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async move { Ok(vec![]) })
+        }
+        fn list_routines<'life0, 'life1, 'life2, 'async_trait>(
+            &'life0 self,
+            _database: &'life1 str,
+            _namespace: &'life2 str,
+        ) -> BoxFut<'async_trait, DbResult<Vec<RoutineInfo>>>
+        where
+            'life0: 'async_trait,
+            'life1: 'async_trait,
+            'life2: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async move { Ok(vec![]) })
+        }
+        fn get_table_details<'life0, 'life1, 'life2, 'life3, 'async_trait>(
+            &'life0 self,
+            _database: &'life1 str,
+            _namespace: &'life2 str,
+            _table: &'life3 str,
+        ) -> BoxFut<'async_trait, DbResult<TableDetails>>
+        where
+            'life0: 'async_trait,
+            'life1: 'async_trait,
+            'life2: 'async_trait,
+            'life3: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async move { Err(DbError::Unsupported("mock".into())) })
+        }
+    }
+
+    impl DatabaseSession for MockSession {
+        fn engine(&self) -> DatabaseEngine {
+            DatabaseEngine::Sqlite
+        }
+        fn capabilities(&self) -> DatabaseCapabilities {
+            DatabaseCapabilities::sqlite()
+        }
+        fn session_info<'life0, 'async_trait>(
+            &'life0 self,
+        ) -> BoxFut<'async_trait, DbResult<SessionInfo>>
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async move { Err(DbError::Unsupported("mock".into())) })
+        }
+        fn ping<'life0, 'async_trait>(&'life0 self) -> BoxFut<'async_trait, DbResult<()>>
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async move { Ok(()) })
+        }
+        fn execute_query<'life0, 'life1, 'async_trait>(
+            &'life0 self,
+            _sql: &'life1 str,
+            _options: QueryOptions,
+        ) -> BoxFut<'async_trait, DbResult<QueryExecutionHandle>>
+        where
+            'life0: 'async_trait,
+            'life1: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async move {
+                match self.mode {
+                    MockMode::SilentStream => {
+                        let (tx, rx) = mpsc::channel(4);
+                        let canceller: Arc<dyn QueryCanceller> = Arc::new(CountingCanceller {
+                            count: Arc::clone(&self.cancel_count),
+                            notify: Arc::clone(&self.cancel_notify),
+                        });
+                        // Keep sender alive without emitting events to simulate a silent wait.
+                        tokio::spawn(async move {
+                            let _keep = tx;
+                            std::future::pending::<()>().await;
+                        });
+                        self.entered_notify.notify_waiters();
+                        Ok(QueryExecutionHandle {
+                            events: rx,
+                            canceller: Some(canceller),
+                        })
+                    }
+                    MockMode::PendingExecuteQuery => {
+                        self.entered_notify.notify_waiters();
+                        std::future::pending::<DbResult<QueryExecutionHandle>>().await
+                    }
+                }
+            })
+        }
+        fn begin_transaction<'life0, 'async_trait>(
+            &'life0 self,
+        ) -> BoxFut<'async_trait, DbResult<()>>
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async move { Ok(()) })
+        }
+        fn commit_transaction<'life0, 'async_trait>(
+            &'life0 self,
+        ) -> BoxFut<'async_trait, DbResult<()>>
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async move { Ok(()) })
+        }
+        fn rollback_transaction<'life0, 'async_trait>(
+            &'life0 self,
+        ) -> BoxFut<'async_trait, DbResult<()>>
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async move { Ok(()) })
+        }
+        fn switch_namespace<'life0, 'life1, 'async_trait>(
+            &'life0 self,
+            _namespace: &'life1 str,
+        ) -> BoxFut<'async_trait, DbResult<()>>
+        where
+            'life0: 'async_trait,
+            'life1: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async move { Ok(()) })
+        }
+        fn close<'life0, 'async_trait>(&'life0 self) -> BoxFut<'async_trait, DbResult<()>>
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async move { Ok(()) })
+        }
+    }
+
+    fn insert_mock_session(core: &DbmngCore, session: Arc<dyn DatabaseSession>) -> SessionId {
+        let session_id = Uuid::new_v4();
+        let config = ConnectionConfig::new(
+            "Mock",
+            DatabaseEngine::Sqlite,
+            "",
+            0,
+            "",
+            Some(":memory:".into()),
+        );
+        let namespace_model = session.capabilities().namespace_model;
+        let managed = Arc::new(ManagedSession {
+            config,
+            session,
+            catalog: RwLock::new(CatalogCache::new(namespace_model)),
+            tunnel: Mutex::new(None),
+        });
+        let mut map = core.sessions.write_ignore_poison();
+        map.insert(session_id, managed);
+        session_id
+    }
+
+    #[tokio::test]
+    async fn dropping_stream_mid_silent_wait_invokes_canceller() {
+        let core = DbmngCore::open_in_memory().unwrap();
+        let cancel_count = Arc::new(AtomicUsize::new(0));
+        let cancel_notify = Arc::new(Notify::new());
+        let entered_notify = Arc::new(Notify::new());
+
+        let mock = Arc::new(MockSession {
+            mode: MockMode::SilentStream,
+            cancel_count: Arc::clone(&cancel_count),
+            cancel_notify: Arc::clone(&cancel_notify),
+            entered_notify: Arc::clone(&entered_notify),
+        });
+        let sid = insert_mock_session(&core, mock);
+
+        let entered = entered_notify.notified();
+        tokio::pin!(entered);
+        entered.as_mut().enable();
+
+        let stream = core
+            .execute_sql(sid, "SELECT 1", QueryOptions::default())
+            .await
+            .unwrap();
+        entered.await;
+        // Wait briefly until canceller_slot is populated after execute_query returns.
+        let exec_entry = core
+            .active_executions
+            .lock_ignore_poison()
+            .get(&stream.execution_id)
+            .cloned()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while exec_entry.canceller.lock_ignore_poison().is_none() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("canceller should be registered");
+
+        let cancelled = cancel_notify.notified();
+        tokio::pin!(cancelled);
+        cancelled.as_mut().enable();
+
+        drop(stream);
+
+        tokio::time::timeout(Duration::from_secs(2), cancelled)
+            .await
+            .expect("dropping stream must cancel silent query");
+        assert!(cancel_count.load(Ordering::SeqCst) >= 1);
+    }
+
+    #[tokio::test]
+    async fn cancel_while_execute_query_is_pending_completes_promptly() {
+        let core = DbmngCore::open_in_memory().unwrap();
+        let entered_notify = Arc::new(Notify::new());
+        let mock = Arc::new(MockSession {
+            mode: MockMode::PendingExecuteQuery,
+            cancel_count: Arc::new(AtomicUsize::new(0)),
+            cancel_notify: Arc::new(Notify::new()),
+            entered_notify: Arc::clone(&entered_notify),
+        });
+        let sid = insert_mock_session(&core, mock);
+
+        let entered = entered_notify.notified();
+        tokio::pin!(entered);
+        entered.as_mut().enable();
+
+        let mut stream = core
+            .execute_sql(sid, "SELECT pg_sleep(99)", QueryOptions::default())
+            .await
+            .unwrap();
+        let exec_id = stream.execution_id;
+        entered.await;
+
+        core.cancel(exec_id).await.unwrap();
+
+        let mut saw_cancelled_error = false;
+        let mut saw_script_completed = false;
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while let Some(ev) = stream.events.recv().await {
+                match ev {
+                    ExecutionEvent::Query(QueryEvent::Error(DbError::Cancelled)) => {
+                        saw_cancelled_error = true;
+                    }
+                    ExecutionEvent::ScriptCompleted { .. } => {
+                        saw_script_completed = true;
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("cancel during pending execute_query must finish promptly");
+
+        assert!(saw_cancelled_error);
+        assert!(saw_script_completed);
+    }
+
+    #[tokio::test]
+    async fn close_session_cancels_active_executions_for_that_session() {
+        let core = DbmngCore::open_in_memory().unwrap();
+        let cancel_count = Arc::new(AtomicUsize::new(0));
+        let cancel_notify = Arc::new(Notify::new());
+        let entered_notify = Arc::new(Notify::new());
+
+        let mock = Arc::new(MockSession {
+            mode: MockMode::SilentStream,
+            cancel_count: Arc::clone(&cancel_count),
+            cancel_notify: Arc::clone(&cancel_notify),
+            entered_notify: Arc::clone(&entered_notify),
+        });
+        let sid = insert_mock_session(&core, mock);
+
+        let entered = entered_notify.notified();
+        tokio::pin!(entered);
+        entered.as_mut().enable();
+
+        let mut stream = core
+            .execute_sql(sid, "SELECT 1", QueryOptions::default())
+            .await
+            .unwrap();
+        entered.await;
+
+        let exec_entry = core
+            .active_executions
+            .lock_ignore_poison()
+            .get(&stream.execution_id)
+            .cloned()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while exec_entry.canceller.lock_ignore_poison().is_none() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("canceller should be registered");
+
+        let cancelled = cancel_notify.notified();
+        tokio::pin!(cancelled);
+        cancelled.as_mut().enable();
+
+        core.close_session(sid).await.unwrap();
+
+        tokio::time::timeout(Duration::from_secs(2), cancelled)
+            .await
+            .expect("close_session must cancel active execution");
+        assert!(cancel_count.load(Ordering::SeqCst) >= 1);
+
+        let mut saw_completed = false;
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while let Some(ev) = stream.events.recv().await {
+                if matches!(ev, ExecutionEvent::ScriptCompleted { .. }) {
+                    saw_completed = true;
+                }
+            }
+        })
+        .await
+        .expect("stream should finish after close_session cancels it");
+        assert!(saw_completed);
+    }
 }

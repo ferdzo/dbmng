@@ -17,11 +17,13 @@ mod ssh_tunnel;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
 
 use dbmng_database::{MutexExt, ProviderRegistry, QueryCanceller, RwLockExt};
 use dbmng_storage::{
     default_data_dir, CredentialStore, LocalStore, QueryHistoryEntry, SavedQuery,
 };
+use tracing::warn;
 use uuid::Uuid;
 
 pub use er_diagram::{
@@ -38,7 +40,9 @@ pub type SessionId = Uuid;
 pub type ExecutionId = Uuid;
 
 pub(crate) struct ActiveExecution {
+    pub session_id: Option<SessionId>,
     pub cancel_flag: Arc<std::sync::atomic::AtomicBool>,
+    pub cancel_notify: Arc<tokio::sync::Notify>,
     pub canceller: Arc<Mutex<Option<Arc<dyn QueryCanceller>>>>,
 }
 
@@ -126,13 +130,21 @@ impl DbmngCore {
             let mut map = self.sessions.write_ignore_poison();
             map.drain().map(|(_, s)| s).collect()
         };
+        let mut close_tasks = tokio::task::JoinSet::new();
         for managed in sessions {
-            let _ = managed.session.close().await;
-            let tunnel = managed.tunnel.lock_ignore_poison().take();
-            if let Some(t) = tunnel {
-                t.close().await;
-            }
+            close_tasks.spawn(async move {
+                if tokio::time::timeout(Duration::from_secs(3), managed.close())
+                    .await
+                    .is_err()
+                {
+                    warn!(
+                        session_name = %managed.config.name,
+                        "Timed out closing database session during shutdown"
+                    );
+                }
+            });
         }
+        while close_tasks.join_next().await.is_some() {}
     }
 }
 

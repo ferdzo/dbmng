@@ -114,7 +114,7 @@ impl LocalStore {
     }
 
     pub fn open(path: &Path) -> Result<Self, StorageError> {
-        if let Some(parent) = path.parent() {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             fs::create_dir_all(parent)?;
         }
         let conn = Connection::open(path)?;
@@ -132,8 +132,8 @@ impl LocalStore {
 
     fn migrate(&self) -> Result<(), StorageError> {
         self.conn.execute_batch(
-            "PRAGMA journal_mode = WAL;
-             PRAGMA busy_timeout = 5000;
+            "PRAGMA busy_timeout = 5000;
+             PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
              CREATE TABLE IF NOT EXISTS connections (
                  id TEXT PRIMARY KEY,
@@ -184,6 +184,27 @@ impl LocalStore {
                 Utc::now().to_rfc3339()
             ],
         )?;
+        Ok(())
+    }
+
+    pub fn save_connections_batch(&self, configs: &[ConnectionConfig]) -> Result<(), StorageError> {
+        let tx = self.conn.unchecked_transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO connections (id, name, config_json, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(id) DO UPDATE SET
+                     name = excluded.name,
+                     config_json = excluded.config_json,
+                     updated_at = excluded.updated_at",
+            )?;
+            let now = Utc::now().to_rfc3339();
+            for config in configs {
+                let json = serde_json::to_string(config)?;
+                stmt.execute(params![config.id.to_string(), config.name, json, &now])?;
+            }
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -334,7 +355,8 @@ impl LocalStore {
             "SELECT id, connection_id, sql, executed_at, duration_ms, row_count, success, error_message
              FROM query_history ORDER BY id DESC LIMIT ?1",
         )?;
-        let rows = stmt.query_map(params![limit as i64], |row| {
+        let limit_i64 = limit.min(i64::MAX as usize) as i64;
+        let rows = stmt.query_map(params![limit_i64], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, Option<String>>(1)?,
@@ -486,5 +508,54 @@ mod tests {
         store.delete_password("dbmng:conn:test").unwrap();
         assert_eq!(store.get_password("dbmng:conn:test").unwrap(), None);
         let _ = fs::remove_file(tmp);
+    }
+
+    #[test]
+    fn open_bare_relative_filename_works() {
+        let filename = format!("dbmng_rel_store_{}.db", Uuid::new_v4());
+        let path = PathBuf::from(&filename);
+        let res = LocalStore::open(&path).map(|store| {
+            drop(store);
+        });
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(format!("{filename}-wal"));
+        let _ = fs::remove_file(format!("{filename}-shm"));
+        res.unwrap();
+    }
+
+    #[test]
+    fn list_history_clamps_usize_max() {
+        let store = LocalStore::open_in_memory().unwrap();
+        store
+            .record_history(None, "SELECT 1", 1, Some(1), true, None)
+            .unwrap();
+        let rows = store.list_history(usize::MAX).unwrap();
+        assert_eq!(rows.len(), 1);
+    }
+
+    #[test]
+    fn save_connections_batch_persists_all_atomically() {
+        let store = LocalStore::open_in_memory().unwrap();
+        let a = ConnectionConfig::new(
+            "Alpha",
+            DatabaseEngine::Sqlite,
+            "",
+            0,
+            "",
+            Some(":memory:".into()),
+        );
+        let b = ConnectionConfig::new(
+            "Beta",
+            DatabaseEngine::Postgres,
+            "127.0.0.1",
+            5432,
+            "pg",
+            Some("app".into()),
+        );
+        store.save_connections_batch(&[a.clone(), b.clone()]).unwrap();
+        let loaded = store.list_connections().unwrap();
+        assert_eq!(loaded.len(), 2);
+        assert!(loaded.iter().any(|c| c.id == a.id));
+        assert!(loaded.iter().any(|c| c.id == b.id));
     }
 }
