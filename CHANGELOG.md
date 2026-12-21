@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.2.16](https://github.com/ferdzo/dbmng/compare/v0.2.15...v0.2.16) (2026-12-21)
+
+
+### Bug Fixes
+
+* **core:** verify SSH tunnel host keys and fix tunnel teardown leaks ([8723048](https://github.com/ferdzo/dbmng/commit/87230485d259f68980df8ec3e8fa009f92a00c72))
+* **core:** verify SSH tunnel host keys and fix tunnel teardown leaks ([337d526](https://github.com/ferdzo/dbmng/commit/337d5267b2e4dbbca557a4a879189117e2e17c3a))
+* **mcp:** harden SQLite allowlist, session caching, and JSON-RPC handling ([663cf24](https://github.com/ferdzo/dbmng/commit/663cf24c41133342bfb02661f41959edc0f1a4c2))
+* **mcp:** harden SQLite allowlist, session caching, and JSON-RPC handling ([432fcd7](https://github.com/ferdzo/dbmng/commit/432fcd7f6b7f1a4bd962664ba197a845b7629ff2))
+
 ## [0.2.15](https://github.com/ferdzo/dbmng/compare/v0.2.14...v0.2.15) (2026-12-20)
 
 
