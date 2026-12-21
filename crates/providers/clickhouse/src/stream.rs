@@ -7,16 +7,97 @@ use tokio::sync::mpsc;
 /// Returns `true` for read/inspection queries that produce a tabular result set
 /// and do not already specify an explicit `FORMAT ...` clause.
 pub(crate) fn should_stream_rows(sql: &str) -> bool {
-    let trimmed = sql.trim().trim_end_matches(';');
-    let upper = trimmed.to_ascii_uppercase();
-    if upper.contains(" FORMAT ") {
+    let stripped = strip_sql_comments_and_literals(sql);
+    let trimmed = stripped.trim().trim_end_matches(';');
+    if has_format_clause(trimmed) {
         return false;
     }
-    let first = upper.split_whitespace().next().unwrap_or("");
+    let first = trimmed
+        .trim_start_matches(|c: char| c.is_whitespace() || c == '(')
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .next()
+        .unwrap_or("")
+        .to_ascii_uppercase();
     matches!(
-        first,
+        first.as_str(),
         "SELECT" | "WITH" | "SHOW" | "DESCRIBE" | "DESC" | "EXPLAIN" | "EXISTS"
     )
+}
+
+/// Replace SQL comments (`--`, `/* */`), single-quoted strings, and quoted identifiers
+/// with spaces so keyword classification never matches inside literals or comments.
+fn strip_sql_comments_and_literals(sql: &str) -> String {
+    let bytes = sql.as_bytes();
+    let mut out = String::with_capacity(sql.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'-' && bytes.get(i + 1) == Some(&b'-') {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            out.push(' ');
+        } else if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            out.push(' ');
+        } else if b == b'\'' || b == b'"' || b == b'`' {
+            let quote = b;
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' && quote == b'\'' {
+                    i = (i + 2).min(bytes.len());
+                    continue;
+                }
+                if bytes[i] == quote {
+                    if bytes.get(i + 1) == Some(&quote) {
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            out.push(' ');
+        } else {
+            let ch = sql[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn has_format_clause(stripped: &str) -> bool {
+    let bytes = stripped.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let word = &stripped[start..i];
+            if word.eq_ignore_ascii_case("FORMAT") {
+                // Skip whitespace to distinguish `format(...)` function calls from `FORMAT <name>`.
+                let mut j = i;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if bytes.get(j) != Some(&b'(') {
+                    return true;
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    false
 }
 
 /// Convert a JSON value emitted by ClickHouse's `JSONCompactEachRowWithNamesAndTypes`
@@ -414,6 +495,17 @@ mod tests {
         assert!(!should_stream_rows("SELECT 1 FORMAT TabSeparated"));
         assert!(!should_stream_rows("INSERT INTO t VALUES (1)"));
         assert!(!should_stream_rows("CREATE TABLE t (id UInt64) ENGINE = Memory"));
+
+        // Leading comments and parenthesized SELECT.
+        assert!(should_stream_rows("-- leading comment\n/* block */ (SELECT 1)"));
+        assert!(should_stream_rows("/* FORMAT CSV */ SELECT 1"));
+
+        // " format " inside a string literal or comment must not suppress streaming.
+        assert!(should_stream_rows("SELECT 'a format b' AS msg FROM t"));
+        assert!(should_stream_rows("SELECT format('{0}', x) FROM t"));
+
+        // Real FORMAT clause after newline must still disable compact streaming.
+        assert!(!should_stream_rows("SELECT 1\nFORMAT JSONEachRow"));
     }
 
     #[test]

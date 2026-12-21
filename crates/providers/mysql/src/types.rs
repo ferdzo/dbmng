@@ -5,21 +5,25 @@ use mysql_async::{Column, Row, Value};
 use rust_decimal::Decimal;
 use std::str::FromStr;
 
+const MYSQL_BINARY_CHARSET: u16 = 63;
+
 pub fn columns_to_meta(columns: &[Column]) -> Vec<ColumnMeta> {
     columns
         .iter()
         .enumerate()
         .map(|(ordinal, col)| ColumnMeta {
             name: col.name_str().into_owned(),
-            native_type: column_type_name(col.column_type(), col.flags()).to_string(),
+            native_type: column_type_name(col.column_type(), col.flags(), col.character_set())
+                .to_string(),
             nullable: Some(!col.flags().contains(ColumnFlags::NOT_NULL_FLAG)),
             ordinal,
         })
         .collect()
 }
 
-fn column_type_name(ct: ColumnType, flags: ColumnFlags) -> &'static str {
+fn column_type_name(ct: ColumnType, flags: ColumnFlags, charset: u16) -> &'static str {
     let unsigned = flags.contains(ColumnFlags::UNSIGNED_FLAG);
+    let is_binary = flags.contains(ColumnFlags::BINARY_FLAG) && charset == MYSQL_BINARY_CHARSET;
     match ct {
         ColumnType::MYSQL_TYPE_TINY => {
             if unsigned {
@@ -64,14 +68,14 @@ fn column_type_name(ct: ColumnType, flags: ColumnFlags) -> &'static str {
         | ColumnType::MYSQL_TYPE_TINY_BLOB
         | ColumnType::MYSQL_TYPE_MEDIUM_BLOB
         | ColumnType::MYSQL_TYPE_LONG_BLOB => {
-            if flags.contains(ColumnFlags::BINARY_FLAG) {
+            if is_binary {
                 "blob"
             } else {
                 "text"
             }
         }
         ColumnType::MYSQL_TYPE_VAR_STRING | ColumnType::MYSQL_TYPE_STRING => {
-            if flags.contains(ColumnFlags::BINARY_FLAG) {
+            if is_binary {
                 "varbinary"
             } else {
                 "varchar"
@@ -88,12 +92,24 @@ pub fn decode_row(row: Row) -> Vec<DbValue> {
     for idx in 0..columns.len() {
         let col = &columns[idx];
         let val = row.as_ref(idx).cloned().unwrap_or(Value::NULL);
-        result.push(decode_value(val, col.column_type(), col.flags(), col.column_length()));
+        result.push(decode_value(
+            val,
+            col.column_type(),
+            col.flags(),
+            col.column_length(),
+            col.character_set(),
+        ));
     }
     result
 }
 
-fn decode_value(val: Value, col_type: ColumnType, flags: ColumnFlags, col_len: u32) -> DbValue {
+fn decode_value(
+    val: Value,
+    col_type: ColumnType,
+    flags: ColumnFlags,
+    col_len: u32,
+    charset: u16,
+) -> DbValue {
     match val {
         Value::NULL => DbValue::Null,
         Value::Int(i) => {
@@ -150,7 +166,7 @@ fn decode_value(val: Value, col_type: ColumnType, flags: ColumnFlags, col_len: u
                 text: format!("{sign}{total_hours:02}:{mins:02}:{secs:02}"),
             }
         }
-        Value::Bytes(bytes) => decode_bytes_for_type(bytes, col_type, flags, col_len),
+        Value::Bytes(bytes) => decode_bytes_for_type(bytes, col_type, flags, col_len, charset),
     }
 }
 
@@ -159,9 +175,13 @@ fn decode_bytes_for_type(
     col_type: ColumnType,
     flags: ColumnFlags,
     col_len: u32,
+    charset: u16,
 ) -> DbValue {
     // Text protocol returns almost all values as UTF-8 bytes; parse into native DbValue types.
+    // Only charset 63 (`binary`) represents true binary columns; `_bin` collations like
+    // `utf8mb4_bin` also set BINARY_FLAG but contain text.
     let is_binary_charset = flags.contains(ColumnFlags::BINARY_FLAG)
+        && charset == MYSQL_BINARY_CHARSET
         && matches!(
             col_type,
             ColumnType::MYSQL_TYPE_BLOB
@@ -255,5 +275,45 @@ fn decode_bytes_for_type(
             value: s.to_string(),
         },
         _ => DbValue::Text(s.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distinguishes_binary_charset_from_bin_collations() {
+        let bin_flags = ColumnFlags::BINARY_FLAG;
+        let utf8mb4_bin_charset = 46; // utf8mb4_bin collation uses utf8mb4, not binary (63)
+
+        assert_eq!(
+            column_type_name(ColumnType::MYSQL_TYPE_VAR_STRING, bin_flags, utf8mb4_bin_charset),
+            "varchar"
+        );
+        assert_eq!(
+            column_type_name(ColumnType::MYSQL_TYPE_VAR_STRING, bin_flags, MYSQL_BINARY_CHARSET),
+            "varbinary"
+        );
+        assert_eq!(
+            decode_bytes_for_type(
+                b"Hello".to_vec(),
+                ColumnType::MYSQL_TYPE_VAR_STRING,
+                bin_flags,
+                255,
+                utf8mb4_bin_charset,
+            ),
+            DbValue::Text("Hello".into())
+        );
+        assert_eq!(
+            decode_bytes_for_type(
+                b"Hello".to_vec(),
+                ColumnType::MYSQL_TYPE_VAR_STRING,
+                bin_flags,
+                255,
+                MYSQL_BINARY_CHARSET,
+            ),
+            DbValue::Bytes(b"Hello".to_vec())
+        );
     }
 }

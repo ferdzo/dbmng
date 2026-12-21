@@ -76,7 +76,8 @@ impl DatabaseProvider for OracleProvider {
             tokio::task::spawn_blocking(move || -> DbResult<_> {
                 let conn = open_oracle_conn(&connect_str, &user, &password, timeout_secs)?;
                 if read_only {
-                    let _ = conn.execute("SET TRANSACTION READ ONLY", &[]);
+                    conn.execute("SET TRANSACTION READ ONLY", &[])
+                        .map_err(|e| DbError::ConnectionFailed(format!("Failed to enable read-only mode: {e}")))?;
                 }
                 let version = conn
                     .version()
@@ -110,6 +111,7 @@ impl DatabaseProvider for OracleProvider {
             server_version,
             db_name,
             current_schema: Arc::new(Mutex::new(current_schema)),
+            read_only,
             tx_state: Arc::new(Mutex::new(TransactionState::Idle)),
         }))
     }
@@ -151,6 +153,7 @@ pub struct OracleSession {
     server_version: String,
     pub(crate) db_name: String,
     pub(crate) current_schema: Arc<Mutex<String>>,
+    read_only: bool,
     tx_state: Arc<Mutex<TransactionState>>,
 }
 
@@ -203,13 +206,19 @@ impl DatabaseSession for OracleSession {
         sql: &str,
         options: QueryOptions,
     ) -> DbResult<QueryExecutionHandle> {
-        let sql_trimmed = sql.trim().trim_end_matches(';').trim().to_string();
+        let sql_trimmed = normalize_oracle_sql(sql);
         if sql_trimmed.is_empty() {
             return Err(DbError::query_message("Empty SQL statement"));
+        }
+        if self.read_only && !is_oracle_read_only_sql(&sql_trimmed) {
+            return Err(DbError::query_message(
+                "Connection is in read-only mode; write SQL statements are blocked.",
+            ));
         }
 
         let conn = self.conn.clone();
         let tx_state = self.tx_state.clone();
+        let read_only = self.read_only;
         let (tx, rx) = mpsc::channel(options.channel_capacity.max(4));
         let batch_size = options.batch_size.max(1);
         let max_rows = options.max_rows.unwrap_or(usize::MAX);
@@ -237,10 +246,11 @@ impl DatabaseSession for OracleSession {
                         }
                         let mut total = 0usize;
                         let mut batch = Vec::with_capacity(batch_size);
-                        for row_res in cursor {
-                            if total >= max_rows {
+                        let mut iter = cursor.into_iter();
+                        while total < max_rows {
+                            let Some(row_res) = iter.next() else {
                                 break;
-                            }
+                            };
                             match row_res {
                                 Ok(row) => {
                                     batch.push(decode_row(&row, &meta));
@@ -281,17 +291,26 @@ impl DatabaseSession for OracleSession {
                 match guard.execute(&sql_trimmed, &[]) {
                     Ok(res) => {
                         let affected = res.rows_affected();
+                        let first_kw = first_oracle_keyword(&sql_trimmed);
+                        let ended_tx = matches!(first_kw.as_deref(), Some("COMMIT" | "ROLLBACK"));
                         if let Ok(mut st) = tx_state.lock() {
-                            let upper = sql_trimmed.to_ascii_uppercase();
-                            if upper.starts_with("COMMIT") || upper.starts_with("ROLLBACK") {
+                            if ended_tx {
                                 *st = TransactionState::Idle;
-                            } else if upper.starts_with("INSERT")
-                                || upper.starts_with("UPDATE")
-                                || upper.starts_with("DELETE")
-                                || upper.starts_with("MERGE")
-                            {
+                            } else if matches!(
+                                first_kw.as_deref(),
+                                Some("INSERT" | "UPDATE" | "DELETE" | "MERGE")
+                            ) {
                                 *st = TransactionState::InTransaction;
                             }
+                        }
+                        if read_only
+                            && ended_tx
+                            && let Err(e) = guard.execute("SET TRANSACTION READ ONLY", &[])
+                        {
+                            let _ = tx.blocking_send(QueryEvent::Error(DbError::query_message(
+                                format!("Failed to re-apply read-only transaction: {e}"),
+                            )));
+                            return;
                         }
                         let _ = tx.blocking_send(QueryEvent::Complete {
                             rows_affected: Some(affected),
@@ -324,6 +343,7 @@ impl DatabaseSession for OracleSession {
     async fn commit_transaction(&self) -> DbResult<()> {
         let conn = self.conn.clone();
         let tx_state = self.tx_state.clone();
+        let read_only = self.read_only;
         tokio::task::spawn_blocking(move || {
             let guard = conn
                 .lock()
@@ -334,6 +354,15 @@ impl DatabaseSession for OracleSession {
             if let Ok(mut st) = tx_state.lock() {
                 *st = TransactionState::Idle;
             }
+            if read_only {
+                guard
+                    .execute("SET TRANSACTION READ ONLY", &[])
+                    .map_err(|e| {
+                        DbError::query_message(format!(
+                            "Failed to re-apply read-only transaction: {e}"
+                        ))
+                    })?;
+            }
             Ok(())
         })
         .await
@@ -343,6 +372,7 @@ impl DatabaseSession for OracleSession {
     async fn rollback_transaction(&self) -> DbResult<()> {
         let conn = self.conn.clone();
         let tx_state = self.tx_state.clone();
+        let read_only = self.read_only;
         tokio::task::spawn_blocking(move || {
             let guard = conn
                 .lock()
@@ -352,6 +382,15 @@ impl DatabaseSession for OracleSession {
                 .map_err(|e| DbError::query_message(e.to_string()))?;
             if let Ok(mut st) = tx_state.lock() {
                 *st = TransactionState::Idle;
+            }
+            if read_only {
+                guard
+                    .execute("SET TRANSACTION READ ONLY", &[])
+                    .map_err(|e| {
+                        DbError::query_message(format!(
+                            "Failed to re-apply read-only transaction: {e}"
+                        ))
+                    })?;
             }
             Ok(())
         })
@@ -424,20 +463,99 @@ pub(crate) fn build_connect_string(config: &ConnectionConfig) -> String {
         TlsMode::Disable => "",
         _ => "tcps://",
     };
-    format!("{scheme}{host}:{port}/{service}")
+    let host_formatted = if host.parse::<std::net::Ipv6Addr>().is_ok() {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
+    format!("{scheme}{host_formatted}:{port}/{service}")
+}
+
+fn skip_leading_ws_and_comments(mut s: &str) -> &str {
+    loop {
+        s = s.trim_start();
+        if let Some(rest) = s.strip_prefix("--") {
+            s = rest.split_once('\n').map(|(_, r)| r).unwrap_or("");
+        } else if let Some(rest) = s.strip_prefix("/*") {
+            match rest.split_once("*/") {
+                Some((_, r)) => s = r,
+                None => return "",
+            }
+        } else {
+            return s;
+        }
+    }
+}
+
+fn next_keyword(s: &str) -> Option<(String, &str)> {
+    let s = skip_leading_ws_and_comments(s);
+    let end = s
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(s.len());
+    if end == 0 {
+        return None;
+    }
+    Some((s[..end].to_ascii_uppercase(), &s[end..]))
+}
+
+fn first_oracle_keyword(sql: &str) -> Option<String> {
+    next_keyword(sql).map(|(kw, _)| kw)
+}
+
+/// Returns `true` when `sql` is a PL/SQL anonymous block or stored program unit
+/// whose trailing semicolon must be preserved for Oracle execution.
+pub(crate) fn is_plsql_block(sql: &str) -> bool {
+    let Some((first, mut rest)) = next_keyword(sql) else {
+        return false;
+    };
+    if matches!(first.as_str(), "BEGIN" | "DECLARE") {
+        return true;
+    }
+    if first != "CREATE" {
+        return false;
+    }
+    while let Some((kw, next)) = next_keyword(rest) {
+        rest = next;
+        match kw.as_str() {
+            "OR" => {
+                if let Some((rep, after)) = next_keyword(rest)
+                    && rep == "REPLACE"
+                {
+                    rest = after;
+                } else {
+                    return false;
+                }
+            }
+            "EDITIONABLE" | "NONEDITIONABLE" | "FORCE" => {}
+            "PROCEDURE" | "FUNCTION" | "TRIGGER" | "PACKAGE" | "TYPE" => return true,
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// Strip trailing `;` from plain SQL statements while preserving it on PL/SQL blocks.
+pub(crate) fn normalize_oracle_sql(sql: &str) -> String {
+    let trimmed = sql.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if is_plsql_block(trimmed) {
+        trimmed.to_string()
+    } else {
+        trimmed.trim_end_matches(';').trim().to_string()
+    }
+}
+
+fn is_oracle_read_only_sql(sql: &str) -> bool {
+    matches!(
+        first_oracle_keyword(sql).as_deref(),
+        Some("SELECT" | "WITH" | "EXPLAIN" | "COMMIT" | "ROLLBACK")
+    )
 }
 
 fn is_row_producing_oracle_sql(sql: &str) -> bool {
-    let mut s = sql.trim();
-    loop {
-        if let Some(rest) = s.strip_prefix("--") {
-            s = rest.split_once('\n').map(|(_, r)| r).unwrap_or("").trim();
-        } else if let Some(rest) = s.strip_prefix("/*") {
-            s = rest.split_once("*/").map(|(_, r)| r).unwrap_or("").trim();
-        } else {
-            break;
-        }
-    }
+    let s = skip_leading_ws_and_comments(sql);
     let first = s
         .trim_start_matches('(')
         .split_whitespace()
@@ -484,5 +602,51 @@ mod tests {
             build_connect_string(&cfg),
             "tcps://db.example.com:1521/ORCLPDB1"
         );
+
+        let mut ipv6_cfg = ConnectionConfig::new(
+            "Local IPv6 Oracle",
+            DatabaseEngine::Oracle,
+            "::1",
+            1521,
+            "system",
+            Some("FREEPDB1".into()),
+        );
+        assert_eq!(build_connect_string(&ipv6_cfg), "[::1]:1521/FREEPDB1");
+        ipv6_cfg.tls.mode = TlsMode::VerifyFull;
+        assert_eq!(
+            build_connect_string(&ipv6_cfg),
+            "tcps://[::1]:1521/FREEPDB1"
+        );
+    }
+
+    #[test]
+    fn oracle_plsql_semicolon_preservation() {
+        assert_eq!(
+            normalize_oracle_sql("  SELECT * FROM dual;  "),
+            "SELECT * FROM dual"
+        );
+        assert_eq!(
+            normalize_oracle_sql("BEGIN NULL; END;"),
+            "BEGIN NULL; END;"
+        );
+        assert_eq!(
+            normalize_oracle_sql("-- header\nDECLARE x NUMBER := 1; BEGIN NULL; END;"),
+            "-- header\nDECLARE x NUMBER := 1; BEGIN NULL; END;"
+        );
+        let proc_sql = "CREATE OR REPLACE PROCEDURE p AS BEGIN NULL; END;";
+        assert_eq!(normalize_oracle_sql(proc_sql), proc_sql);
+        let fn_sql = "CREATE FUNCTION f RETURN NUMBER IS BEGIN RETURN 1; END;";
+        assert_eq!(normalize_oracle_sql(fn_sql), fn_sql);
+        let trg_sql = "CREATE OR REPLACE TRIGGER t BEFORE INSERT ON tbl BEGIN NULL; END;";
+        assert_eq!(normalize_oracle_sql(trg_sql), trg_sql);
+        let pkg_sql = "CREATE OR REPLACE PACKAGE pkg AS PROCEDURE p; END pkg;";
+        assert_eq!(normalize_oracle_sql(pkg_sql), pkg_sql);
+        let typ_sql = "CREATE OR REPLACE TYPE my_t AS OBJECT (id NUMBER);";
+        assert_eq!(normalize_oracle_sql(typ_sql), typ_sql);
+
+        assert!(is_oracle_read_only_sql("SELECT 1 FROM dual"));
+        assert!(is_oracle_read_only_sql("COMMIT"));
+        assert!(!is_oracle_read_only_sql("DELETE FROM users"));
+        assert!(!is_oracle_read_only_sql("BEGIN DELETE FROM users; END;"));
     }
 }

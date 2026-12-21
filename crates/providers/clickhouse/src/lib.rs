@@ -63,12 +63,12 @@ struct ClickHouseCanceller {
 #[async_trait]
 impl QueryCanceller for ClickHouseCanceller {
     async fn cancel(&self) -> DbResult<()> {
-        let _ = self
-            .client
+        self.client
             .query("KILL QUERY WHERE query_id = ? SYNC")
             .bind(&self.query_id)
             .execute()
-            .await;
+            .await
+            .map_err(map_ch_error)?;
         Ok(())
     }
 }
@@ -76,6 +76,8 @@ impl QueryCanceller for ClickHouseCanceller {
 /// Persistent ClickHouse session backed by the official `clickhouse::Client`.
 pub struct ClickHouseSession {
     client: Client,
+    /// Separate client without `readonly=1` so `KILL QUERY` cancellation is not self-blocked.
+    cancel_client: Client,
     current_db: Arc<RwLock<String>>,
 }
 
@@ -324,11 +326,9 @@ impl DatabaseSession for ClickHouseSession {
         let max_rows = options.max_rows;
 
         let base_client = self.client_for_current_db().await;
-        let exec_client = base_client
-            .clone()
-            .with_header("X-ClickHouse-Query-Id", &query_id);
+        let exec_client = base_client.with_header("X-ClickHouse-Query-Id", &query_id);
         let canceller = Arc::new(ClickHouseCanceller {
-            client: base_client,
+            client: self.cancel_client.clone(),
             query_id,
         });
         let sql_owned = sql.trim().trim_end_matches(';').to_string();
@@ -409,16 +409,27 @@ impl ClickHouseProvider {
         Self
     }
 
-    fn build_client(
-        config: &ConnectionConfig,
-        credentials: &ConnectionCredentials,
-        initial_db: &str,
-    ) -> Client {
+    fn build_url(config: &ConnectionConfig) -> String {
         let scheme = match config.tls.mode {
             TlsMode::Disable => "http",
             _ => "https",
         };
-        let url = format!("{scheme}://{}:{}", config.host.trim(), config.port);
+        let raw_host = config.host.trim();
+        let host = if raw_host.parse::<std::net::Ipv6Addr>().is_ok() {
+            format!("[{raw_host}]")
+        } else {
+            raw_host.to_string()
+        };
+        format!("{scheme}://{host}:{}", config.port)
+    }
+
+    fn build_client(
+        config: &ConnectionConfig,
+        credentials: &ConnectionCredentials,
+        initial_db: &str,
+        read_only: bool,
+    ) -> Client {
+        let url = Self::build_url(config);
 
         let mut client = Client::default()
             .with_url(url)
@@ -434,7 +445,7 @@ impl ClickHouseProvider {
         {
             client = client.with_password(pwd);
         }
-        if config.read_only {
+        if read_only {
             client = client.with_setting("readonly", "1");
         }
         client
@@ -474,9 +485,15 @@ impl DatabaseProvider for ClickHouseProvider {
             .unwrap_or("default")
             .to_string();
 
-        let client = Self::build_client(config, credentials, &initial_db);
+        let client = Self::build_client(config, credentials, &initial_db, config.read_only);
+        let cancel_client = if config.read_only {
+            Self::build_client(config, credentials, &initial_db, false)
+        } else {
+            client.clone()
+        };
         let session = ClickHouseSession {
             client,
+            cancel_client,
             current_db: Arc::new(RwLock::new(initial_db)),
         };
         session.ping().await?;
@@ -524,6 +541,7 @@ mod tests {
             .with_url(format!("http://{addr}"))
             .with_compression(Compression::None);
         let session = ClickHouseSession {
+            cancel_client: client.clone(),
             client,
             current_db: Arc::new(RwLock::new("default".to_string())),
         };
@@ -560,5 +578,25 @@ mod tests {
         assert_eq!(rows.len(), 2, "must honor max_rows=2");
         assert_eq!(rows[0], vec![DbValue::UInt64(1), DbValue::Text("alpha".into())]);
         assert_eq!(rows[1], vec![DbValue::UInt64(2), DbValue::Text("beta".into())]);
+    }
+
+    #[test]
+    fn brackets_bare_ipv6_hosts() {
+        let mut cfg = ConnectionConfig::new(
+            "CH IPv6",
+            DatabaseEngine::ClickHouse,
+            "::1",
+            8123,
+            "default",
+            Some("default".into()),
+        );
+        assert_eq!(ClickHouseProvider::build_url(&cfg), "http://[::1]:8123");
+        cfg.tls.mode = TlsMode::Require;
+        assert_eq!(ClickHouseProvider::build_url(&cfg), "https://[::1]:8123");
+        cfg.host = "ch.example.com".into();
+        assert_eq!(
+            ClickHouseProvider::build_url(&cfg),
+            "https://ch.example.com:8123"
+        );
     }
 }

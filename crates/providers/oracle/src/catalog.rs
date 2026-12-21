@@ -29,7 +29,13 @@ fn with_catalog_conn<T>(
         *guard = Some(c);
     }
     let conn = guard.as_ref().expect("catalog connection initialized");
-    f(conn)
+    let res = f(conn);
+    if res.is_err()
+        && let Some(mut stale) = guard.take()
+    {
+        let _ = stale.close();
+    }
+    res
 }
 
 const SYSTEM_SCHEMAS: &[&str] = &[

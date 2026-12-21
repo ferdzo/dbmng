@@ -156,8 +156,8 @@ impl ConnectionModal {
             } else {
                 Some(ca_cert.trim().to_string())
             },
-            client_cert_path: None,
-            client_key_path: None,
+            client_cert_path: self.client_cert_path.clone(),
+            client_key_path: self.client_key_path.clone(),
         };
 
         let ssh_host = self.ssh_host_input.read(cx).value().trim().to_string();

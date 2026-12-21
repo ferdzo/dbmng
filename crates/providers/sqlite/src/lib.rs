@@ -58,22 +58,24 @@ fn resolve_sqlite_path(config: &ConnectionConfig) -> String {
         .to_string()
 }
 
-fn open_connection(path: &str, read_only: bool) -> DbResult<Connection> {
+fn open_connection(path: &str, read_only: bool, allow_create: bool) -> DbResult<Connection> {
     if path == ":memory:" {
         return Connection::open_in_memory().map_err(map_sqlite_err);
     }
-    let flags = if read_only {
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX
-    } else {
-        OpenFlags::SQLITE_OPEN_READ_WRITE
-            | OpenFlags::SQLITE_OPEN_CREATE
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX
-    };
-    if read_only && !Path::new(path).exists() {
+    if (read_only || !allow_create) && !Path::new(path).exists() {
         return Err(DbError::ConnectionFailed(format!(
             "SQLite database file does not exist: {path}"
         )));
     }
+    let flags = if read_only {
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX
+    } else if allow_create {
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_CREATE
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+    } else {
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX
+    };
     let conn = Connection::open_with_flags(path, flags).map_err(map_sqlite_err)?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
     Ok(conn)
@@ -283,28 +285,48 @@ impl CatalogProvider for SqliteSession {
                 let mut stmt = guard
                     .prepare(&format!("PRAGMA {quoted_db}.foreign_key_list({quoted_tbl})"))
                     .map_err(map_sqlite_err)?;
-                let rows = stmt
+                let mut fk_rows: Vec<(
+                    i64,
+                    i64,
+                    String,
+                    String,
+                    Option<String>,
+                    Option<String>,
+                    Option<String>,
+                )> = stmt
                     .query_map([], |row| {
-                        let id: i64 = row.get(0)?;
-                        let ref_table: String = row.get(2)?;
-                        let from_col: String = row.get(3)?;
-                        let to_col: Option<String> = row.get(4)?;
-                        let on_update: Option<String> = row.get(5).ok();
-                        let on_delete: Option<String> = row.get(6).ok();
-                        Ok(ForeignKeyInfo {
-                            name: format!("fk_{tbl}_{id}"),
-                            columns: vec![from_col],
-                            referenced_namespace: db.clone(),
-                            referenced_table: ref_table,
-                            referenced_columns: to_col.into_iter().collect(),
-                            on_delete,
-                            on_update,
-                        })
+                        Ok((
+                            row.get::<_, i64>(0)?,
+                            row.get::<_, i64>(1)?,
+                            row.get::<_, String>(2)?,
+                            row.get::<_, String>(3)?,
+                            row.get::<_, Option<String>>(4)?,
+                            row.get::<_, String>(5).ok(),
+                            row.get::<_, String>(6).ok(),
+                        ))
                     })
+                    .map_err(map_sqlite_err)?
+                    .collect::<Result<Vec<_>, _>>()
                     .map_err(map_sqlite_err)?;
-                for r in rows {
-                    foreign_keys.push(r.map_err(map_sqlite_err)?);
+                fk_rows.sort_by_key(|(id, seq, ..)| (*id, *seq));
+                let mut grouped: std::collections::BTreeMap<i64, ForeignKeyInfo> =
+                    std::collections::BTreeMap::new();
+                for (id, _seq, ref_table, from_col, to_col, on_update, on_delete) in fk_rows {
+                    let entry = grouped.entry(id).or_insert_with(|| ForeignKeyInfo {
+                        name: format!("fk_{tbl}_{id}"),
+                        columns: Vec::new(),
+                        referenced_namespace: db.clone(),
+                        referenced_table: ref_table,
+                        referenced_columns: Vec::new(),
+                        on_delete,
+                        on_update,
+                    });
+                    entry.columns.push(from_col);
+                    if let Some(tc) = to_col {
+                        entry.referenced_columns.push(tc);
+                    }
                 }
+                foreign_keys.extend(grouped.into_values());
             }
 
             let mut ddl_parts: Vec<String> = Vec::new();
@@ -484,62 +506,133 @@ impl DatabaseSession for SqliteSession {
                             }
                         }
                     } else {
-                        let cols: Vec<ColumnMeta> = (0..col_count)
-                            .map(|i| ColumnMeta {
-                                name: stmt.column_name(i).unwrap_or("column").to_string(),
-                                native_type: "TEXT".into(),
-                                nullable: Some(true),
-                                ordinal: i,
-                            })
+                        let col_names: Vec<String> = (0..col_count)
+                            .map(|i| stmt.column_name(i).unwrap_or("column").to_string())
                             .collect();
-                        if tx.blocking_send(QueryEvent::Columns(cols)).is_err() {
-                            return;
-                        }
 
                         match stmt.query([]) {
                             Ok(mut rows) => {
                                 let mut batch = Vec::with_capacity(batch_size);
                                 let mut total_rows = 0usize;
+                                let mut cols_emitted = false;
 
-                                loop {
-                                    match rows.next() {
-                                        Ok(Some(row)) => {
-                                            let mut decoded = Vec::with_capacity(col_count);
-                                            for i in 0..col_count {
-                                                let val = row
-                                                    .get_ref(i)
-                                                    .map(decode_value)
-                                                    .unwrap_or(DbValue::Null);
-                                                decoded.push(val);
-                                            }
-                                            batch.push(decoded);
-                                            total_rows += 1;
+                                if options.max_rows == Some(0) {
+                                    let cols: Vec<ColumnMeta> = (0..col_count)
+                                        .map(|i| ColumnMeta {
+                                            name: col_names[i].clone(),
+                                            native_type: "TEXT".into(),
+                                            nullable: Some(true),
+                                            ordinal: i,
+                                        })
+                                        .collect();
+                                    if tx.blocking_send(QueryEvent::Columns(cols)).is_err() {
+                                        return;
+                                    }
+                                    cols_emitted = true;
+                                }
 
-                                            if batch.len() >= batch_size {
-                                                let to_send = std::mem::replace(
-                                                    &mut batch,
-                                                    Vec::with_capacity(batch_size),
-                                                );
-                                                if tx
-                                                    .blocking_send(QueryEvent::RowsBatch(to_send))
-                                                    .is_err()
+                                if options.max_rows != Some(0) {
+                                    loop {
+                                        match rows.next() {
+                                            Ok(Some(row)) => {
+                                                let mut decoded = Vec::with_capacity(col_count);
+                                                let mut inferred_types = if !cols_emitted {
+                                                    Some(Vec::with_capacity(col_count))
+                                                } else {
+                                                    None
+                                                };
+                                                for i in 0..col_count {
+                                                    let val = match row.get_ref(i) {
+                                                        Ok(vref) => {
+                                                            if let Some(ref mut types) =
+                                                                inferred_types
+                                                            {
+                                                                types.push(match vref {
+                                                                    ValueRef::Integer(_) => {
+                                                                        "INTEGER"
+                                                                    }
+                                                                    ValueRef::Real(_) => "REAL",
+                                                                    ValueRef::Blob(_) => "BLOB",
+                                                                    ValueRef::Text(_)
+                                                                    | ValueRef::Null => "TEXT",
+                                                                });
+                                                            }
+                                                            decode_value(vref)
+                                                        }
+                                                        Err(_) => {
+                                                            if let Some(ref mut types) =
+                                                                inferred_types
+                                                            {
+                                                                types.push("TEXT");
+                                                            }
+                                                            DbValue::Null
+                                                        }
+                                                    };
+                                                    decoded.push(val);
+                                                }
+                                                if let Some(types) = inferred_types {
+                                                    let cols: Vec<ColumnMeta> = (0..col_count)
+                                                        .map(|i| ColumnMeta {
+                                                            name: col_names[i].clone(),
+                                                            native_type: types[i].to_string(),
+                                                            nullable: Some(true),
+                                                            ordinal: i,
+                                                        })
+                                                        .collect();
+                                                    if tx
+                                                        .blocking_send(QueryEvent::Columns(cols))
+                                                        .is_err()
+                                                    {
+                                                        return;
+                                                    }
+                                                    cols_emitted = true;
+                                                }
+                                                batch.push(decoded);
+                                                total_rows += 1;
+
+                                                if batch.len() >= batch_size {
+                                                    let to_send = std::mem::replace(
+                                                        &mut batch,
+                                                        Vec::with_capacity(batch_size),
+                                                    );
+                                                    if tx
+                                                        .blocking_send(QueryEvent::RowsBatch(
+                                                            to_send,
+                                                        ))
+                                                        .is_err()
+                                                    {
+                                                        return;
+                                                    }
+                                                }
+
+                                                if let Some(limit) = options.max_rows
+                                                    && total_rows >= limit
                                                 {
-                                                    return;
+                                                    break;
                                                 }
                                             }
-
-                                            if let Some(limit) = options.max_rows
-                                                && total_rows >= limit
-                                            {
-                                                break;
+                                            Ok(None) => break,
+                                            Err(e) => {
+                                                let _ = tx.blocking_send(QueryEvent::Error(
+                                                    map_sqlite_err(e),
+                                                ));
+                                                return;
                                             }
                                         }
-                                        Ok(None) => break,
-                                        Err(e) => {
-                                            let _ = tx
-                                                .blocking_send(QueryEvent::Error(map_sqlite_err(e)));
-                                            return;
-                                        }
+                                    }
+                                }
+
+                                if !cols_emitted {
+                                    let cols: Vec<ColumnMeta> = (0..col_count)
+                                        .map(|i| ColumnMeta {
+                                            name: col_names[i].clone(),
+                                            native_type: "TEXT".into(),
+                                            nullable: Some(true),
+                                            ordinal: i,
+                                        })
+                                        .collect();
+                                    if tx.blocking_send(QueryEvent::Columns(cols)).is_err() {
+                                        return;
                                     }
                                 }
 
@@ -667,7 +760,7 @@ impl DatabaseProvider for SqliteProvider {
         let path = resolve_sqlite_path(config);
         let read_only = config.read_only;
         tokio::task::spawn_blocking(move || {
-            let conn = open_connection(&path, read_only)?;
+            let conn = open_connection(&path, read_only, false)?;
             let version: String = conn
                 .query_row("SELECT sqlite_version()", [], |r| r.get(0))
                 .map_err(map_sqlite_err)?;
@@ -685,7 +778,8 @@ impl DatabaseProvider for SqliteProvider {
         let path = resolve_sqlite_path(config);
         let read_only = config.read_only;
         let path_clone = path.clone();
-        let conn = tokio::task::spawn_blocking(move || open_connection(&path_clone, read_only))
+        let conn =
+            tokio::task::spawn_blocking(move || open_connection(&path_clone, read_only, true))
             .await
             .map_err(|e| DbError::ConnectionFailed(e.to_string()))??;
         Ok(Arc::new(SqliteSession {
@@ -837,5 +931,114 @@ mod tests {
             }
         }
         assert_eq!(count, Some(DbValue::Int64(0)));
+    }
+
+    #[tokio::test]
+    async fn sqlite_test_connection_does_not_create_missing_file() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let missing = std::env::temp_dir().join(format!(
+            "dbmng_nonexistent_test_{}_{}.sqlite",
+            std::process::id(),
+            nanos
+        ));
+        assert!(!missing.exists());
+        let cfg = ConnectionConfig::new(
+            "Missing",
+            DatabaseEngine::Sqlite,
+            "",
+            0,
+            "",
+            Some(missing.to_string_lossy().into_owned()),
+        );
+        let provider = SqliteProvider::new();
+        let res = provider
+            .test_connection(&cfg, &ConnectionCredentials::default())
+            .await;
+        assert!(res.is_err());
+        assert!(
+            !missing.exists(),
+            "test_connection must not create missing SQLite files"
+        );
+    }
+
+    #[tokio::test]
+    async fn sqlite_composite_fk_grouping_and_declared_column_types() {
+        let provider = SqliteProvider::new();
+        let session = provider
+            .connect(&mem_config(), &ConnectionCredentials::default())
+            .await
+            .unwrap();
+
+        let ddl = "CREATE TABLE parent (a INTEGER NOT NULL, b TEXT NOT NULL, PRIMARY KEY (a, b)); \
+                   CREATE TABLE child (id INTEGER PRIMARY KEY, pa INTEGER, pb TEXT, amount REAL, payload BLOB, \
+                       FOREIGN KEY (pa, pb) REFERENCES parent (a, b) ON DELETE CASCADE); \
+                   INSERT INTO parent VALUES (1, 'x'); \
+                   INSERT INTO child VALUES (10, 1, 'x', 9.5, X'CAFE');";
+        let mut h = session
+            .execute_query(ddl, QueryOptions::default())
+            .await
+            .unwrap();
+        while let Some(ev) = h.events.recv().await {
+            if let QueryEvent::Error(e) = ev {
+                panic!("DDL failed: {e}");
+            }
+        }
+
+        let details = session
+            .get_table_details("main", "main", "child")
+            .await
+            .unwrap();
+        assert_eq!(
+            details.foreign_keys.len(),
+            1,
+            "composite FK must be grouped into a single ForeignKeyInfo"
+        );
+        let fk = &details.foreign_keys[0];
+        assert_eq!(fk.columns, vec!["pa", "pb"]);
+        assert_eq!(fk.referenced_table, "parent");
+        assert_eq!(fk.referenced_columns, vec!["a", "b"]);
+        assert_eq!(fk.on_delete.as_deref(), Some("CASCADE"));
+
+        // Declared column types on table query
+        let mut h = session
+            .execute_query(
+                "SELECT id, pb, amount, payload FROM child",
+                QueryOptions::default(),
+            )
+            .await
+            .unwrap();
+        let mut cols = Vec::new();
+        while let Some(ev) = h.events.recv().await {
+            if let QueryEvent::Columns(c) = ev {
+                cols = c;
+            }
+        }
+        assert_eq!(cols.len(), 4);
+        assert_eq!(cols[0].native_type, "INTEGER");
+        assert_eq!(cols[1].native_type, "TEXT");
+        assert_eq!(cols[2].native_type, "REAL");
+        assert_eq!(cols[3].native_type, "BLOB");
+
+        // Runtime fallback types on computed expressions
+        let mut h = session
+            .execute_query(
+                "SELECT 42 AS n, 3.14 AS r, 'hi' AS s, X'AA' AS b",
+                QueryOptions::default(),
+            )
+            .await
+            .unwrap();
+        let mut expr_cols = Vec::new();
+        while let Some(ev) = h.events.recv().await {
+            if let QueryEvent::Columns(c) = ev {
+                expr_cols = c;
+            }
+        }
+        assert_eq!(expr_cols[0].native_type, "INTEGER");
+        assert_eq!(expr_cols[1].native_type, "REAL");
+        assert_eq!(expr_cols[2].native_type, "TEXT");
+        assert_eq!(expr_cols[3].native_type, "BLOB");
     }
 }
