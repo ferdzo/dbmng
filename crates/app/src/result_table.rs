@@ -1,4 +1,4 @@
-use dbmng_database::DbValue;
+use dbmng_database::{DatabaseEngine, DbValue};
 use dbmng_result_engine::{ResultBuffer, SortDirection};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableState};
@@ -7,32 +7,71 @@ use gpui_kit::*;
 
 use crate::theme::GraphitePalette;
 
-/// Bounded `io::Write` adapter that stops `serde_json::to_writer` as soon as
-/// `max_chars` characters have been captured, avoiding full-blob serialization on scroll frames.
+/// Bounded `io::Write` adapter that buffers raw bytes up to `max_bytes + 4`
+/// before decoding UTF-8 once, preventing corruption of multi-byte characters
+/// split across `serde_json::to_writer` chunk boundaries.
 struct LimitedInlineWriter {
-    buf: String,
-    chars: usize,
-    max_chars: usize,
+    bytes: Vec<u8>,
+    max_bytes: usize,
     truncated: bool,
+}
+
+impl LimitedInlineWriter {
+    fn new(max_bytes: usize) -> Self {
+        Self {
+            bytes: Vec::with_capacity(max_bytes.saturating_add(4)),
+            max_bytes,
+            truncated: false,
+        }
+    }
+
+    fn into_inline_string(self, max_chars: usize) -> String {
+        let valid_len = match std::str::from_utf8(&self.bytes) {
+            Ok(_) => self.bytes.len(),
+            Err(e) => e.valid_up_to(),
+        };
+        let valid_str = std::str::from_utf8(&self.bytes[..valid_len]).unwrap_or("");
+        let mut out = String::with_capacity(valid_str.len() + 4);
+        let mut count = 0usize;
+        let mut char_truncated = false;
+        for ch in valid_str.chars() {
+            if count >= max_chars {
+                char_truncated = true;
+                break;
+            }
+            match ch {
+                '\r' => continue,
+                '\n' => out.push_str(" ↵ "),
+                c => out.push(c),
+            }
+            count += 1;
+        }
+        if self.truncated || char_truncated || valid_len < self.bytes.len() {
+            out.push('…');
+        }
+        out
+    }
 }
 
 impl std::io::Write for LimitedInlineWriter {
     fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-        let s = String::from_utf8_lossy(data);
-        for ch in s.chars() {
-            if self.chars >= self.max_chars {
-                self.truncated = true;
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::WriteZero,
-                    "limit reached",
-                ));
-            }
-            match ch {
-                '\r' => continue,
-                '\n' => self.buf.push_str(" ↵ "),
-                c => self.buf.push(c),
-            }
-            self.chars += 1;
+        let cap = self.max_bytes.saturating_add(4);
+        let remaining = cap.saturating_sub(self.bytes.len());
+        if remaining == 0 {
+            self.truncated = true;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "limit reached",
+            ));
+        }
+        let take = data.len().min(remaining);
+        self.bytes.extend_from_slice(&data[..take]);
+        if take < data.len() {
+            self.truncated = true;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "limit reached",
+            ));
         }
         Ok(data.len())
     }
@@ -67,17 +106,9 @@ fn format_inline_cell(value: &DbValue, max_chars: usize) -> String {
         DbValue::Null => "NULL".to_string(),
         DbValue::Text(s) => truncate_inline(s),
         DbValue::Json(v) => {
-            let mut w = LimitedInlineWriter {
-                buf: String::with_capacity(max_chars + 4),
-                chars: 0,
-                max_chars,
-                truncated: false,
-            };
+            let mut w = LimitedInlineWriter::new(max_chars.saturating_mul(4));
             let _ = serde_json::to_writer(&mut w, v);
-            if w.truncated {
-                w.buf.push('…');
-            }
-            w.buf
+            w.into_inline_string(max_chars)
         }
         DbValue::Bytes(b) => {
             let preview_bytes = b.len().min(32);
@@ -120,6 +151,8 @@ pub fn try_pretty_json(val: &DbValue) -> Option<String> {
 pub struct ResultTableDelegate {
     pub buffer: ResultBuffer,
     pub palette: GraphitePalette,
+    pub engine: DatabaseEngine,
+    pub table_name: Option<String>,
     columns: Vec<Column>,
 }
 
@@ -128,13 +161,34 @@ impl ResultTableDelegate {
         let mut delegate = Self {
             buffer,
             palette,
+            engine: DatabaseEngine::Postgres,
+            table_name: None,
             columns: Vec::new(),
         };
         delegate.rebuild_columns();
         delegate
     }
 
+    /// Sets the SQL dialect and target table name used by "Copy Row (SQL INSERT)".
+    #[allow(dead_code)]
+    pub fn set_sql_context(&mut self, engine: DatabaseEngine, table_name: Option<String>) {
+        self.engine = engine;
+        self.table_name = table_name;
+    }
+
     pub fn rebuild_columns(&mut self) {
+        let same_schema = self.columns.len() == self.buffer.columns.len() + 1
+            && self
+                .buffer
+                .columns
+                .iter()
+                .enumerate()
+                .all(|(i, c)| {
+                    self.columns
+                        .get(i + 1)
+                        .is_some_and(|existing| existing.name.as_ref() == c.name.as_str())
+                });
+
         let mut cols = Vec::with_capacity(self.buffer.columns.len() + 1);
         // Fixed left row-number gutter
         cols.push(
@@ -160,20 +214,24 @@ impl ResultTableDelegate {
         };
 
         for (c_idx, col) in self.buffer.columns.iter().enumerate() {
-            let mut max_chars = col.name.chars().count().max(col.native_type.chars().count());
-            for r in 0..sample_count {
-                if let Some(val) = self
-                    .buffer
-                    .visible_row(page.start + r)
-                    .and_then(|row| row.get(c_idx))
-                {
-                    let len = format_inline_cell(val, 140).chars().count();
-                    if len > max_chars {
-                        max_chars = len;
+            let width = if same_schema {
+                self.columns[c_idx + 1].width
+            } else {
+                let mut max_chars = col.name.chars().count().max(col.native_type.chars().count());
+                for r in 0..sample_count {
+                    if let Some(val) = self
+                        .buffer
+                        .visible_row(page.start + r)
+                        .and_then(|row| row.get(c_idx))
+                    {
+                        let len = format_inline_cell(val, 140).chars().count();
+                        if len > max_chars {
+                            max_chars = len;
+                        }
                     }
                 }
-            }
-            let width = ((max_chars as f32) * 7.8 + 32.0).clamp(92.0, default_max_width);
+                px(((max_chars as f32) * 7.8 + 32.0).clamp(92.0, default_max_width))
+            };
 
             let sort = if self.buffer.sort_column == Some(c_idx) {
                 match self.buffer.sort_direction {
@@ -232,16 +290,8 @@ impl TableDelegate for ResultTableDelegate {
         let data_col = col_ix - 1;
         match sort {
             ColumnSort::Default => self.buffer.clear_sort(),
-            ColumnSort::Ascending => {
-                self.buffer.sort_column = Some(data_col);
-                self.buffer.sort_direction = SortDirection::Desc; // toggle flips to Asc
-                self.buffer.toggle_sort(data_col);
-            }
-            ColumnSort::Descending => {
-                self.buffer.sort_column = Some(data_col);
-                self.buffer.sort_direction = SortDirection::Asc; // toggle flips to Desc
-                self.buffer.toggle_sort(data_col);
-            }
+            ColumnSort::Ascending => self.buffer.set_sort(data_col, SortDirection::Asc),
+            ColumnSort::Descending => self.buffer.set_sort(data_col, SortDirection::Desc),
         }
         self.rebuild_columns();
         cx.notify();
@@ -384,7 +434,15 @@ impl TableDelegate for ResultTableDelegate {
         cx: &mut Context<TableState<Self>>,
     ) -> PopupMenu {
         let visible_idx = self.visible_row_index(row_ix);
-        let selected_col = cx.entity().read(cx).selected_cell().map(|(_, c)| c);
+        // `TableDelegate::context_menu` only receives `row_ix` in gpui-component 0.12.
+        // Prefer `TableState::right_clicked_cell()` when available, falling back to `selected_cell()`.
+        let selected_col = {
+            let table = cx.entity().read(cx);
+            table
+                .right_clicked_cell()
+                .map(|(_, c)| c)
+                .or_else(|| table.selected_cell().map(|(_, c)| c))
+        };
 
         let mut m = menu;
 
@@ -424,11 +482,11 @@ impl TableDelegate for ResultTableDelegate {
                 cx.write_to_clipboard(ClipboardItem::new_string(json_str.clone()));
             }));
         }
-        if let Some(sql_str) = self.buffer.format_row_sql_insert(
-            visible_idx,
-            "table_name",
-            dbmng_database::DatabaseEngine::Postgres,
-        ) {
+        let table_name = self.table_name.as_deref().unwrap_or("table_name");
+        if let Some(sql_str) =
+            self.buffer
+                .format_row_sql_insert(visible_idx, table_name, self.engine)
+        {
             m = m.item(PopupMenuItem::new("Copy Row (SQL INSERT)").on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(sql_str.clone()));
             }));
@@ -444,5 +502,38 @@ impl TableDelegate for ResultTableDelegate {
             }));
         }
         m
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LimitedInlineWriter;
+    use std::io::Write;
+
+    #[test]
+    fn limited_inline_writer_preserves_split_multibyte_utf8() {
+        let mut w = LimitedInlineWriter::new(16);
+        let euro = "€".as_bytes(); // 3 bytes: E2 82 AC
+        let rocket = "🚀".as_bytes(); // 4 bytes: F0 9F 9A 80
+        w.write_all(b"\"").unwrap();
+        // Split every multi-byte character across separate write calls
+        w.write_all(&euro[..1]).unwrap();
+        w.write_all(&euro[1..]).unwrap();
+        w.write_all(&rocket[..2]).unwrap();
+        w.write_all(&rocket[2..]).unwrap();
+        w.write_all(b"\"").unwrap();
+        let out = w.into_inline_string(16);
+        assert_eq!(out, "\"€🚀\"");
+        assert!(!out.contains('\u{FFFD}'));
+    }
+
+    #[test]
+    fn limited_inline_writer_truncates_on_valid_utf8_boundary() {
+        let mut w = LimitedInlineWriter::new(2); // cap = 6 bytes
+        // 1 ASCII byte + 1 4-byte emoji (5 bytes) + partial 4-byte emoji (1 byte written before cap)
+        let _ = w.write(b"a\xF0\x9F\x9A\x80\xF0\x9F\x9A\x80");
+        let out = w.into_inline_string(10);
+        assert_eq!(out, "a🚀…");
+        assert!(!out.contains('\u{FFFD}'));
     }
 }

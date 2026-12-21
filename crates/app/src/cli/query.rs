@@ -4,11 +4,12 @@ use std::sync::Arc;
 
 use dbmng_core::{ExecutionEvent, ExecutionOptions};
 use dbmng_database::{ColumnMeta, QueryEvent, QueryOptions};
-use serde_json::Value;
 
 use super::format::{format_cli_value, format_csv_value, print_table, row_to_json, OutputFormat};
 use super::print_help;
 use super::util::{next_arg, with_session};
+
+const MAX_TABLE_ROWS: usize = 100_000;
 
 pub fn run(args: &[String]) -> ExitCode {
     let mut connection: Option<String> = None;
@@ -200,18 +201,23 @@ pub fn run(args: &[String]) -> ExitCode {
         let mut exit_code = ExitCode::SUCCESS;
         let mut columns: Vec<ColumnMeta> = Vec::new();
         let mut table_rows: Vec<Vec<String>> = Vec::new();
-        let mut json_rows: Vec<Value> = Vec::new();
         let mut csv_writer: Option<csv::Writer<io::Stdout>> = None;
         let mut stmt_has_columns = false;
+        let mut json_started = false;
+        let mut json_has_row = false;
+        let mut broken_pipe = false;
+        let mut table_truncated = false;
 
-        while let Some(ev) = stream.events.recv().await {
+        'events: while let Some(ev) = stream.events.recv().await {
             match ev {
                 ExecutionEvent::StatementStarted { .. } => {
                     columns.clear();
                     table_rows.clear();
-                    json_rows.clear();
                     csv_writer = None;
                     stmt_has_columns = false;
+                    json_started = false;
+                    json_has_row = false;
+                    table_truncated = false;
                 }
                 ExecutionEvent::Query(QueryEvent::Columns(cols)) => {
                     stmt_has_columns = !cols.is_empty();
@@ -219,13 +225,28 @@ pub fn run(args: &[String]) -> ExitCode {
                     if format == OutputFormat::Csv && stmt_has_columns {
                         let mut wtr = csv::Writer::from_writer(io::stdout());
                         let header: Vec<&str> = columns.iter().map(|c| c.name.as_str()).collect();
-                        let _ = wtr.write_record(&header);
+                        if wtr.write_record(&header).is_err() || wtr.flush().is_err() {
+                            broken_pipe = true;
+                            break 'events;
+                        }
                         csv_writer = Some(wtr);
+                    } else if format == OutputFormat::Json && stmt_has_columns {
+                        let mut out = io::stdout().lock();
+                        if out.write_all(b"[").is_err() || out.flush().is_err() {
+                            broken_pipe = true;
+                            break 'events;
+                        }
+                        json_started = true;
+                        json_has_row = false;
                     }
                 }
                 ExecutionEvent::Query(QueryEvent::RowsBatch(batch)) => match format {
                     OutputFormat::Table => {
                         for row in batch {
+                            if table_rows.len() >= MAX_TABLE_ROWS {
+                                table_truncated = true;
+                                break 'events;
+                            }
                             table_rows.push(row.iter().map(format_cli_value).collect());
                         }
                     }
@@ -235,8 +256,13 @@ pub fn run(args: &[String]) -> ExitCode {
                                 let cells: Vec<String> =
                                     row.iter().map(format_csv_value).collect();
                                 if wtr.write_record(&cells).is_err() {
-                                    break;
+                                    broken_pipe = true;
+                                    break 'events;
                                 }
+                            }
+                            if wtr.flush().is_err() {
+                                broken_pipe = true;
+                                break 'events;
                             }
                         }
                     }
@@ -247,14 +273,37 @@ pub fn run(args: &[String]) -> ExitCode {
                             if serde_json::to_writer(&mut out, &obj).is_err()
                                 || out.write_all(b"\n").is_err()
                             {
-                                break;
+                                broken_pipe = true;
+                                break 'events;
                             }
                         }
-                        let _ = out.flush();
+                        if out.flush().is_err() {
+                            broken_pipe = true;
+                            break 'events;
+                        }
                     }
                     OutputFormat::Json => {
-                        for row in batch {
-                            json_rows.push(row_to_json(&columns, &row));
+                        if json_started {
+                            let mut out = BufWriter::new(io::stdout().lock());
+                            for row in batch {
+                                let obj = row_to_json(&columns, &row);
+                                let sep = if json_has_row {
+                                    b",\n  ".as_slice()
+                                } else {
+                                    b"\n  ".as_slice()
+                                };
+                                if out.write_all(sep).is_err()
+                                    || serde_json::to_writer(&mut out, &obj).is_err()
+                                {
+                                    broken_pipe = true;
+                                    break 'events;
+                                }
+                                json_has_row = true;
+                            }
+                            if out.flush().is_err() {
+                                broken_pipe = true;
+                                break 'events;
+                            }
                         }
                     }
                 },
@@ -277,15 +326,24 @@ pub fn run(args: &[String]) -> ExitCode {
                                 print_table(&headers, &table_rows);
                             }
                             OutputFormat::Csv => {
-                                if let Some(mut wtr) = csv_writer.take() {
-                                    let _ = wtr.flush();
+                                if let Some(mut wtr) = csv_writer.take()
+                                    && wtr.flush().is_err()
+                                {
+                                    broken_pipe = true;
+                                    break 'events;
                                 }
                             }
-                            OutputFormat::Json if stmt_has_columns => {
-                                println!(
-                                    "{}",
-                                    serde_json::to_string_pretty(&json_rows).unwrap_or_default()
-                                );
+                            OutputFormat::Json if json_started => {
+                                let mut out = io::stdout().lock();
+                                let trailer = if json_has_row { "\n]\n" } else { "]\n" };
+                                if out.write_all(trailer.as_bytes()).is_err()
+                                    || out.flush().is_err()
+                                {
+                                    broken_pipe = true;
+                                    break 'events;
+                                }
+                                json_started = false;
+                                json_has_row = false;
                             }
                             _ => {}
                         }
@@ -302,6 +360,20 @@ pub fn run(args: &[String]) -> ExitCode {
                 }
                 _ => {}
             }
+        }
+
+        // Drop stream early to trigger ExecutionStream::Drop cancellation and
+        // cancel server-side execution cleanly on broken pipe or table cap.
+        if broken_pipe || table_truncated {
+            drop(stream);
+            let _ = core.cancel(exec_id).await;
+        }
+        if table_truncated && stmt_has_columns {
+            let headers: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
+            print_table(&headers, &table_rows);
+            eprintln!(
+                "warning: table output capped at {MAX_TABLE_ROWS} rows; use --limit or -f csv / -f jsonl to stream all rows"
+            );
         }
 
         ctrl_c_task.abort();

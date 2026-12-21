@@ -142,7 +142,10 @@ pub fn complete(
     engine: DatabaseEngine,
     catalog: Option<&CatalogCache>,
 ) -> Vec<CompletionItem> {
-    let clamped = cursor_offset.min(sql.len());
+    let mut clamped = cursor_offset.min(sql.len());
+    while clamped > 0 && !sql.is_char_boundary(clamped) {
+        clamped -= 1;
+    }
     let before_cursor = &sql[..clamped];
 
     // Extract current identifier prefix and optional qualifier before `.`
@@ -536,5 +539,19 @@ fn push_if_matches(
     }
     if seen.insert((label_lower, item.kind.badge())) {
         out.push(item);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn complete_handles_mid_multibyte_cursor_offset_without_panic() {
+        let sql = "SELECT 'café🚀' FROM users WHERE id = 1";
+        let emoji_start = sql.find('🚀').unwrap();
+        for offset in emoji_start..=(emoji_start + '🚀'.len_utf8()) {
+            let _ = complete(sql, offset, DatabaseEngine::Postgres, None);
+        }
     }
 }

@@ -47,12 +47,23 @@ impl SqlCompletionProvider {
     }
 }
 
+fn clamp_char_boundary(s: &str, offset: usize) -> usize {
+    let mut clamped = offset.min(s.len());
+    while clamped > 0 && !s.is_char_boundary(clamped) {
+        clamped -= 1;
+    }
+    clamped
+}
+
 /// Find the byte offset where the identifier prefix currently being typed starts.
 fn prefix_start_offset(sql: &str, cursor_offset: usize) -> usize {
-    let clamped = cursor_offset.min(sql.len());
+    let clamped = clamp_char_boundary(sql, cursor_offset);
     let bytes = sql.as_bytes();
     let mut i = clamped;
     while i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_') {
+        i -= 1;
+    }
+    while i > 0 && !sql.is_char_boundary(i) {
         i -= 1;
     }
     i
@@ -68,7 +79,7 @@ impl CompletionProvider for SqlCompletionProvider {
         _cx: &mut App,
     ) -> Task<Result<CompletionResponse>> {
         let sql = text.to_string();
-        let clamped_end = offset.min(sql.len());
+        let clamped_end = clamp_char_boundary(&sql, offset);
         let prefix_start = prefix_start_offset(&sql, clamped_end);
 
         let start_pos = text.offset_to_position(prefix_start);
@@ -125,5 +136,20 @@ impl CompletionProvider for SqlCompletionProvider {
                 .last()
                 .map(|c| c.is_ascii_alphanumeric() || c == '_')
                 .unwrap_or(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prefix_start_offset_clamps_mid_multibyte_char() {
+        let sql = "SELECT '🚀' us";
+        let emoji_start = sql.find('🚀').unwrap();
+        let mid_emoji = emoji_start + 2;
+        assert!(sql.is_char_boundary(prefix_start_offset(sql, mid_emoji)));
+        assert_eq!(prefix_start_offset(sql, mid_emoji), emoji_start);
+        assert_eq!(prefix_start_offset(sql, sql.len()), sql.len() - 2);
     }
 }

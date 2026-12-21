@@ -63,13 +63,25 @@ pub fn db_value_to_json(val: &DbValue) -> serde_json::Value {
 }
 
 /// Format a single `DbValue` for CSV output (empty string for NULL, full hex for Bytes,
-/// JSON for arrays).
+/// JSON for arrays). Neutralizes spreadsheet formula injection for string values without
+/// altering genuine numeric types.
 pub fn db_value_to_csv_cell(val: &DbValue) -> String {
     match val {
         DbValue::Null => String::new(),
         DbValue::Bytes(bytes) => format!("0x{}", encode_hex(bytes)),
         DbValue::Array(_) => serde_json::to_string(&db_value_to_json(val)).unwrap_or_default(),
+        DbValue::Text(_) | DbValue::Enum { .. } | DbValue::Custom { .. } => {
+            neutralize_csv_formula(val.to_display_string())
+        }
         other => other.to_display_string(),
+    }
+}
+
+fn neutralize_csv_formula(cell: String) -> String {
+    if cell.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        format!("'{cell}")
+    } else {
+        cell
     }
 }
 
@@ -106,8 +118,20 @@ pub fn db_value_to_sql_literal(val: &DbValue, engine: DatabaseEngine) -> String 
         DbValue::Int32(n) => n.to_string(),
         DbValue::Int64(n) => n.to_string(),
         DbValue::UInt64(n) => n.to_string(),
-        DbValue::Float32(f) if f.is_finite() => f.to_string(),
-        DbValue::Float64(f) if f.is_finite() => f.to_string(),
+        DbValue::Float32(f) => {
+            if f.is_finite() {
+                f.to_string()
+            } else {
+                "NULL".to_string()
+            }
+        }
+        DbValue::Float64(f) => {
+            if f.is_finite() {
+                f.to_string()
+            } else {
+                "NULL".to_string()
+            }
+        }
         DbValue::Decimal(d) => d.to_string(),
         DbValue::Bytes(bytes) => {
             let hex = encode_hex(bytes);
@@ -118,17 +142,28 @@ pub fn db_value_to_sql_literal(val: &DbValue, engine: DatabaseEngine) -> String 
                 _ => format!("X'{hex}'"),
             }
         }
-        DbValue::Json(v) => quote_sql_string(&v.to_string()),
+        DbValue::Json(v) => quote_sql_string(&v.to_string(), engine),
         DbValue::Array(_) => {
             let s = serde_json::to_string(&db_value_to_json(val)).unwrap_or_default();
-            quote_sql_string(&s)
+            quote_sql_string(&s, engine)
         }
-        other => quote_sql_string(&other.to_display_string()),
+        other => quote_sql_string(&other.to_display_string(), engine),
     }
 }
 
-fn quote_sql_string(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
+fn quote_sql_string(s: &str, engine: DatabaseEngine) -> String {
+    let escaped = if matches!(
+        engine,
+        DatabaseEngine::MySql
+            | DatabaseEngine::MariaDb
+            | DatabaseEngine::TiDb
+            | DatabaseEngine::ClickHouse
+    ) {
+        s.replace('\\', "\\\\").replace('\'', "''")
+    } else {
+        s.replace('\'', "''")
+    };
+    format!("'{escaped}'")
 }
 
 fn encode_hex(bytes: &[u8]) -> String {
@@ -247,6 +282,9 @@ impl ResultBuffer {
         table_name: &str,
         engine: DatabaseEngine,
     ) -> Result<(), ResultEngineError> {
+        if self.columns.is_empty() {
+            return Ok(());
+        }
         let table_ident = if table_name.trim().is_empty() {
             engine.quote_identifier("exported_rows")
         } else {
@@ -415,5 +453,70 @@ mod tests {
             db_value_to_sql_literal(&DbValue::Bool(true), DatabaseEngine::Postgres),
             "TRUE"
         );
+    }
+
+    #[test]
+    fn escapes_backslashes_for_mysql_and_clickhouse() {
+        let val = DbValue::Text("a\\b'c".into());
+        assert_eq!(
+            db_value_to_sql_literal(&val, DatabaseEngine::MySql),
+            "'a\\\\b''c'"
+        );
+        assert_eq!(
+            db_value_to_sql_literal(&val, DatabaseEngine::MariaDb),
+            "'a\\\\b''c'"
+        );
+        assert_eq!(
+            db_value_to_sql_literal(&val, DatabaseEngine::TiDb),
+            "'a\\\\b''c'"
+        );
+        assert_eq!(
+            db_value_to_sql_literal(&val, DatabaseEngine::ClickHouse),
+            "'a\\\\b''c'"
+        );
+        // Standard SQL engines do not double backslashes in plain string literals
+        assert_eq!(
+            db_value_to_sql_literal(&val, DatabaseEngine::Postgres),
+            "'a\\b''c'"
+        );
+    }
+
+    #[test]
+    fn export_sql_inserts_skips_empty_columns() {
+        let buf = ResultBuffer::new(10, 10);
+        let mut out = Vec::new();
+        buf.export_sql_inserts(&mut out, "items", DatabaseEngine::Postgres)
+            .unwrap();
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn non_finite_floats_emit_sql_null() {
+        for v in [
+            DbValue::Float32(f32::NAN),
+            DbValue::Float32(f32::INFINITY),
+            DbValue::Float32(f32::NEG_INFINITY),
+            DbValue::Float64(f64::NAN),
+            DbValue::Float64(f64::INFINITY),
+            DbValue::Float64(f64::NEG_INFINITY),
+        ] {
+            assert_eq!(
+                db_value_to_sql_literal(&v, DatabaseEngine::Postgres),
+                "NULL"
+            );
+        }
+    }
+
+    #[test]
+    fn csv_neutralizes_formula_injection_on_text_not_numbers() {
+        for prefix in ["=SUM(A1)", "+1+1", "-1+1", "@cmd", "\tx", "\rx"] {
+            assert_eq!(
+                db_value_to_csv_cell(&DbValue::Text(prefix.into())),
+                format!("'{prefix}")
+            );
+        }
+        assert_eq!(db_value_to_csv_cell(&DbValue::Text("hello".into())), "hello");
+        assert_eq!(db_value_to_csv_cell(&DbValue::Int64(-42)), "-42");
+        assert_eq!(db_value_to_csv_cell(&DbValue::Float64(-3.5)), "-3.5");
     }
 }
