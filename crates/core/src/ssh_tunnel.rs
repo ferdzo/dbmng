@@ -1,26 +1,98 @@
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dbmng_database::{DbError, SshAuthMethod, SshTunnelConfig};
 use russh::client::{self, AuthResult, Config as SshConfig, Handle, Handler};
-use russh::keys::{load_secret_key, PublicKeyOrCertificate};
 use russh::keys::key::PrivateKeyWithHashAlg;
+use russh::keys::known_hosts::{check_known_hosts, check_known_hosts_path};
+use russh::keys::{load_secret_key, Error as KeyError, PublicKey, PublicKeyOrCertificate};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 
 use crate::{CoreError, CoreResult};
 
-struct TunnelClientHandler;
+const TEARDOWN_TIMEOUT: Duration = Duration::from_secs(3);
+
+struct TunnelClientHandler {
+    host: String,
+    port: u16,
+    known_hosts_path: Option<PathBuf>,
+    verify_error: Arc<Mutex<Option<String>>>,
+}
+
+fn format_host_port(host: &str, port: u16) -> String {
+    if host.contains(':') && !(host.starts_with('[') && host.ends_with(']')) {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+fn verify_server_key(
+    host: &str,
+    port: u16,
+    key: &PublicKey,
+    known_hosts_path: Option<&Path>,
+) -> Result<(), String> {
+    let lookup_host = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    let result = match known_hosts_path {
+        Some(path) => check_known_hosts_path(lookup_host, port, key, path),
+        None => check_known_hosts(lookup_host, port, key),
+    };
+    match result {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(format!(
+            "SSH host key for '{lookup_host}:{port}' is not in ~/.ssh/known_hosts (add it with 'ssh-keyscan -p {port} {lookup_host} >> ~/.ssh/known_hosts')"
+        )),
+        Err(KeyError::KeyChanged { line }) => Err(format!(
+            "SSH host key verification failed for '{lookup_host}:{port}': server key does not match ~/.ssh/known_hosts line {line}. Possible man-in-the-middle attack or host key rotation; remove the stale entry before reconnecting."
+        )),
+        Err(KeyError::IO(ref e)) if e.kind() == std::io::ErrorKind::NotFound => Err(format!(
+            "SSH host key for '{lookup_host}:{port}' is not in ~/.ssh/known_hosts (add it with 'ssh-keyscan -p {port} {lookup_host} >> ~/.ssh/known_hosts')"
+        )),
+        Err(e) => Err(format!(
+            "SSH host key verification failed for '{lookup_host}:{port}': {e}"
+        )),
+    }
+}
 
 impl Handler for TunnelClientHandler {
     type Error = russh::Error;
 
     async fn check_server_key(
         &mut self,
-        _server_public_key: &PublicKeyOrCertificate,
+        server_public_key: &PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
-        Ok(true)
+        let key = match server_public_key {
+            PublicKeyOrCertificate::PublicKey { key, .. } => key.clone(),
+            PublicKeyOrCertificate::Certificate(cert) => {
+                PublicKey::new(cert.public_key().clone(), "")
+            }
+        };
+        match verify_server_key(
+            &self.host,
+            self.port,
+            &key,
+            self.known_hosts_path.as_deref(),
+        ) {
+            Ok(()) => {
+                if let Ok(mut guard) = self.verify_error.lock() {
+                    *guard = None;
+                }
+                Ok(true)
+            }
+            Err(msg) => {
+                if let Ok(mut guard) = self.verify_error.lock() {
+                    *guard = Some(msg);
+                }
+                Ok(false)
+            }
+        }
     }
 }
 
@@ -28,8 +100,8 @@ impl Handler for TunnelClientHandler {
 pub struct ActiveSshTunnel {
     local_port: u16,
     shutdown_tx: watch::Sender<bool>,
-    task: JoinHandle<()>,
-    ssh_handle: Arc<Handle<TunnelClientHandler>>,
+    task: Option<JoinHandle<()>>,
+    ssh_handle: Option<Arc<Handle<TunnelClientHandler>>>,
 }
 
 impl ActiveSshTunnel {
@@ -37,13 +109,41 @@ impl ActiveSshTunnel {
         self.local_port
     }
 
-    pub async fn close(self) {
+    pub async fn close(mut self) {
         let _ = self.shutdown_tx.send(true);
-        let _ = self
-            .ssh_handle
-            .disconnect(russh::Disconnect::ByApplication, "", "en")
+        if let Some(ssh_handle) = self.ssh_handle.take() {
+            let _ = tokio::time::timeout(
+                TEARDOWN_TIMEOUT,
+                ssh_handle.disconnect(russh::Disconnect::ByApplication, "", "en"),
+            )
             .await;
-        self.task.abort();
+        }
+        if let Some(mut task) = self.task.take() {
+            if !task.is_finished() {
+                task.abort();
+            }
+            let _ = tokio::time::timeout(TEARDOWN_TIMEOUT, &mut task).await;
+        }
+    }
+}
+
+impl Drop for ActiveSshTunnel {
+    fn drop(&mut self) {
+        let _ = self.shutdown_tx.send(true);
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+        if let Some(ssh_handle) = self.ssh_handle.take() {
+            if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                rt.spawn(async move {
+                    let _ = tokio::time::timeout(
+                        TEARDOWN_TIMEOUT,
+                        ssh_handle.disconnect(russh::Disconnect::ByApplication, "", "en"),
+                    )
+                    .await;
+                });
+            }
+        }
     }
 }
 
@@ -69,13 +169,24 @@ pub async fn open_ssh_tunnel(
         ..Default::default()
     });
 
-    let addr = format!("{ssh_host}:{}", if tunnel.port == 0 { 22 } else { tunnel.port });
-    let mut handle = client::connect(ssh_cfg, addr, TunnelClientHandler)
+    let ssh_port = if tunnel.port == 0 { 22 } else { tunnel.port };
+    let addr = format_host_port(ssh_host, ssh_port);
+    let verify_error = Arc::new(Mutex::new(None));
+    let handler = TunnelClientHandler {
+        host: ssh_host.to_string(),
+        port: ssh_port,
+        known_hosts_path: None,
+        verify_error: Arc::clone(&verify_error),
+    };
+    let mut handle = client::connect(ssh_cfg, addr, handler)
         .await
         .map_err(|e| {
-            CoreError::from(DbError::ConnectionFailed(format!(
-                "SSH connect failed: {e}"
-            )))
+            let detail = verify_error
+                .lock()
+                .ok()
+                .and_then(|mut guard| guard.take())
+                .unwrap_or_else(|| format!("SSH connect failed: {e}"));
+            CoreError::from(DbError::ConnectionFailed(detail))
         })?;
 
     authenticate_ssh(&mut handle, tunnel, ssh_user, ssh_secret).await?;
@@ -90,7 +201,9 @@ pub async fn open_ssh_tunnel(
     let remote_port = u32::from(target_port);
 
     let task = tokio::spawn(async move {
+        let mut forward_tasks = JoinSet::new();
         loop {
+            while forward_tasks.try_join_next().is_some() {}
             tokio::select! {
                 _ = shutdown_rx.changed() => {
                     if *shutdown_rx.borrow() {
@@ -103,7 +216,7 @@ pub async fn open_ssh_tunnel(
                     };
                     let ssh = Arc::clone(&forward_ssh);
                     let rhost = remote_host.clone();
-                    tokio::spawn(async move {
+                    forward_tasks.spawn(async move {
                         let Ok(channel) = ssh
                             .channel_open_direct_tcpip(
                                 rhost,
@@ -121,13 +234,14 @@ pub async fn open_ssh_tunnel(
                 }
             }
         }
+        forward_tasks.abort_all();
     });
 
     Ok(ActiveSshTunnel {
         local_port,
         shutdown_tx,
-        task,
-        ssh_handle,
+        task: Some(task),
+        ssh_handle: Some(ssh_handle),
     })
 }
 
@@ -157,9 +271,20 @@ async fn authenticate_ssh(
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| {
                     CoreError::InvalidInput("SSH key file path is required".to_string())
-                })?;
-            let passphrase = ssh_secret.filter(|s| !s.is_empty());
-            let key = load_secret_key(key_path, passphrase).map_err(|e| {
+                })?
+                .to_string();
+            let passphrase = ssh_secret.filter(|s| !s.is_empty()).map(str::to_string);
+            let key_path_for_task = key_path.clone();
+            let key = tokio::task::spawn_blocking(move || {
+                load_secret_key(&key_path_for_task, passphrase.as_deref())
+            })
+            .await
+            .map_err(|e| {
+                CoreError::from(DbError::AuthenticationFailed(format!(
+                    "SSH private key loader task failed for '{key_path}': {e}"
+                )))
+            })?
+            .map_err(|e| {
                 CoreError::from(DbError::AuthenticationFailed(format!(
                     "Failed to load SSH private key '{key_path}': {e}"
                 )))
@@ -201,8 +326,9 @@ async fn authenticate_ssh(
                 remaining_methods: russh::MethodSet::empty(),
                 partial_success: false,
             };
+            let mut last_err = None;
             for identity in identities {
-                let res = handle
+                match handle
                     .authenticate_publickey_with(
                         ssh_user,
                         identity.public_key().into_owned(),
@@ -210,14 +336,23 @@ async fn authenticate_ssh(
                         &mut agent,
                     )
                     .await
-                    .map_err(|e| {
-                        CoreError::from(DbError::AuthenticationFailed(format!(
-                            "SSH agent auth failed: {e}"
-                        )))
-                    })?;
-                if res.success() {
-                    authed = res;
-                    break;
+                {
+                    Ok(res) if res.success() => {
+                        authed = res;
+                        last_err = None;
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        last_err = Some(e);
+                    }
+                }
+            }
+            if !authed.success() {
+                if let Some(e) = last_err {
+                    return Err(CoreError::from(DbError::AuthenticationFailed(format!(
+                        "SSH agent auth failed: {e}"
+                    ))));
                 }
             }
             authed
@@ -230,4 +365,123 @@ async fn authenticate_ssh(
         ))));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use russh::keys::parse_public_key_base64;
+    use tokio::net::TcpStream;
+
+    const KEY_1_B64: &str =
+        "AAAAC3NzaC1lZDI1NTE5AAAAIJdD7y3aLq454yWBdwLWbieU1ebz9/cu7/QEXn9OIeZJ";
+    const KEY_2_B64: &str =
+        "AAAAC3NzaC1lZDI1NTE5AAAAIA6rWI3G2sz07DnfFlrouTcysQlj2P+jpNSOEWD9OJ3X";
+
+    struct TempKnownHosts(PathBuf);
+
+    impl TempKnownHosts {
+        fn new(contents: &str) -> Self {
+            let path = std::env::temp_dir()
+                .join(format!("dbmng-known-hosts-test-{}.tmp", uuid::Uuid::new_v4()));
+            std::fs::write(&path, contents).expect("write temp known_hosts");
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempKnownHosts {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    #[test]
+    fn format_host_port_handles_ipv4_hostname_and_ipv6() {
+        assert_eq!(format_host_port("127.0.0.1", 22), "127.0.0.1:22");
+        assert_eq!(format_host_port("db.example.com", 2222), "db.example.com:2222");
+        assert_eq!(format_host_port("::1", 22), "[::1]:22");
+        assert_eq!(format_host_port("[::1]", 22), "[::1]:22");
+        assert_eq!(format_host_port("2001:db8::1", 2222), "[2001:db8::1]:2222");
+    }
+
+    #[test]
+    fn verify_server_key_accepts_matching_known_host() {
+        let key = parse_public_key_base64(KEY_1_B64).expect("parse key 1");
+        let kh = TempKnownHosts::new(&format!("[bastion.example]:2222 ssh-ed25519 {KEY_1_B64}\n"));
+        assert!(verify_server_key("bastion.example", 2222, &key, Some(kh.path())).is_ok());
+    }
+
+    #[test]
+    fn verify_server_key_rejects_unknown_host_with_keyscan_hint() {
+        let key = parse_public_key_base64(KEY_1_B64).expect("parse key 1");
+        let kh = TempKnownHosts::new(&format!("other.example ssh-ed25519 {KEY_1_B64}\n"));
+        let err = verify_server_key("unknown.example", 2222, &key, Some(kh.path()))
+            .expect_err("unknown host should fail");
+        assert!(err.contains("unknown.example:2222"), "unexpected error: {err}");
+        assert!(
+            err.contains("ssh-keyscan -p 2222 unknown.example >> ~/.ssh/known_hosts"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn verify_server_key_rejects_changed_key_with_line_number() {
+        let recorded_key = KEY_1_B64;
+        let presented_key = parse_public_key_base64(KEY_2_B64).expect("parse key 2");
+        let kh = TempKnownHosts::new(&format!(
+            "other.example ssh-ed25519 {KEY_2_B64}\n\
+             [bastion.example]:2222 ssh-ed25519 {recorded_key}\n"
+        ));
+        let err = verify_server_key("bastion.example", 2222, &presented_key, Some(kh.path()))
+            .expect_err("changed key should fail");
+        assert!(err.contains("line 2"), "unexpected error: {err}");
+        assert!(err.contains("bastion.example:2222"), "unexpected error: {err}");
+    }
+
+    #[tokio::test]
+    async fn active_ssh_tunnel_drop_shuts_down_listener() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind listener");
+        let local_port = listener.local_addr().expect("local addr").port();
+        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+
+        let task = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = shutdown_rx.changed() => {
+                        if *shutdown_rx.borrow() {
+                            break;
+                        }
+                    }
+                    res = listener.accept() => {
+                        if res.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+
+        let tunnel = ActiveSshTunnel {
+            local_port,
+            shutdown_tx,
+            task: Some(task),
+            ssh_handle: None,
+        };
+
+        // Listener is live while tunnel is active.
+        assert!(TcpStream::connect(("127.0.0.1", local_port)).await.is_ok());
+
+        drop(tunnel);
+
+        // Give the aborted task a moment to release the socket.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            TcpStream::connect(("127.0.0.1", local_port)).await.is_err(),
+            "listener should be closed after ActiveSshTunnel is dropped"
+        );
+    }
 }
