@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.2.17](https://github.com/ferdzo/dbmng/compare/v0.2.16...v0.2.17) (2026-12-21)
+
+
+### Bug Fixes
+
+* **cli,result-engine:** fix streaming/piping, URL parser, export escaping, ResultTable, and completion UTF-8 ([4a7b0c5](https://github.com/ferdzo/dbmng/commit/4a7b0c55e9a0daa7b71e2590aa4373f71a5610a5))
+* **cli,result-engine:** fix streaming/piping, URL parser, export escaping, ResultTable, and completion UTF-8 ([9941c41](https://github.com/ferdzo/dbmng/commit/9941c41ea6a8011a0546b687eddaf19988426b77))
+* **providers:** fix MSSQL, Oracle, Postgres, MySQL, SQLite, ClickHouse, Scylla & TLS bugs ([5e8bc36](https://github.com/ferdzo/dbmng/commit/5e8bc365e1a3a7a2bfcbca4633da7d3eb3344302))
+* **providers:** fix MSSQL, Oracle, Postgres, MySQL, SQLite, ClickHouse, Scylla & TLS bugs ([a781ae3](https://github.com/ferdzo/dbmng/commit/a781ae3a583fb2f61d7897364ef0ac14dfe2d375))
+* **ui:** fix workspace data loss, execution races, session leaks, Dark Mode contrast, and Command Palette ([e3a6b43](https://github.com/ferdzo/dbmng/commit/e3a6b43a229254c30519d1f998fb12ce174bf1c7))
+* **ui:** fix workspace data loss, execution races, session leaks, Dark Mode contrast, and Command Palette ([433aff1](https://github.com/ferdzo/dbmng/commit/433aff1f19055a7336cbe1bf1fd48fddcdf9a4b6))
+
 ## [0.2.16](https://github.com/ferdzo/dbmng/compare/v0.2.15...v0.2.16) (2026-12-21)
 
 
