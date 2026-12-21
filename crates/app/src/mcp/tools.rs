@@ -1,13 +1,18 @@
 use std::collections::HashMap;
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use dbmng_core::{
-    ConnectionRef, DbmngCore, ExecutionEvent, ExecutionId, ExecutionOptions, SessionId,
+    ConnectionRef, CoreError, DbmngCore, ExecutionEvent, ExecutionId, ExecutionOptions, SessionId,
 };
-use dbmng_database::{ColumnMeta, ConnectionConfig, DbValue, MutexExt, QueryEvent, QueryOptions};
+use dbmng_database::{
+    ColumnMeta, ConnectionConfig, DatabaseEngine, DbError, DbValue, MutexExt, QueryEvent,
+    QueryOptions,
+};
 use serde_json::{json, Map, Value};
 use tokio::sync::{Mutex as AsyncMutex, Notify};
+use uuid::Uuid;
 
 use super::McpConfig;
 
@@ -75,11 +80,15 @@ impl McpContext {
         }
     }
 
-    pub fn register_request(&self, req_id: &Value) -> Arc<InFlightRequest> {
-        let handle = Arc::new(InFlightRequest::new());
+    pub fn register_request(&self, req_id: &Value) -> Option<Arc<InFlightRequest>> {
+        let key = req_id.to_string();
         let mut map = self.in_flight.lock_ignore_poison();
-        map.insert(req_id.to_string(), Arc::clone(&handle));
-        handle
+        if map.contains_key(&key) {
+            return None;
+        }
+        let handle = Arc::new(InFlightRequest::new());
+        map.insert(key, Arc::clone(&handle));
+        Some(handle)
     }
 
     pub fn finish_request(&self, req_id: &Value) {
@@ -138,39 +147,186 @@ impl McpContext {
         })
     }
 
+    fn is_sqlite_path_allowed(&self, raw: &str, canonical: &str) -> bool {
+        if self.config.allow_sqlite_paths {
+            return true;
+        }
+        self.config.allowed_connections.iter().any(|allowed| {
+            let a = allowed.trim();
+            if raw == ":memory:" {
+                a == ":memory:"
+            } else {
+                a == raw || a == canonical
+            }
+        })
+    }
+
+    fn resolve_target(&self, conn_target: &str) -> Result<ResolvedTarget, String> {
+        let trimmed = conn_target.trim();
+        if trimmed.is_empty() {
+            return Err("Missing required string argument 'connection'".to_string());
+        }
+
+        // Always check saved profiles first (by UUID or case-insensitive name)
+        // before falling back to ad-hoc SQLite paths.
+        let saved = self.core.list_connections().map_err(|e| e.to_string())?;
+        if let Ok(id) = Uuid::parse_str(trimmed)
+            && let Some(cfg) = saved.iter().find(|c| c.id == id).cloned()
+        {
+            if !self.is_connection_allowed(&cfg) {
+                return Err(format!(
+                    "Connection '{}' is not in the MCP allowlist",
+                    cfg.name
+                ));
+            }
+            return Ok(ResolvedTarget::Saved(cfg));
+        }
+
+        let mut matches = saved
+            .into_iter()
+            .filter(|c| c.name.eq_ignore_ascii_case(trimmed));
+        if let Some(first) = matches.next() {
+            if matches.next().is_some() {
+                return Err(CoreError::AmbiguousConnection(trimmed.to_string()).to_string());
+            }
+            if !self.is_connection_allowed(&first) {
+                return Err(format!(
+                    "Connection '{}' is not in the MCP allowlist",
+                    first.name
+                ));
+            }
+            return Ok(ResolvedTarget::Saved(first));
+        }
+
+        match ConnectionRef::parse(trimmed) {
+            ConnectionRef::SqlitePath(path) => {
+                let canonical = canonicalize_sqlite_path(path);
+                if !self.is_sqlite_path_allowed(path, &canonical) {
+                    return Err(format!(
+                        "Ad-hoc SQLite path '{path}' is disabled; pass --allow-sqlite-paths or explicitly allowlist it with -c"
+                    ));
+                }
+                let cache_key = format!("sqlite:{canonical}");
+                Ok(ResolvedTarget::SqlitePath {
+                    raw: path.to_string(),
+                    canonical,
+                    cache_key,
+                })
+            }
+            ConnectionRef::Id(_) | ConnectionRef::Name(_) => {
+                Err(CoreError::ConnectionNotFound(trimmed.to_string()).to_string())
+            }
+        }
+    }
+
+    async fn evict_session(&self, cache_key: &(String, Option<String>), sid: SessionId) {
+        let should_close = {
+            let mut sessions = self.sessions.lock().await;
+            if sessions.get(cache_key) == Some(&sid) {
+                sessions.remove(cache_key);
+                true
+            } else {
+                false
+            }
+        };
+        if should_close {
+            let _ = self.core.close_session(sid).await;
+        }
+    }
+
     async fn get_or_open_session(
         &self,
         conn_target: &str,
         database: Option<&str>,
-    ) -> Result<SessionId, String> {
-        let cfg = self
-            .core
-            .resolve_connection(ConnectionRef::parse(conn_target))
-            .map_err(|e| e.to_string())?;
-        if !self.is_connection_allowed(&cfg) {
-            return Err(format!(
-                "Connection '{}' is not in the MCP allowlist",
-                cfg.name
-            ));
-        }
+    ) -> Result<CachedSession, String> {
+        let resolved = self.resolve_target(conn_target)?;
+        let (cache_key, open_db_override) = match &resolved {
+            ResolvedTarget::SqlitePath {
+                raw,
+                canonical,
+                cache_key,
+            } => {
+                if let Some(db) = database
+                    .filter(|s| !s.is_empty() && *s != "main" && *s != raw && *s != canonical)
+                {
+                    return Err(format!(
+                        "Cannot override SQLite target path with database '{db}'"
+                    ));
+                }
+                ((cache_key.clone(), None), None)
+            }
+            ResolvedTarget::Saved(cfg) => {
+                let db_key = if cfg.engine == DatabaseEngine::Sqlite {
+                    let configured = cfg.database.as_deref();
+                    if let Some(db) = database
+                        .filter(|s| !s.is_empty() && *s != "main" && Some(*s) != configured)
+                    {
+                        return Err(format!(
+                            "Cannot override SQLite target path with database '{db}'"
+                        ));
+                    }
+                    None
+                } else {
+                    database.filter(|s| !s.is_empty()).map(str::to_string)
+                };
+                ((cfg.id.to_string(), db_key.clone()), db_key)
+            }
+        };
 
-        let db_key = database.filter(|s| !s.is_empty()).map(str::to_string);
-        let cache_key = (cfg.id.to_string(), db_key.clone());
         {
-            let sessions = self.sessions.lock().await;
+            let mut sessions = self.sessions.lock().await;
             if let Some(&sid) = sessions.get(&cache_key) {
-                return Ok(sid);
+                if let Ok(handle) = self.core.session_handle(sid) {
+                    return Ok(CachedSession {
+                        id: sid,
+                        cache_key,
+                        engine: handle.engine(),
+                    });
+                }
+                sessions.remove(&cache_key);
             }
         }
 
-        let sid = self
-            .core
-            .open_session(ConnectionRef::parse(conn_target), db_key.as_deref())
-            .await
-            .map_err(|e| e.to_string())?;
+        let open_res = match &resolved {
+            ResolvedTarget::Saved(cfg) => {
+                self.core
+                    .open_session(ConnectionRef::Id(cfg.id), open_db_override.as_deref())
+                    .await
+            }
+            ResolvedTarget::SqlitePath { canonical, .. } => {
+                self.core
+                    .open_session(ConnectionRef::SqlitePath(canonical), None)
+                    .await
+            }
+        };
+        let sid = open_res.map_err(|e| e.to_string())?;
+        let engine = match self.core.session_handle(sid) {
+            Ok(h) => h.engine(),
+            Err(e) => {
+                let _ = self.core.close_session(sid).await;
+                return Err(e.to_string());
+            }
+        };
+
         let mut sessions = self.sessions.lock().await;
-        sessions.insert(cache_key, sid);
-        Ok(sid)
+        if let Some(&existing) = sessions.get(&cache_key) {
+            if let Ok(existing_handle) = self.core.session_handle(existing) {
+                drop(sessions);
+                let _ = self.core.close_session(sid).await;
+                return Ok(CachedSession {
+                    id: existing,
+                    cache_key,
+                    engine: existing_handle.engine(),
+                });
+            }
+            sessions.remove(&cache_key);
+        }
+        sessions.insert(cache_key.clone(), sid);
+        Ok(CachedSession {
+            id: sid,
+            cache_key,
+            engine,
+        })
     }
 
     /// Unified discovery tool:
@@ -213,42 +369,67 @@ impl McpContext {
                 .await;
         }
 
-        let sid = self.get_or_open_session(conn, database).await?;
-        let dbs = self
-            .core
-            .list_databases(sid, refresh)
-            .await
-            .unwrap_or_default();
-        let db_names: Vec<String> = dbs.iter().map(|d| d.name.clone()).collect();
+        let (mut active_sess, dbs, mut active_db, mut active_ns, mut tables) = {
+            let mut last_err = String::new();
+            let mut loaded = None;
+            for attempt in 0..2 {
+                let sess = self.get_or_open_session(conn, database).await?;
+                let dbs = match self.core.list_databases(sess.id, refresh).await {
+                    Ok(dbs) => dbs,
+                    Err(e) if attempt == 0 && is_stale_session_error(&e) => {
+                        self.evict_session(&sess.cache_key, sess.id).await;
+                        last_err = e.to_string();
+                        continue;
+                    }
+                    Err(e) => return Err(format!("Failed to list databases: {e}")),
+                };
 
-        let (mut active_db, mut active_ns) =
-            resolve_context(&self.core, sid, database, schema).await;
-        let mut active_sid = sid;
-        let mut tables = self
-            .core
-            .list_tables(active_sid, &active_db, &active_ns, refresh)
-            .await
-            .unwrap_or_default();
+                let (db, ns) = resolve_context(&self.core, sess.id, database, schema).await;
+                let tables = match self.core.list_tables(sess.id, &db, &ns, refresh).await {
+                    Ok(t) => t,
+                    Err(e) if attempt == 0 && is_stale_session_error(&e) => {
+                        self.evict_session(&sess.cache_key, sess.id).await;
+                        last_err = e.to_string();
+                        continue;
+                    }
+                    Err(e) => {
+                        return Err(format!("Failed to list tables in '{db}.{ns}': {e}"));
+                    }
+                };
+                loaded = Some((sess, dbs, db, ns, tables));
+                break;
+            }
+            match loaded {
+                Some(v) => v,
+                None => return Err(last_err),
+            }
+        };
+        let db_names: Vec<String> = dbs.iter().map(|d| d.name.clone()).collect();
 
         // If database wasn't specified and the default maintenance DB has 0 tables,
         // automatically inspect the first non-system user database in this same call.
-        if database.is_none() && tables.is_empty()
+        if database.is_none()
+            && tables.is_empty()
+            && active_sess.engine != DatabaseEngine::Sqlite
             && let Some(user_db) = db_names
                 .iter()
                 .find(|d| *d != &active_db && !is_system_db(d))
                 .cloned()
-                && let Ok(user_sid) = self.get_or_open_session(conn, Some(&user_db)).await {
-                    let (u_db, u_ns) =
-                        resolve_context(&self.core, user_sid, Some(&user_db), schema).await;
-                    if let Ok(user_tables) =
-                        self.core.list_tables(user_sid, &u_db, &u_ns, refresh).await
-                    {
-                        active_sid = user_sid;
-                        active_db = u_db;
-                        active_ns = u_ns;
-                        tables = user_tables;
-                    }
-                }
+            && let Ok(user_sess) = self.get_or_open_session(conn, Some(&user_db)).await
+        {
+            let (u_db, u_ns) =
+                resolve_context(&self.core, user_sess.id, Some(&user_db), schema).await;
+            if let Ok(user_tables) = self
+                .core
+                .list_tables(user_sess.id, &u_db, &u_ns, refresh)
+                .await
+            {
+                active_sess = user_sess;
+                active_db = u_db;
+                active_ns = u_ns;
+                tables = user_tables;
+            }
+        }
 
         let filtered: Vec<_> = tables
             .into_iter()
@@ -265,13 +446,14 @@ impl McpContext {
 
         for t in filtered.into_iter().take(MAX_LISTED_TABLES) {
             if include_cols {
-                let cols = self
+                match self
                     .core
-                    .table_details(active_sid, &active_db, &t.namespace, &t.name, refresh)
+                    .table_details(active_sess.id, &active_db, &t.namespace, &t.name, refresh)
                     .await
-                    .ok()
-                    .map(|d| {
-                        d.columns
+                {
+                    Ok(d) => {
+                        let cols: Vec<String> = d
+                            .columns
                             .into_iter()
                             .map(|c| {
                                 if c.is_primary_key {
@@ -280,14 +462,29 @@ impl McpContext {
                                     format!("{} ({})", c.name, c.data_type)
                                 }
                             })
-                            .collect::<Vec<_>>()
-                    });
-                out_tables.push(json!({
-                    "schema": t.namespace,
-                    "name": t.name,
-                    "kind": format!("{:?}", t.kind),
-                    "columns": cols,
-                }));
+                            .collect();
+                        out_tables.push(json!({
+                            "schema": t.namespace,
+                            "name": t.name,
+                            "kind": format!("{:?}", t.kind),
+                            "columns": cols,
+                        }));
+                    }
+                    Err(e) if is_stale_session_error(&e) => {
+                        self.evict_session(&active_sess.cache_key, active_sess.id)
+                            .await;
+                        return Err(format!("Failed to inspect table '{}': {e}", t.name));
+                    }
+                    Err(e) => {
+                        out_tables.push(json!({
+                            "schema": t.namespace,
+                            "name": t.name,
+                            "kind": format!("{:?}", t.kind),
+                            "columns": Value::Null,
+                            "columns_error": e.to_string(),
+                        }));
+                    }
+                }
             } else {
                 out_tables.push(json!({
                     "schema": t.namespace,
@@ -318,31 +515,46 @@ impl McpContext {
         requested_tables: &[String],
         refresh: bool,
     ) -> Result<String, String> {
-        let sid = self.get_or_open_session(conn, database).await?;
-        let engine = self
-            .core
-            .session_handle(sid)
-            .map(|s| s.engine())
-            .map_err(|e| e.to_string())?;
-        let (db_name, default_ns) = resolve_context(&self.core, sid, database, schema).await;
+        let mut last_err = String::new();
+        for attempt in 0..2 {
+            let sess = self.get_or_open_session(conn, database).await?;
+            let (db_name, default_ns) = resolve_context(&self.core, sess.id, database, schema).await;
 
-        let mut parts = Vec::with_capacity(requested_tables.len());
-        for raw_table in requested_tables {
-            let (ns, table_name) = match raw_table.split_once('.') {
-                Some((s, t)) if schema.is_none() => (s.to_string(), t.to_string()),
-                _ => (default_ns.clone(), raw_table.clone()),
-            };
-            let details = self
-                .core
-                .table_details(sid, &db_name, &ns, &table_name, refresh)
-                .await
-                .map_err(|e| format!("{raw_table}: {e}"))?;
-            let ddl = details
-                .render_ddl(engine, (!ns.is_empty()).then_some(ns.as_str()), &table_name)
-                .unwrap_or_else(|| serde_json::to_string_pretty(&details).unwrap_or_default());
-            parts.push(ddl);
+            let mut parts = Vec::with_capacity(requested_tables.len());
+            let mut retry = false;
+            for raw_table in requested_tables {
+                let (ns, table_name) = match raw_table.split_once('.') {
+                    Some((s, t)) if schema.is_none() => (s.to_string(), t.to_string()),
+                    _ => (default_ns.clone(), raw_table.clone()),
+                };
+                let details = match self
+                    .core
+                    .table_details(sess.id, &db_name, &ns, &table_name, refresh)
+                    .await
+                {
+                    Ok(d) => d,
+                    Err(e) if attempt == 0 && is_stale_session_error(&e) => {
+                        self.evict_session(&sess.cache_key, sess.id).await;
+                        last_err = format!("{raw_table}: {e}");
+                        retry = true;
+                        break;
+                    }
+                    Err(e) => return Err(format!("{raw_table}: {e}")),
+                };
+                let ddl = details
+                    .render_ddl(
+                        sess.engine,
+                        (!ns.is_empty()).then_some(ns.as_str()),
+                        &table_name,
+                    )
+                    .unwrap_or_else(|| serde_json::to_string_pretty(&details).unwrap_or_default());
+                parts.push(ddl);
+            }
+            if !retry {
+                return Ok(parts.join("\n\n"));
+            }
         }
-        Ok(parts.join("\n\n"))
+        Err(last_err)
     }
 
     fn list_connections_json(&self) -> Result<String, String> {
@@ -375,120 +587,244 @@ impl McpContext {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| "Missing required parameter 'query'".to_string())?;
-        let database = args.get("database").and_then(Value::as_str);
-        let max_rows = args
-            .get("max_rows")
-            .and_then(Value::as_u64)
-            .map(|n| (n as usize).clamp(1, HARD_MAX_ROWS))
-            .unwrap_or(self.config.default_max_rows);
+        let database = args
+            .get("database")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let max_rows = parse_max_rows(args, self.config.default_max_rows)?;
 
-        if request.is_cancelled() {
-            return Err("Query cancelled".to_string());
-        }
+        let mut last_err = String::new();
+        for attempt in 0..2 {
+            if request.is_cancelled() {
+                return Err("Query cancelled".to_string());
+            }
 
-        let sid = self.get_or_open_session(conn, database).await?;
-        let opts = ExecutionOptions {
-            query: QueryOptions {
-                max_rows: Some(max_rows + 1),
-                ..QueryOptions::default()
-            },
-            read_only: !self.config.allow_write,
-        };
-
-        let mut stream = self
-            .core
-            .execute_sql_with_options(sid, query, opts)
-            .await
-            .map_err(|e| e.to_string())?;
-        let exec_id = stream.execution_id;
-        request.set_execution_id(exec_id);
-
-        if request.is_cancelled() {
-            let _ = self.core.cancel(exec_id).await;
-            return Err("Query cancelled".to_string());
-        }
-
-        let mut statements: Vec<StatementResult> = Vec::new();
-        let mut total_duration_ms = 0u64;
-
-        loop {
-            let next_ev = tokio::select! {
-                biased;
-                _ = request.cancelled() => {
-                    let _ = self.core.cancel(exec_id).await;
-                    return Err("Query cancelled".to_string());
-                }
-                ev = stream.events.recv() => ev,
+            let sess = self.get_or_open_session(conn, database).await?;
+            let opts = ExecutionOptions {
+                query: QueryOptions {
+                    max_rows: Some(max_rows + 1),
+                    ..QueryOptions::default()
+                },
+                read_only: !self.config.allow_write,
             };
 
-            let Some(ev) = next_ev else {
-                break;
+            let mut stream = match self
+                .core
+                .execute_sql_with_options(sess.id, query, opts)
+                .await
+            {
+                Ok(stream) => stream,
+                Err(e) if attempt == 0 && is_stale_session_error(&e) => {
+                    self.evict_session(&sess.cache_key, sess.id).await;
+                    last_err = e.to_string();
+                    continue;
+                }
+                Err(e) => return Err(e.to_string()),
             };
+            let exec_id = stream.execution_id;
+            request.set_execution_id(exec_id);
 
-            match ev {
-                ExecutionEvent::StatementStarted { index, .. } => {
-                    statements.push(StatementResult::new(index));
-                }
-                ExecutionEvent::Query(QueryEvent::Columns(cols)) => {
-                    if statements.is_empty() {
-                        statements.push(StatementResult::new(0));
+            if request.is_cancelled() {
+                let _ = self.core.cancel(exec_id).await;
+                return Err("Query cancelled".to_string());
+            }
+
+            let mut statements: Vec<StatementResult> = Vec::new();
+            let mut total_duration_ms = 0u64;
+            let mut retry_stale = false;
+
+            loop {
+                let next_ev = tokio::select! {
+                    biased;
+                    _ = request.cancelled() => {
+                        let _ = self.core.cancel(exec_id).await;
+                        return Err("Query cancelled".to_string());
                     }
-                    if let Some(cur) = statements.last_mut() {
-                        cur.columns = cols;
+                    ev = stream.events.recv() => ev,
+                };
+
+                let Some(ev) = next_ev else {
+                    break;
+                };
+
+                match ev {
+                    ExecutionEvent::StatementStarted { index, .. } => {
+                        statements.push(StatementResult::new(index));
                     }
-                }
-                ExecutionEvent::Query(QueryEvent::RowsBatch(batch)) => {
-                    if statements.is_empty() {
-                        statements.push(StatementResult::new(0));
+                    ExecutionEvent::Query(QueryEvent::Columns(cols)) => {
+                        if statements.is_empty() {
+                            statements.push(StatementResult::new(0));
+                        }
+                        if let Some(cur) = statements.last_mut() {
+                            cur.columns = cols;
+                        }
                     }
-                    if let Some(cur) = statements.last_mut() {
-                        for row in batch {
-                            if cur.rows.len() < max_rows {
-                                cur.rows.push(row_to_bounded_json(&cur.columns, &row));
-                            } else {
-                                cur.truncated = true;
+                    ExecutionEvent::Query(QueryEvent::RowsBatch(batch)) => {
+                        if statements.is_empty() {
+                            statements.push(StatementResult::new(0));
+                        }
+                        if let Some(cur) = statements.last_mut() {
+                            for row in batch {
+                                if cur.rows.len() < max_rows {
+                                    cur.rows.push(row_to_bounded_json(&cur.columns, &row));
+                                } else {
+                                    cur.truncated = true;
+                                }
                             }
                         }
                     }
-                }
-                ExecutionEvent::Query(QueryEvent::Error(err)) => {
-                    return Err(err.to_string());
-                }
-                ExecutionEvent::StatementFinished {
-                    duration_ms: d,
-                    rows_affected: aff,
-                    ..
-                } => {
-                    total_duration_ms += d;
-                    if let Some(cur) = statements.last_mut() {
-                        cur.duration_ms = d;
-                        if aff.is_some() {
-                            cur.rows_affected = aff;
+                    ExecutionEvent::Query(QueryEvent::Error(err)) => {
+                        if is_stale_db_error(&err) {
+                            self.evict_session(&sess.cache_key, sess.id).await;
+                            let has_output = statements.iter().any(|s| {
+                                !s.rows.is_empty() || s.rows_affected.is_some() || s.duration_ms > 0
+                            });
+                            if attempt == 0
+                                && !has_output
+                                && !self.config.allow_write
+                                && !request.is_cancelled()
+                            {
+                                last_err = err.to_string();
+                                retry_stale = true;
+                                break;
+                            }
+                        }
+                        return Err(err.to_string());
+                    }
+                    ExecutionEvent::StatementFinished {
+                        duration_ms: d,
+                        rows_affected: aff,
+                        ..
+                    } => {
+                        total_duration_ms += d;
+                        if let Some(cur) = statements.last_mut() {
+                            cur.duration_ms = d;
+                            if aff.is_some() {
+                                cur.rows_affected = aff;
+                            }
                         }
                     }
+                    _ => {}
                 }
-                _ => {}
             }
+
+            if retry_stale {
+                drop(stream);
+                continue;
+            }
+
+            let payload = match statements.len() {
+                0 => json!({
+                    "columns": [],
+                    "row_count": 0,
+                    "truncated": false,
+                    "rows_affected": null,
+                    "duration_ms": total_duration_ms,
+                    "rows": [],
+                }),
+                1 => statements[0].to_json(false),
+                count => json!({
+                    "statement_count": count,
+                    "duration_ms": total_duration_ms,
+                    "results": statements.iter().map(|s| s.to_json(true)).collect::<Vec<_>>(),
+                }),
+            };
+
+            return serde_json::to_string_pretty(&payload).map_err(|e| e.to_string());
         }
 
-        let payload = match statements.len() {
-            0 => json!({
-                "columns": [],
-                "row_count": 0,
-                "truncated": false,
-                "rows_affected": null,
-                "duration_ms": total_duration_ms,
-                "rows": [],
-            }),
-            1 => statements[0].to_json(false),
-            count => json!({
-                "statement_count": count,
-                "duration_ms": total_duration_ms,
-                "results": statements.iter().map(|s| s.to_json(true)).collect::<Vec<_>>(),
-            }),
-        };
+        Err(last_err)
+    }
+}
 
-        serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())
+enum ResolvedTarget {
+    Saved(ConnectionConfig),
+    SqlitePath {
+        raw: String,
+        canonical: String,
+        cache_key: String,
+    },
+}
+
+struct CachedSession {
+    id: SessionId,
+    cache_key: (String, Option<String>),
+    engine: DatabaseEngine,
+}
+
+fn canonicalize_sqlite_path(path: &str) -> String {
+    if path == ":memory:" {
+        return ":memory:".to_string();
+    }
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return canon.to_string_lossy().into_owned();
+    }
+    let raw_path = Path::new(path);
+    let abs = if raw_path.is_absolute() {
+        raw_path.to_path_buf()
+    } else if let Ok(cwd) = std::env::current_dir() {
+        cwd.join(raw_path)
+    } else {
+        raw_path.to_path_buf()
+    };
+    if let (Some(parent), Some(file_name)) = (abs.parent(), abs.file_name())
+        && let Ok(canon_parent) = std::fs::canonicalize(parent)
+    {
+        return canon_parent.join(file_name).to_string_lossy().into_owned();
+    }
+    normalize_path_lexical(&abs)
+}
+
+fn normalize_path_lexical(path: &Path) -> String {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out.to_string_lossy().into_owned()
+}
+
+fn is_connection_lost_message(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("connection closed")
+        || lower.contains("connection lost")
+        || lower.contains("broken pipe")
+        || lower.contains("connection reset")
+        || lower.contains("unexpected eof")
+        || lower.contains("socket closed")
+        || lower.contains("session expired")
+}
+
+fn is_stale_session_error(err: &CoreError) -> bool {
+    match err {
+        CoreError::SessionNotFound(_) => true,
+        CoreError::Database(db_err) => is_stale_db_error(db_err),
+        _ => false,
+    }
+}
+
+fn is_stale_db_error(err: &DbError) -> bool {
+    err.is_connection_lost() || is_connection_lost_message(&err.to_string())
+}
+
+fn parse_max_rows(args: &Value, default_max_rows: usize) -> Result<usize, String> {
+    match args.get("max_rows") {
+        None | Some(Value::Null) => Ok(default_max_rows),
+        Some(v) => match v.as_u64() {
+            Some(n) if (1..=HARD_MAX_ROWS as u64).contains(&n) => Ok(n as usize),
+            Some(n) if n > HARD_MAX_ROWS as u64 => Err(format!(
+                "Invalid 'max_rows': must be an integer between 1 and {HARD_MAX_ROWS} (got {n})"
+            )),
+            _ => Err(format!(
+                "Invalid 'max_rows': must be a positive integer between 1 and {HARD_MAX_ROWS}"
+            )),
+        },
     }
 }
 
@@ -664,4 +1000,266 @@ fn row_to_bounded_json(columns: &[ColumnMeta], row: &[DbValue]) -> Value {
         map.insert(col.name.clone(), val);
     }
     Value::Object(map)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn new_ctx(cfg: McpConfig) -> McpContext {
+        let core = Arc::new(DbmngCore::open_in_memory().unwrap());
+        McpContext::new(core, cfg)
+    }
+
+    #[tokio::test]
+    async fn ad_hoc_sqlite_paths_blocked_by_default() {
+        let ctx = new_ctx(McpConfig::default());
+        let req = InFlightRequest::new();
+
+        for target in [":memory:", "dbmng.db", "/tmp/some-test.sqlite", "./local.sqlite3"] {
+            let res = ctx
+                .tool_query(&json!({ "connection": target, "query": "SELECT 1" }), &req)
+                .await;
+            let err = res.expect_err(&format!("expected {target} to be rejected"));
+            assert!(
+                err.contains("disabled") || err.contains("allow-sqlite-paths"),
+                "unexpected error for {target}: {err}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn allowlist_does_not_match_sqlite_basename() {
+        let ctx = new_ctx(McpConfig {
+            allowed_connections: vec!["mydb.sqlite".to_string()],
+            ..Default::default()
+        });
+        let req = InFlightRequest::new();
+
+        let err = ctx
+            .tool_query(
+                &json!({ "connection": "/tmp/mydb.sqlite", "query": "SELECT 1" }),
+                &req,
+            )
+            .await
+            .expect_err("basename allowlist entry must not match arbitrary directory path");
+        assert!(err.contains("disabled") || err.contains("allow-sqlite-paths"));
+    }
+
+    #[tokio::test]
+    async fn explicit_memory_allowlist_reuses_same_session_and_state() {
+        let ctx = new_ctx(McpConfig {
+            allow_write: true,
+            allowed_connections: vec![":memory:".to_string()],
+            ..Default::default()
+        });
+        let req = InFlightRequest::new();
+
+        let s1 = ctx.get_or_open_session(":memory:", None).await.unwrap();
+        let s2 = ctx.get_or_open_session(":memory:", None).await.unwrap();
+        assert_eq!(s1.id, s2.id, "repeated :memory: calls must reuse the same session");
+
+        ctx.tool_query(
+            &json!({
+                "connection": ":memory:",
+                "query": "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO items (name) VALUES ('ok');"
+            }),
+            &req,
+        )
+        .await
+        .unwrap();
+
+        let out = ctx
+            .tool_query(
+                &json!({
+                    "connection": ":memory:",
+                    "query": "SELECT name FROM items"
+                }),
+                &req,
+            )
+            .await
+            .unwrap();
+        let payload: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(payload["rows"], json!([{ "name": "ok" }]));
+    }
+
+    #[tokio::test]
+    async fn sqlite_database_override_cannot_escape_allowlisted_path() {
+        let ctx = new_ctx(McpConfig {
+            allowed_connections: vec![":memory:".to_string()],
+            ..Default::default()
+        });
+        let req = InFlightRequest::new();
+
+        let err = ctx
+            .tool_query(
+                &json!({
+                    "connection": ":memory:",
+                    "database": "/tmp/escape.db",
+                    "query": "SELECT 1"
+                }),
+                &req,
+            )
+            .await
+            .expect_err("database override must not redirect SQLite target path");
+        assert!(err.contains("Cannot override SQLite target path"));
+    }
+
+    #[tokio::test]
+    async fn saved_profile_matched_before_sqlite_path_fallback() {
+        let core = Arc::new(DbmngCore::open_in_memory().unwrap());
+        let saved = ConnectionConfig::new(
+            "mydb.sqlite",
+            DatabaseEngine::Postgres,
+            "db.example.internal",
+            5432,
+            "reader",
+            Some("app".to_string()),
+        );
+        core.save_connection(&saved, None).unwrap();
+
+        let ctx = McpContext::new(
+            core,
+            McpConfig {
+                allowed_connections: vec!["MYDB.SQLITE".to_string()],
+                ..Default::default()
+            },
+        );
+
+        let by_name = ctx.resolve_target("mydb.sqlite").unwrap();
+        match by_name {
+            ResolvedTarget::Saved(cfg) => assert_eq!(cfg.id, saved.id),
+            ResolvedTarget::SqlitePath { .. } => {
+                panic!("expected saved profile match, got ad-hoc SqlitePath")
+            }
+        }
+
+        let by_id = ctx.resolve_target(&saved.id.to_string()).unwrap();
+        match by_id {
+            ResolvedTarget::Saved(cfg) => assert_eq!(cfg.id, saved.id),
+            ResolvedTarget::SqlitePath { .. } => {
+                panic!("expected saved profile UUID match, got ad-hoc SqlitePath")
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn tool_query_rejects_invalid_max_rows() {
+        let ctx = new_ctx(McpConfig {
+            allow_sqlite_paths: true,
+            ..Default::default()
+        });
+        let req = InFlightRequest::new();
+
+        for bad in [json!(0), json!(-1), json!(1.5), json!("10"), json!(1001), json!(true)] {
+            let err = ctx
+                .tool_query(
+                    &json!({
+                        "connection": ":memory:",
+                        "query": "SELECT 1",
+                        "max_rows": bad
+                    }),
+                    &req,
+                )
+                .await
+                .expect_err(&format!("max_rows={bad} should be rejected"));
+            assert!(err.contains("max_rows"), "unexpected error: {err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn tool_query_trims_database_argument() {
+        let ctx = new_ctx(McpConfig {
+            allowed_connections: vec![":memory:".to_string()],
+            ..Default::default()
+        });
+        let req = InFlightRequest::new();
+
+        let out = ctx
+            .tool_query(
+                &json!({
+                    "connection": ":memory:",
+                    "database": "  main  ",
+                    "query": "SELECT 42 AS answer"
+                }),
+                &req,
+            )
+            .await
+            .unwrap();
+        let payload: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(payload["rows"], json!([{ "answer": 42 }]));
+    }
+
+    #[tokio::test]
+    async fn stale_cached_session_evicts_and_reconnects_once() {
+        let core = Arc::new(DbmngCore::open_in_memory().unwrap());
+        let ctx = McpContext::new(
+            Arc::clone(&core),
+            McpConfig {
+                allow_sqlite_paths: true,
+                ..Default::default()
+            },
+        );
+        let req = InFlightRequest::new();
+
+        let first = ctx.get_or_open_session(":memory:", None).await.unwrap();
+        core.close_session(first.id).await.unwrap();
+
+        let out = ctx
+            .tool_query(
+                &json!({
+                    "connection": ":memory:",
+                    "query": "SELECT 7 AS ok"
+                }),
+                &req,
+            )
+            .await
+            .unwrap();
+        let payload: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(payload["rows"], json!([{ "ok": 7 }]));
+
+        let second = ctx.get_or_open_session(":memory:", None).await.unwrap();
+        assert_ne!(first.id, second.id);
+    }
+
+    #[tokio::test]
+    async fn concurrent_get_or_open_session_deduplicates_without_leak() {
+        let ctx = Arc::new(new_ctx(McpConfig {
+            allow_sqlite_paths: true,
+            ..Default::default()
+        }));
+
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let c = Arc::clone(&ctx);
+            handles.push(tokio::spawn(async move {
+                c.get_or_open_session(":memory:", None).await.unwrap().id
+            }));
+        }
+
+        let mut ids = Vec::new();
+        for h in handles {
+            ids.push(h.await.unwrap());
+        }
+        let first = ids[0];
+        assert!(
+            ids.iter().all(|id| *id == first),
+            "all concurrent callers must converge on one SessionId"
+        );
+        assert_eq!(ctx.sessions.lock().await.len(), 1);
+    }
+
+    #[test]
+    fn register_request_rejects_duplicate_in_flight_id() {
+        let ctx = new_ctx(McpConfig::default());
+        let id = json!(42);
+        let first = ctx.register_request(&id).expect("first registration succeeds");
+        assert!(
+            ctx.register_request(&id).is_none(),
+            "duplicate in-flight id must be rejected"
+        );
+        assert!(!first.is_cancelled());
+        ctx.finish_request(&id);
+        assert!(ctx.register_request(&id).is_some());
+    }
 }
