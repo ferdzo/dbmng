@@ -133,16 +133,16 @@ impl Drop for ActiveSshTunnel {
         if let Some(task) = self.task.take() {
             task.abort();
         }
-        if let Some(ssh_handle) = self.ssh_handle.take() {
-            if let Ok(rt) = tokio::runtime::Handle::try_current() {
-                rt.spawn(async move {
-                    let _ = tokio::time::timeout(
-                        TEARDOWN_TIMEOUT,
-                        ssh_handle.disconnect(russh::Disconnect::ByApplication, "", "en"),
-                    )
-                    .await;
-                });
-            }
+        if let Some(ssh_handle) = self.ssh_handle.take()
+            && let Ok(rt) = tokio::runtime::Handle::try_current()
+        {
+            rt.spawn(async move {
+                let _ = tokio::time::timeout(
+                    TEARDOWN_TIMEOUT,
+                    ssh_handle.disconnect(russh::Disconnect::ByApplication, "", "en"),
+                )
+                .await;
+            });
         }
     }
 }
@@ -348,12 +348,12 @@ async fn authenticate_ssh(
                     }
                 }
             }
-            if !authed.success() {
-                if let Some(e) = last_err {
-                    return Err(CoreError::from(DbError::AuthenticationFailed(format!(
-                        "SSH agent auth failed: {e}"
-                    ))));
-                }
+            if !authed.success()
+                && let Some(e) = last_err
+            {
+                return Err(CoreError::from(DbError::AuthenticationFailed(format!(
+                    "SSH agent auth failed: {e}"
+                ))));
             }
             authed
         }
