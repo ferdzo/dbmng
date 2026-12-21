@@ -156,18 +156,70 @@ impl TransactionState {
     /// Update transaction state from a newly completed SQL statement (`BEGIN` / `START TRANSACTION`
     /// vs `COMMIT` / `END` / non-savepoint `ROLLBACK`).
     pub fn update_for_sql(&mut self, sql: &str) {
-        let trimmed = sql.trim_start().to_ascii_uppercase();
-        if trimmed.starts_with("BEGIN") || trimmed.starts_with("START TRANSACTION") {
-            *self = TransactionState::InTransaction;
-        } else if trimmed.starts_with("COMMIT")
-            || trimmed.starts_with("END")
-            || (trimmed.starts_with("ROLLBACK")
-                && !trimmed.contains("TO SAVEPOINT")
-                && !trimmed.contains("TO "))
-        {
-            *self = TransactionState::Idle;
+        let Some((first, rest)) = next_sql_keyword(sql) else {
+            return;
+        };
+        let second = next_sql_keyword(rest);
+        let second_kw = second.as_ref().map(|(k, _)| k.as_str());
+        match first.as_str() {
+            "BEGIN" => {
+                *self = TransactionState::InTransaction;
+            }
+            "START" if second_kw == Some("TRANSACTION") => {
+                *self = TransactionState::InTransaction;
+            }
+            "COMMIT" => {
+                *self = TransactionState::Idle;
+            }
+            "END" if !matches!(second_kw, Some("IF" | "LOOP" | "CASE")) => {
+                *self = TransactionState::Idle;
+            }
+            "ROLLBACK" => {
+                let is_savepoint_rollback = match second_kw {
+                    Some("TO") => true,
+                    Some("WORK" | "TRANSACTION") => second
+                        .as_ref()
+                        .and_then(|(_, r2)| next_sql_keyword(r2))
+                        .is_some_and(|(third, _)| third == "TO"),
+                    _ => false,
+                };
+                if !is_savepoint_rollback {
+                    *self = TransactionState::Idle;
+                }
+            }
+            _ => {}
         }
     }
+}
+
+fn skip_leading_ws_and_comments(mut s: &str) -> &str {
+    loop {
+        s = s.trim_start();
+        if let Some(rest) = s.strip_prefix("--") {
+            s = rest.split_once('\n').map(|(_, r)| r).unwrap_or("");
+        } else if let Some(rest) = s.strip_prefix("/*") {
+            match rest.split_once("*/") {
+                Some((_, r)) => s = r,
+                None => return "",
+            }
+        } else {
+            return s;
+        }
+    }
+}
+
+fn next_sql_keyword(s: &str) -> Option<(String, &str)> {
+    let s = skip_leading_ws_and_comments(s);
+    if s.is_empty() {
+        return None;
+    }
+    let end = s
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(s.len());
+    if end == 0 {
+        return None;
+    }
+    Some((s[..end].to_ascii_uppercase(), &s[end..]))
 }
 
 /// Live session status metadata.
@@ -202,6 +254,43 @@ mod tests {
         state.update_for_sql("START TRANSACTION");
         assert_eq!(state, TransactionState::InTransaction);
         state.update_for_sql("COMMIT;");
+        assert_eq!(state, TransactionState::Idle);
+    }
+
+    #[test]
+    fn transaction_state_handles_comments_and_word_boundaries() {
+        let mut state = TransactionState::Idle;
+
+        // Word boundary: BEGINNING must not enter a transaction.
+        state.update_for_sql("BEGINNING");
+        assert_eq!(state, TransactionState::Idle);
+
+        // Leading comments before BEGIN must enter a transaction.
+        state.update_for_sql("-- start tx\n/* block comment */ BEGIN;");
+        assert_eq!(state, TransactionState::InTransaction);
+
+        // END IF / END LOOP / END CASE must not close the active transaction.
+        state.update_for_sql("END IF;");
+        assert_eq!(state, TransactionState::InTransaction);
+        state.update_for_sql("/* c */ END LOOP;");
+        assert_eq!(state, TransactionState::InTransaction);
+        state.update_for_sql("END CASE");
+        assert_eq!(state, TransactionState::InTransaction);
+
+        // ROLLBACK with a comment containing "to " must still roll back the transaction.
+        state.update_for_sql("ROLLBACK /* note to self */");
+        assert_eq!(state, TransactionState::Idle);
+
+        // START TRANSACTION with interstitial comment.
+        state.update_for_sql("START /* tx */ TRANSACTION;");
+        assert_eq!(state, TransactionState::InTransaction);
+
+        // ROLLBACK WORK TO SAVEPOINT keeps the transaction open.
+        state.update_for_sql("ROLLBACK WORK TO SAVEPOINT sp2");
+        assert_eq!(state, TransactionState::InTransaction);
+
+        // Bare END closes the transaction.
+        state.update_for_sql("-- done\nEND;");
         assert_eq!(state, TransactionState::Idle);
     }
 }

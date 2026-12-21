@@ -59,14 +59,57 @@ fn is_cql_read_only(cql: &str) -> bool {
     matches!(head.as_str(), "SELECT" | "DESCRIBE" | "DESC" | "LIST" | "USE")
 }
 
-fn extract_use_keyspace(cql: &str) -> Option<String> {
-    let mut parts = cql.trim().trim_end_matches(';').split_whitespace();
-    let first = parts.next()?;
+/// Parse a CQL `USE <keyspace>` statement into `(keyspace_name, case_sensitive)`.
+/// Unquoted CQL identifiers fold to lowercase with `case_sensitive = false`;
+/// double-quoted identifiers preserve case (with `""` unescaped) and set `case_sensitive = true`.
+fn extract_use_keyspace(cql: &str) -> Option<(String, bool)> {
+    let trimmed = cql.trim().trim_end_matches(';').trim();
+    let split_idx = trimmed.find(char::is_whitespace)?;
+    let (first, rest) = trimmed.split_at(split_idx);
     if !first.eq_ignore_ascii_case("USE") {
         return None;
     }
-    let ks = parts.next()?;
-    Some(ks.trim_matches('"').to_string())
+    let arg = rest.trim();
+    if arg.is_empty() {
+        return None;
+    }
+    if let Some(after_open) = arg.strip_prefix('"') {
+        let mut out = String::new();
+        let mut chars = after_open.chars().peekable();
+        let mut closed = false;
+        while let Some(ch) = chars.next() {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    out.push('"');
+                } else {
+                    closed = true;
+                    break;
+                }
+            } else {
+                out.push(ch);
+            }
+        }
+        if !closed || out.is_empty() || chars.any(|c| !c.is_whitespace()) {
+            return None;
+        }
+        Some((out, true))
+    } else {
+        if arg.contains(char::is_whitespace) {
+            return None;
+        }
+        Some((arg.to_ascii_lowercase(), false))
+    }
+}
+
+fn parse_keyspace_arg(raw: &str) -> (String, bool) {
+    let s = raw.trim();
+    if let Some(after_open) = s.strip_prefix('"')
+        && let Some(inner) = after_open.strip_suffix('"')
+    {
+        return (inner.replace("\"\"", "\""), true);
+    }
+    (s.to_string(), true)
 }
 
 #[async_trait]
@@ -149,8 +192,8 @@ impl DatabaseSession for ScyllaSession {
             }
 
             // Handle `USE <keyspace>` via driver's dedicated method so all node pools switch.
-            if let Some(ks) = extract_use_keyspace(&trimmed) {
-                match session.use_keyspace(&ks, true).await {
+            if let Some((ks, case_sensitive)) = extract_use_keyspace(&trimmed) {
+                match session.use_keyspace(&ks, case_sensitive).await {
                     Ok(()) => {
                         *active_ks.write().await = Some(ks);
                         let _ = tx
@@ -295,11 +338,12 @@ impl DatabaseSession for ScyllaSession {
     }
 
     async fn switch_namespace(&self, namespace: &str) -> DbResult<()> {
+        let (ks, case_sensitive) = parse_keyspace_arg(namespace);
         self.session
-            .use_keyspace(namespace, true)
+            .use_keyspace(&ks, case_sensitive)
             .await
             .map_err(map_scylla_err)?;
-        *self.active_keyspace.write().await = Some(namespace.to_string());
+        *self.active_keyspace.write().await = Some(ks);
         Ok(())
     }
 
@@ -364,7 +408,8 @@ async fn connect_session(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        builder = builder.use_keyspace(ks, true);
+        let (ks_name, case_sensitive) = parse_keyspace_arg(ks);
+        builder = builder.use_keyspace(ks_name, case_sensitive);
     }
 
     if let Some(tls_ctx) = build_tls_context(&config.tls)? {
@@ -453,7 +498,20 @@ mod tests {
         assert!(!is_cql_read_only("DROP TABLE ks.users"));
         assert_eq!(
             extract_use_keyspace("USE \"my_ks\";"),
-            Some("my_ks".to_string())
+            Some(("my_ks".to_string(), true))
         );
+        assert_eq!(
+            extract_use_keyspace("USE MyKeyspace;"),
+            Some(("mykeyspace".to_string(), false))
+        );
+        assert_eq!(
+            extract_use_keyspace("USE \"MyKeyspace\""),
+            Some(("MyKeyspace".to_string(), true))
+        );
+        assert_eq!(
+            extract_use_keyspace("USE \"a\"\"b\";"),
+            Some(("a\"b".to_string(), true))
+        );
+        assert_eq!(extract_use_keyspace("USE \"unterminated"), None);
     }
 }

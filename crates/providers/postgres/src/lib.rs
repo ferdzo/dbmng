@@ -29,24 +29,23 @@ use crate::types::{columns_to_meta, decode_row};
 struct PostgresCanceller {
     token: CancelToken,
     tls: dbmng_database::TlsConfig,
+    use_tls: bool,
 }
 
 #[async_trait]
 impl QueryCanceller for PostgresCanceller {
     async fn cancel(&self) -> DbResult<()> {
-        match self.tls.mode {
-            TlsMode::Disable => self
-                .token
+        if !self.use_tls {
+            self.token
                 .cancel_query(NoTls)
                 .await
-                .map_err(map_pg_error),
-            _ => {
-                let connector = build_rustls_connector(&self.tls)?;
-                self.token
-                    .cancel_query(connector)
-                    .await
-                    .map_err(map_pg_error)
-            }
+                .map_err(map_pg_error)
+        } else {
+            let connector = build_rustls_connector(&self.tls)?;
+            self.token
+                .cancel_query(connector)
+                .await
+                .map_err(map_pg_error)
         }
     }
 }
@@ -57,6 +56,7 @@ pub struct PostgresSession {
     config: ConnectionConfig,
     credentials: ConnectionCredentials,
     current_db: String,
+    used_tls: bool,
     db_clients: Arc<RwLock<HashMap<String, Arc<Client>>>>,
     tx_state: Arc<RwLock<TransactionState>>,
 }
@@ -76,7 +76,14 @@ impl PostgresSession {
         }
         let mut target_cfg = self.config.clone();
         target_cfg.database = Some(database.to_string());
-        let new_client = Arc::new(PostgresProvider::connect_raw(&target_cfg, &self.credentials).await?);
+        let (client, _) = PostgresProvider::connect_raw(&target_cfg, &self.credentials).await?;
+        if self.config.read_only {
+            client
+                .batch_execute("SET default_transaction_read_only = on")
+                .await
+                .map_err(map_pg_error)?;
+        }
+        let new_client = Arc::new(client);
         self.db_clients
             .write()
             .await
@@ -167,6 +174,7 @@ impl DatabaseSession for PostgresSession {
         let canceller: Arc<dyn QueryCanceller> = Arc::new(PostgresCanceller {
             token: self.client.cancel_token(),
             tls: self.config.tls.clone(),
+            use_tls: self.used_tls,
         });
 
         tokio::spawn(async move {
@@ -364,6 +372,7 @@ impl DatabaseSession for PostgresSession {
     }
 
     async fn close(&self) -> DbResult<()> {
+        self.db_clients.write().await.clear();
         Ok(())
     }
 }
@@ -406,7 +415,7 @@ impl PostgresProvider {
     async fn connect_with_pg_config(
         pg_cfg: Config,
         tls: &dbmng_database::TlsConfig,
-    ) -> DbResult<Client> {
+    ) -> DbResult<(Client, bool)> {
         match tls.mode {
             TlsMode::Disable => {
                 let (client, connection) = pg_cfg.connect(NoTls).await.map_err(map_pg_error)?;
@@ -415,7 +424,7 @@ impl PostgresProvider {
                         warn!("PostgreSQL connection task ended: {e}");
                     }
                 });
-                Ok(client)
+                Ok((client, false))
             }
             TlsMode::Prefer => {
                 let connector = build_rustls_connector(tls)?;
@@ -426,10 +435,10 @@ impl PostgresProvider {
                                 warn!("PostgreSQL TLS connection task ended: {e}");
                             }
                         });
-                        Ok(client)
+                        Ok((client, true))
                     }
-                    Err(_) => {
-                        // Fallback to plaintext for `Prefer`
+                    Err(err) if is_tls_fallback_eligible(&err) => {
+                        // Fallback to plaintext only for TLS/handshake/SSL-not-supported errors.
                         let (client, connection) =
                             pg_cfg.connect(NoTls).await.map_err(map_pg_error)?;
                         tokio::spawn(async move {
@@ -437,8 +446,9 @@ impl PostgresProvider {
                                 warn!("PostgreSQL fallback connection task ended: {e}");
                             }
                         });
-                        Ok(client)
+                        Ok((client, false))
                     }
+                    Err(err) => Err(map_pg_error(err)),
                 }
             }
             TlsMode::Require | TlsMode::VerifyCa | TlsMode::VerifyFull => {
@@ -449,7 +459,7 @@ impl PostgresProvider {
                         warn!("PostgreSQL TLS connection task ended: {e}");
                     }
                 });
-                Ok(client)
+                Ok((client, true))
             }
         }
     }
@@ -457,7 +467,7 @@ impl PostgresProvider {
     async fn connect_raw(
         config: &ConnectionConfig,
         credentials: &ConnectionCredentials,
-    ) -> DbResult<Client> {
+    ) -> DbResult<(Client, bool)> {
         let explicit_db = config
             .database
             .as_deref()
@@ -473,7 +483,7 @@ impl PostgresProvider {
         // instead of letting tokio-postgres treat the username as a database name.
         let maintenance_cfg = Self::build_pg_config(config, credentials, Some("postgres"));
         match Self::connect_with_pg_config(maintenance_cfg, &config.tls).await {
-            Ok(client) => Ok(client),
+            Ok(pair) => Ok(pair),
             Err(first_err) => {
                 let msg = first_err.to_string().to_ascii_lowercase();
                 if (msg.contains("does not exist") || msg.contains("3d000"))
@@ -488,6 +498,28 @@ impl PostgresProvider {
             }
         }
     }
+}
+
+fn is_tls_fallback_eligible(err: &tokio_postgres::Error) -> bool {
+    if err.as_db_error().is_some() {
+        return false;
+    }
+    is_tls_fallback_message(&err.to_string())
+}
+
+fn is_tls_fallback_message(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    if lower.contains("timeout")
+        || lower.contains("timed out")
+        || lower.contains("authentication")
+        || lower.contains("password")
+    {
+        return false;
+    }
+    lower.contains("tls")
+        || lower.contains("ssl")
+        || lower.contains("handshake")
+        || lower.contains("certificate")
 }
 
 #[async_trait]
@@ -505,7 +537,7 @@ impl DatabaseProvider for PostgresProvider {
         config: &ConnectionConfig,
         credentials: &ConnectionCredentials,
     ) -> DbResult<String> {
-        let client = Self::connect_raw(config, credentials).await?;
+        let (client, _) = Self::connect_raw(config, credentials).await?;
         let row = client
             .query_one("SELECT version()", &[])
             .await
@@ -519,7 +551,7 @@ impl DatabaseProvider for PostgresProvider {
         config: &ConnectionConfig,
         credentials: &ConnectionCredentials,
     ) -> DbResult<Arc<dyn DatabaseSession>> {
-        let client = Self::connect_raw(config, credentials).await?;
+        let (client, used_tls) = Self::connect_raw(config, credentials).await?;
         if config.read_only {
             client
                 .batch_execute("SET default_transaction_read_only = on")
@@ -536,8 +568,23 @@ impl DatabaseProvider for PostgresProvider {
             config: config.clone(),
             credentials: credentials.clone(),
             current_db,
+            used_tls,
             db_clients: Arc::new(RwLock::new(HashMap::new())),
             tx_state: Arc::new(RwLock::new(TransactionState::Idle)),
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tls_prefer_fallback_only_on_tls_errors() {
+        assert!(is_tls_fallback_message("error performing TLS handshake: server does not support TLS"));
+        assert!(is_tls_fallback_message("SSL connection failed"));
+        assert!(!is_tls_fallback_message("connection timed out"));
+        assert!(!is_tls_fallback_message("password authentication failed"));
+        assert!(!is_tls_fallback_message("database \"nope\" does not exist"));
     }
 }

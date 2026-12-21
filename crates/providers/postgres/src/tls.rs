@@ -58,12 +58,63 @@ impl ServerCertVerifier for NoCertificateVerification {
     }
 }
 
+fn load_client_auth(
+    tls: &TlsConfig,
+) -> DbResult<Option<(Vec<CertificateDer<'static>>, rustls::pki_types::PrivateKeyDer<'static>)>> {
+    let cert_path = tls
+        .client_cert_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let key_path = tls
+        .client_key_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    match (cert_path, key_path) {
+        (None, None) => Ok(None),
+        (Some(_), None) | (None, Some(_)) => Err(DbError::TlsError(
+            "Both client certificate and client key paths are required for mTLS".into(),
+        )),
+        (Some(cert_path), Some(key_path)) => {
+            let cert_file = File::open(cert_path).map_err(|e| {
+                DbError::TlsError(format!("Failed to open client cert {cert_path}: {e}"))
+            })?;
+            let mut cert_reader = BufReader::new(cert_file);
+            let cert_chain = rustls_pemfile::certs(&mut cert_reader)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| DbError::TlsError(format!("Invalid client cert PEM: {e}")))?;
+            if cert_chain.is_empty() {
+                return Err(DbError::TlsError(format!(
+                    "No certificates found in client cert PEM {cert_path}"
+                )));
+            }
+
+            let key_file = File::open(key_path).map_err(|e| {
+                DbError::TlsError(format!("Failed to open client key {key_path}: {e}"))
+            })?;
+            let mut key_reader = BufReader::new(key_file);
+            let key = rustls_pemfile::private_key(&mut key_reader)
+                .map_err(|e| DbError::TlsError(format!("Invalid client key PEM: {e}")))?
+                .ok_or_else(|| {
+                    DbError::TlsError(format!(
+                        "No private key found in client key PEM {key_path}"
+                    ))
+                })?;
+
+            Ok(Some((cert_chain, key)))
+        }
+    }
+}
+
 pub fn build_rustls_connector(tls: &TlsConfig) -> DbResult<MakeRustlsConnect> {
     // ring is pinned workspace-wide as the rustls crypto provider.
     #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let client_auth = load_client_auth(tls)?;
 
-    let client_config = match tls.mode {
+    let builder = match tls.mode {
         TlsMode::Disable => {
             return Err(DbError::TlsError(
                 "build_rustls_connector called with TlsMode::Disable".into(),
@@ -73,15 +124,15 @@ pub fn build_rustls_connector(tls: &TlsConfig) -> DbResult<MakeRustlsConnect> {
             .with_safe_default_protocol_versions()
             .map_err(|e| DbError::TlsError(e.to_string()))?
             .dangerous()
-            .with_custom_certificate_verifier(Arc::new(NoCertificateVerification))
-            .with_no_client_auth(),
+            .with_custom_certificate_verifier(Arc::new(NoCertificateVerification)),
         TlsMode::VerifyCa | TlsMode::VerifyFull => {
             let mut root_store = RootCertStore::empty();
             root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
 
             if let Some(ca_path) = &tls.ca_cert_path {
-                let file = File::open(ca_path)
-                    .map_err(|e| DbError::TlsError(format!("Failed to open CA cert {ca_path}: {e}")))?;
+                let file = File::open(ca_path).map_err(|e| {
+                    DbError::TlsError(format!("Failed to open CA cert {ca_path}: {e}"))
+                })?;
                 let mut reader = BufReader::new(file);
                 let certs = rustls_pemfile::certs(&mut reader)
                     .collect::<Result<Vec<_>, _>>()
@@ -97,8 +148,14 @@ pub fn build_rustls_connector(tls: &TlsConfig) -> DbResult<MakeRustlsConnect> {
                 .with_safe_default_protocol_versions()
                 .map_err(|e| DbError::TlsError(e.to_string()))?
                 .with_root_certificates(root_store)
-                .with_no_client_auth()
         }
+    };
+
+    let client_config = match client_auth {
+        Some((cert_chain, key)) => builder
+            .with_client_auth_cert(cert_chain, key)
+            .map_err(|e| DbError::TlsError(format!("Invalid mTLS client auth config: {e}")))?,
+        None => builder.with_no_client_auth(),
     };
 
     Ok(MakeRustlsConnect::new(client_config))

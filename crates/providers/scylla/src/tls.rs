@@ -10,11 +10,65 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
 use scylla::client::session::TlsContext;
 
+fn load_client_auth(
+    tls: &TlsConfig,
+) -> DbResult<Option<(Vec<CertificateDer<'static>>, rustls::pki_types::PrivateKeyDer<'static>)>> {
+    let cert_path = tls
+        .client_cert_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let key_path = tls
+        .client_key_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    match (cert_path, key_path) {
+        (None, None) => Ok(None),
+        (Some(_), None) | (None, Some(_)) => Err(DbError::TlsError(
+            "Both client certificate and client key paths are required for mTLS".into(),
+        )),
+        (Some(cert_path), Some(key_path)) => {
+            let cert_file = File::open(cert_path).map_err(|e| {
+                DbError::TlsError(format!("Failed to open client certificate '{cert_path}': {e}"))
+            })?;
+            let mut cert_reader = BufReader::new(cert_file);
+            let cert_chain = rustls_pemfile::certs(&mut cert_reader)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| {
+                    DbError::TlsError(format!("Failed to parse client certificate '{cert_path}': {e}"))
+                })?;
+            if cert_chain.is_empty() {
+                return Err(DbError::TlsError(format!(
+                    "No certificates found in client certificate '{cert_path}'"
+                )));
+            }
+
+            let key_file = File::open(key_path).map_err(|e| {
+                DbError::TlsError(format!("Failed to open client key '{key_path}': {e}"))
+            })?;
+            let mut key_reader = BufReader::new(key_file);
+            let key = rustls_pemfile::private_key(&mut key_reader)
+                .map_err(|e| {
+                    DbError::TlsError(format!("Failed to parse client key '{key_path}': {e}"))
+                })?
+                .ok_or_else(|| {
+                    DbError::TlsError(format!("No private key found in client key '{key_path}'"))
+                })?;
+
+            Ok(Some((cert_chain, key)))
+        }
+    }
+}
+
 /// Build an optional `scylla::client::session::TlsContext` from `TlsConfig`.
 pub(crate) fn build_tls_context(tls: &TlsConfig) -> DbResult<Option<TlsContext>> {
     if tls.mode == TlsMode::Disable {
         return Ok(None);
     }
+
+    let client_auth = load_client_auth(tls)?;
 
     let mut roots = RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
@@ -49,13 +103,19 @@ pub(crate) fn build_tls_context(tls: &TlsConfig) -> DbResult<Option<TlsContext>>
 
     let verify_certs = matches!(tls.mode, TlsMode::VerifyCa | TlsMode::VerifyFull);
 
-    let config = if verify_certs {
-        builder.with_root_certificates(roots).with_no_client_auth()
+    let builder = if verify_certs {
+        builder.with_root_certificates(roots)
     } else {
         builder
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(NoCertificateVerification))
-            .with_no_client_auth()
+    };
+
+    let config = match client_auth {
+        Some((cert_chain, key)) => builder
+            .with_client_auth_cert(cert_chain, key)
+            .map_err(|e| DbError::TlsError(format!("Invalid mTLS client auth config: {e}")))?,
+        None => builder.with_no_client_auth(),
     };
 
     Ok(Some(TlsContext::Rustls023(Arc::new(config))))

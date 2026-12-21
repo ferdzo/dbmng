@@ -57,6 +57,141 @@ fn decode_column_data(data: &ColumnData<'_>) -> DbValue {
     }
 }
 
+fn clear_catalog_on_transport_err(guard: &mut Option<MssqlClient>, err: &DbError) {
+    if !matches!(err, DbError::QueryError(_)) {
+        *guard = None;
+    }
+}
+
+/// Returns `true` when `sql` contains only read-only statements safe for read-only MSSQL sessions.
+fn is_mssql_read_only_sql(sql: &str) -> bool {
+    let mut has_statement = false;
+    for stmt in split_sql_statements(sql) {
+        let mut iter = sql_keywords(&stmt);
+        let Some(first) = iter.next() else {
+            continue;
+        };
+        has_statement = true;
+        match first.as_str() {
+            "SELECT" | "EXPLAIN" | "VALUES" => {
+                // `SELECT ... INTO <table>` creates a table and mutates the database.
+                if first == "SELECT" && iter.any(|kw| kw == "INTO") {
+                    return false;
+                }
+            }
+            "WITH" => {
+                // Reject writeable CTEs or SELECT ... INTO after CTE definitions.
+                for kw in iter {
+                    if matches!(
+                        kw.as_str(),
+                        "INSERT"
+                            | "UPDATE"
+                            | "DELETE"
+                            | "MERGE"
+                            | "INTO"
+                            | "DROP"
+                            | "ALTER"
+                            | "CREATE"
+                            | "TRUNCATE"
+                            | "EXEC"
+                            | "EXECUTE"
+                    ) {
+                        return false;
+                    }
+                }
+            }
+            _ => return false,
+        }
+    }
+    has_statement
+}
+
+/// Split SQL text on `;` outside comments (`--`, `/* */`), string literals (`'...'`),
+/// and quoted identifiers (`"..."`, `[...]`).
+fn split_sql_statements(sql: &str) -> Vec<String> {
+    let bytes = sql.as_bytes();
+    let mut stmts = Vec::new();
+    let mut cur = String::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'-' && bytes.get(i + 1) == Some(&b'-') {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            cur.push(' ');
+        } else if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            cur.push(' ');
+        } else if b == b'\'' {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\'' {
+                    if bytes.get(i + 1) == Some(&b'\'') {
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            cur.push(' ');
+        } else if b == b'"' {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'"' {
+                    if bytes.get(i + 1) == Some(&b'"') {
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            cur.push(' ');
+        } else if b == b'[' {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b']' {
+                    if bytes.get(i + 1) == Some(&b']') {
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            cur.push(' ');
+        } else if b == b';' {
+            stmts.push(std::mem::take(&mut cur));
+            i += 1;
+        } else {
+            let ch = sql[i..].chars().next().unwrap();
+            cur.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    if !cur.trim().is_empty() {
+        stmts.push(cur);
+    }
+    stmts
+}
+
+fn sql_keywords(stripped_stmt: &str) -> impl Iterator<Item = String> + '_ {
+    stripped_stmt
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_uppercase())
+}
+
 /// Persistent SQL Server session.
 pub struct MssqlSession {
     client: Arc<Mutex<MssqlClient>>,
@@ -65,6 +200,8 @@ pub struct MssqlSession {
     catalog_client: Arc<Mutex<Option<MssqlClient>>>,
     config: ConnectionConfig,
     credentials: ConnectionCredentials,
+    active_schema: Arc<RwLock<String>>,
+    read_only: bool,
     tx_state: Arc<RwLock<TransactionState>>,
 }
 
@@ -85,19 +222,31 @@ impl MssqlSession {
 impl CatalogProvider for MssqlSession {
     async fn list_databases(&self) -> DbResult<Vec<DatabaseInfo>> {
         let mut guard = self.lock_catalog_client().await?;
-        let client = guard.as_mut().expect("catalog client initialized");
-        let rows = client
-            .simple_query(
-                "SELECT name, CASE WHEN name = DB_NAME() THEN 1 ELSE 0 END AS is_curr
-                 FROM sys.databases
-                 WHERE state = 0 AND HAS_DBACCESS(name) = 1
-                 ORDER BY is_curr DESC, name",
-            )
+        let res = {
+            let client = guard.as_mut().expect("catalog client initialized");
+            async {
+                client
+                    .simple_query(
+                        "SELECT name, CASE WHEN name = DB_NAME() THEN 1 ELSE 0 END AS is_curr
+                         FROM sys.databases
+                         WHERE state = 0 AND HAS_DBACCESS(name) = 1
+                         ORDER BY is_curr DESC, name",
+                    )
+                    .await
+                    .map_err(map_tds_err)?
+                    .into_first_result()
+                    .await
+                    .map_err(map_tds_err)
+            }
             .await
-            .map_err(map_tds_err)?
-            .into_first_result()
-            .await
-            .map_err(map_tds_err)?;
+        };
+        let rows = match res {
+            Ok(r) => r,
+            Err(e) => {
+                clear_catalog_on_transport_err(&mut guard, &e);
+                return Err(e);
+            }
+        };
 
         Ok(rows
             .into_iter()
@@ -111,19 +260,31 @@ impl CatalogProvider for MssqlSession {
 
     async fn list_namespaces(&self, database: &str) -> DbResult<Vec<NamespaceInfo>> {
         let mut guard = self.lock_catalog_client().await?;
-        let client = guard.as_mut().expect("catalog client initialized");
         let q_db = DatabaseEngine::Mssql.quote_identifier(database);
         let sql = format!(
             "SELECT SCHEMA_NAME FROM {q_db}.INFORMATION_SCHEMA.SCHEMATA
              ORDER BY CASE WHEN SCHEMA_NAME = 'dbo' THEN 0 ELSE 1 END, SCHEMA_NAME"
         );
-        let rows = client
-            .simple_query(sql)
+        let res = {
+            let client = guard.as_mut().expect("catalog client initialized");
+            async {
+                client
+                    .simple_query(sql)
+                    .await
+                    .map_err(map_tds_err)?
+                    .into_first_result()
+                    .await
+                    .map_err(map_tds_err)
+            }
             .await
-            .map_err(map_tds_err)?
-            .into_first_result()
-            .await
-            .map_err(map_tds_err)?;
+        };
+        let rows = match res {
+            Ok(r) => r,
+            Err(e) => {
+                clear_catalog_on_transport_err(&mut guard, &e);
+                return Err(e);
+            }
+        };
 
         Ok(rows
             .into_iter()
@@ -144,7 +305,6 @@ impl CatalogProvider for MssqlSession {
 
     async fn list_tables(&self, database: &str, namespace: &str) -> DbResult<Vec<TableInfo>> {
         let mut guard = self.lock_catalog_client().await?;
-        let client = guard.as_mut().expect("catalog client initialized");
         let q_db = DatabaseEngine::Mssql.quote_identifier(database);
         let sql = format!(
             "SELECT TABLE_NAME, TABLE_TYPE
@@ -152,13 +312,26 @@ impl CatalogProvider for MssqlSession {
              WHERE TABLE_SCHEMA = @P1
              ORDER BY TABLE_TYPE, TABLE_NAME"
         );
-        let rows = client
-            .query(sql, &[&namespace])
+        let res = {
+            let client = guard.as_mut().expect("catalog client initialized");
+            async {
+                client
+                    .query(sql, &[&namespace])
+                    .await
+                    .map_err(map_tds_err)?
+                    .into_first_result()
+                    .await
+                    .map_err(map_tds_err)
+            }
             .await
-            .map_err(map_tds_err)?
-            .into_first_result()
-            .await
-            .map_err(map_tds_err)?;
+        };
+        let rows = match res {
+            Ok(r) => r,
+            Err(e) => {
+                clear_catalog_on_transport_err(&mut guard, &e);
+                return Err(e);
+            }
+        };
 
         Ok(rows
             .into_iter()
@@ -184,7 +357,6 @@ impl CatalogProvider for MssqlSession {
 
     async fn list_routines(&self, database: &str, namespace: &str) -> DbResult<Vec<RoutineInfo>> {
         let mut guard = self.lock_catalog_client().await?;
-        let client = guard.as_mut().expect("catalog client initialized");
         let q_db = DatabaseEngine::Mssql.quote_identifier(database);
         let sql = format!(
             "SELECT ROUTINE_NAME, ROUTINE_TYPE, DATA_TYPE
@@ -192,13 +364,26 @@ impl CatalogProvider for MssqlSession {
              WHERE ROUTINE_SCHEMA = @P1
              ORDER BY ROUTINE_NAME"
         );
-        let rows = client
-            .query(sql, &[&namespace])
+        let res = {
+            let client = guard.as_mut().expect("catalog client initialized");
+            async {
+                client
+                    .query(sql, &[&namespace])
+                    .await
+                    .map_err(map_tds_err)?
+                    .into_first_result()
+                    .await
+                    .map_err(map_tds_err)
+            }
             .await
-            .map_err(map_tds_err)?
-            .into_first_result()
-            .await
-            .map_err(map_tds_err)?;
+        };
+        let rows = match res {
+            Ok(r) => r,
+            Err(e) => {
+                clear_catalog_on_transport_err(&mut guard, &e);
+                return Err(e);
+            }
+        };
 
         Ok(rows
             .into_iter()
@@ -230,7 +415,6 @@ impl CatalogProvider for MssqlSession {
         table: &str,
     ) -> DbResult<TableDetails> {
         let mut guard = self.lock_catalog_client().await?;
-        let client = guard.as_mut().expect("catalog client initialized");
         let q_db = DatabaseEngine::Mssql.quote_identifier(database);
 
         let col_sql = format!(
@@ -258,13 +442,27 @@ impl CatalogProvider for MssqlSession {
              WHERE c.TABLE_SCHEMA = @P1 AND c.TABLE_NAME = @P2
              ORDER BY c.ORDINAL_POSITION"
         );
-        let col_rows = client
-            .query(col_sql, &[&namespace, &table])
+        let col_res = {
+            let client = guard.as_mut().expect("catalog client initialized");
+            async {
+                client
+                    .query(col_sql, &[&namespace, &table])
+                    .await
+                    .map_err(map_tds_err)?
+                    .into_first_result()
+                    .await
+                    .map_err(map_tds_err)
+            }
             .await
-            .map_err(map_tds_err)?
-            .into_first_result()
-            .await
-            .map_err(map_tds_err)?;
+        };
+        let col_rows = match col_res {
+            Ok(r) => r,
+            Err(e) => {
+                clear_catalog_on_transport_err(&mut guard, &e);
+                return Err(e);
+            }
+        };
+        let client = guard.as_mut().expect("catalog client initialized");
 
         let columns: Vec<ColumnInfo> = col_rows
             .into_iter()
@@ -462,15 +660,12 @@ impl DatabaseSession for MssqlSession {
             .as_ref()
             .and_then(|r| r.get::<&str, usize>(1))
             .map(String::from);
-        let schema = row
-            .as_ref()
-            .and_then(|r| r.get::<&str, usize>(2))
-            .map(String::from);
+        let schema = self.active_schema.read().await.clone();
 
         Ok(SessionInfo {
             server_version: version,
             current_database: db,
-            current_namespace: schema,
+            current_namespace: Some(schema),
             backend_pid: None,
             transaction_state: *self.tx_state.read().await,
         })
@@ -493,10 +688,16 @@ impl DatabaseSession for MssqlSession {
         sql: &str,
         options: QueryOptions,
     ) -> DbResult<QueryExecutionHandle> {
-        let (tx, rx) = mpsc::channel(32);
+        if self.read_only && !sql.trim().is_empty() && !is_mssql_read_only_sql(sql) {
+            return Err(DbError::query_message(
+                "Connection is in read-only mode; write SQL statements are blocked.",
+            ));
+        }
+        let (tx, rx) = mpsc::channel(options.channel_capacity.max(4));
         let client_arc = Arc::clone(&self.client);
         let sql_owned = sql.to_string();
         let batch_size = options.batch_size.max(1);
+        let max_rows = options.max_rows;
 
         tokio::spawn(async move {
             let started = Instant::now();
@@ -531,9 +732,17 @@ impl DatabaseSession for MssqlSession {
                             if tx.send(QueryEvent::Columns(cols)).await.is_err() {
                                 return;
                             }
+                            if max_rows == Some(0) {
+                                break;
+                            }
                         }
                     }
                     Ok(Some(QueryItem::Row(row))) => {
+                        if let Some(limit) = max_rows
+                            && total_rows >= limit
+                        {
+                            break;
+                        }
                         let values: Vec<DbValue> =
                             row.into_iter().map(|d| decode_column_data(&d)).collect();
                         batch.push(values);
@@ -546,6 +755,11 @@ impl DatabaseSession for MssqlSession {
                             if tx.send(QueryEvent::RowsBatch(to_send)).await.is_err() {
                                 return;
                             }
+                        }
+                        if let Some(limit) = max_rows
+                            && total_rows >= limit
+                        {
+                            break;
                         }
                     }
                     Ok(None) => break,
@@ -615,19 +829,18 @@ impl DatabaseSession for MssqlSession {
     }
 
     async fn switch_namespace(&self, namespace: &str) -> DbResult<()> {
-        let mut client = self.client.lock().await;
-        let q = DatabaseEngine::Mssql.quote_identifier(namespace);
-        client
-            .simple_query(format!("USE {q}"))
-            .await
-            .map_err(map_tds_err)?
-            .into_results()
-            .await
-            .map_err(map_tds_err)?;
+        let schema = namespace.trim();
+        if schema.is_empty() {
+            return Ok(());
+        }
+        *self.active_schema.write().await = schema.to_string();
         Ok(())
     }
 
     async fn close(&self) -> DbResult<()> {
+        if let Some(c) = self.catalog_client.lock().await.take() {
+            let _ = c.close().await;
+        }
         Ok(())
     }
 }
@@ -665,6 +878,9 @@ impl MssqlProvider {
             TlsMode::VerifyCa | TlsMode::VerifyFull => {
                 tds.encryption(EncryptionLevel::Required);
             }
+        }
+        if config.read_only {
+            tds.readonly(true);
         }
         tds.application_name("dbmng");
         tds
@@ -715,12 +931,24 @@ impl DatabaseProvider for MssqlProvider {
         config: &ConnectionConfig,
         credentials: &ConnectionCredentials,
     ) -> DbResult<Arc<dyn DatabaseSession>> {
-        let client = Self::open_client(config, credentials).await?;
+        let mut client = Self::open_client(config, credentials).await?;
+        let initial_schema = match client.simple_query("SELECT SCHEMA_NAME()").await {
+            Ok(s) => s
+                .into_row()
+                .await
+                .ok()
+                .flatten()
+                .and_then(|r| r.get::<&str, usize>(0).map(String::from))
+                .unwrap_or_else(|| "dbo".to_string()),
+            Err(_) => "dbo".to_string(),
+        };
         Ok(Arc::new(MssqlSession {
             client: Arc::new(Mutex::new(client)),
             catalog_client: Arc::new(Mutex::new(None)),
             config: config.clone(),
             credentials: credentials.clone(),
+            active_schema: Arc::new(RwLock::new(initial_schema)),
+            read_only: config.read_only,
             tx_state: Arc::new(RwLock::new(TransactionState::Idle)),
         }))
     }
@@ -741,5 +969,22 @@ mod tests {
         assert!(!desc.is_file_based);
         assert!(desc.capabilities.supports_transactions);
         assert_eq!(desc.capabilities.identifier_quote, '[');
+    }
+
+    #[test]
+    fn mssql_read_only_guard() {
+        assert!(is_mssql_read_only_sql("SELECT 1"));
+        assert!(is_mssql_read_only_sql("-- comment\n/* block */ SELECT id, updated_at FROM dbo.users"));
+        assert!(is_mssql_read_only_sql("WITH cte AS (SELECT 1 AS x) SELECT * FROM cte"));
+        assert!(is_mssql_read_only_sql("SELECT 'DELETE FROM users' AS note"));
+
+        assert!(!is_mssql_read_only_sql("INSERT INTO users VALUES (1)"));
+        assert!(!is_mssql_read_only_sql("UPDATE users SET name = 'a'"));
+        assert!(!is_mssql_read_only_sql("DELETE FROM users"));
+        assert!(!is_mssql_read_only_sql("DROP TABLE users"));
+        assert!(!is_mssql_read_only_sql("EXEC sp_who2"));
+        assert!(!is_mssql_read_only_sql("SELECT * INTO backup_users FROM users"));
+        assert!(!is_mssql_read_only_sql("SELECT 1; DROP TABLE users;"));
+        assert!(!is_mssql_read_only_sql("WITH cte AS (SELECT 1 AS x) DELETE FROM users"));
     }
 }

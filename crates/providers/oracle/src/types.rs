@@ -90,6 +90,6 @@ fn fallback_string(row: &Row, idx: usize) -> DbValue {
     match row.get::<Option<String>>(idx) {
         Ok(Some(s)) => DbValue::Text(s),
         Ok(None) => DbValue::Null,
-        Err(_) => DbValue::Null,
+        Err(e) => DbValue::Text(format!("<decode error: {e}>")),
     }
 }

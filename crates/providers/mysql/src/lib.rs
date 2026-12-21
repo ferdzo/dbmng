@@ -11,9 +11,9 @@ use std::time::Instant;
 use async_trait::async_trait;
 use dbmng_database::{
     CatalogProvider, ConnectionConfig, ConnectionCredentials, DatabaseCapabilities, DatabaseEngine,
-    DatabaseInfo, DatabaseProvider, DatabaseSession, DbResult, NamespaceInfo, ProviderDescriptor,
-    QueryCanceller, QueryEvent, QueryExecutionHandle, QueryOptions, RoutineInfo, SessionInfo,
-    TableDetails, TableInfo, TlsMode, TransactionState,
+    DatabaseInfo, DatabaseProvider, DatabaseSession, DbError, DbResult, NamespaceInfo,
+    ProviderDescriptor, QueryCanceller, QueryEvent, QueryExecutionHandle, QueryOptions,
+    RoutineInfo, SessionInfo, TableDetails, TableInfo, TlsMode, TransactionState,
 };
 use futures::StreamExt;
 use mysql_async::prelude::Queryable;
@@ -44,9 +44,15 @@ impl QueryCanceller for MySqlCanceller {
     }
 }
 
+fn clear_catalog_on_error(guard: &mut Option<Conn>, err: &DbError) {
+    if !matches!(err, DbError::QueryError(_)) {
+        *guard = None;
+    }
+}
+
 /// Persistent MySQL session.
 pub struct MySqlSession {
-    conn: Arc<Mutex<Conn>>,
+    conn: Arc<Mutex<Option<Conn>>>,
     /// Dedicated lazy connection for catalog/prefetch queries so background metadata
     /// introspection never blocks user SQL queries on `self.conn`.
     catalog_conn: Arc<Mutex<Option<Conn>>>,
@@ -73,7 +79,11 @@ impl MySqlSession {
 impl CatalogProvider for MySqlSession {
     async fn list_databases(&self) -> DbResult<Vec<DatabaseInfo>> {
         let mut guard = self.lock_catalog_conn().await?;
-        catalog::list_databases(guard.as_mut().expect("catalog conn initialized")).await
+        let res = catalog::list_databases(guard.as_mut().expect("catalog conn initialized")).await;
+        if let Err(ref e) = res {
+            clear_catalog_on_error(&mut guard, e);
+        }
+        res
     }
 
     async fn list_namespaces(&self, database: &str) -> DbResult<Vec<NamespaceInfo>> {
@@ -82,22 +92,30 @@ impl CatalogProvider for MySqlSession {
 
     async fn list_tables(&self, database: &str, namespace: &str) -> DbResult<Vec<TableInfo>> {
         let mut guard = self.lock_catalog_conn().await?;
-        catalog::list_tables(
+        let res = catalog::list_tables(
             guard.as_mut().expect("catalog conn initialized"),
             database,
             namespace,
         )
-        .await
+        .await;
+        if let Err(ref e) = res {
+            clear_catalog_on_error(&mut guard, e);
+        }
+        res
     }
 
     async fn list_routines(&self, database: &str, namespace: &str) -> DbResult<Vec<RoutineInfo>> {
         let mut guard = self.lock_catalog_conn().await?;
-        catalog::list_routines(
+        let res = catalog::list_routines(
             guard.as_mut().expect("catalog conn initialized"),
             database,
             namespace,
         )
-        .await
+        .await;
+        if let Err(ref e) = res {
+            clear_catalog_on_error(&mut guard, e);
+        }
+        res
     }
 
     async fn get_table_details(
@@ -107,13 +125,17 @@ impl CatalogProvider for MySqlSession {
         table: &str,
     ) -> DbResult<TableDetails> {
         let mut guard = self.lock_catalog_conn().await?;
-        catalog::get_table_details(
+        let res = catalog::get_table_details(
             guard.as_mut().expect("catalog conn initialized"),
             database,
             namespace,
             table,
         )
-        .await
+        .await;
+        if let Err(ref e) = res {
+            clear_catalog_on_error(&mut guard, e);
+        }
+        res
     }
 }
 
@@ -128,7 +150,10 @@ impl DatabaseSession for MySqlSession {
     }
 
     async fn session_info(&self) -> DbResult<SessionInfo> {
-        let mut conn = self.conn.lock().await;
+        let mut guard = self.conn.lock().await;
+        let conn = guard
+            .as_mut()
+            .ok_or_else(|| DbError::ConnectionLost("MySQL session is closed".into()))?;
         let row: Option<(String, Option<String>, u64)> = conn
             .query_first("SELECT VERSION(), DATABASE(), CONNECTION_ID()")
             .await
@@ -146,7 +171,10 @@ impl DatabaseSession for MySqlSession {
     }
 
     async fn ping(&self) -> DbResult<()> {
-        let mut conn = self.conn.lock().await;
+        let mut guard = self.conn.lock().await;
+        let conn = guard
+            .as_mut()
+            .ok_or_else(|| DbError::ConnectionLost("MySQL session is closed".into()))?;
         conn.ping().await.map_err(map_mysql_error)
     }
 
@@ -168,7 +196,15 @@ impl DatabaseSession for MySqlSession {
         tokio::spawn(async move {
             let started = Instant::now();
             let batch_size = options.batch_size.max(1);
-            let mut conn = conn_arc.lock().await;
+            let mut guard = conn_arc.lock().await;
+            let Some(conn) = guard.as_mut() else {
+                let _ = tx
+                    .send(QueryEvent::Error(DbError::ConnectionLost(
+                        "MySQL session is closed".into(),
+                    )))
+                    .await;
+                return;
+            };
 
             match conn.query_iter(&sql_owned).await {
                 Ok(mut result_set) => {
@@ -276,7 +312,10 @@ impl DatabaseSession for MySqlSession {
     }
 
     async fn begin_transaction(&self) -> DbResult<()> {
-        let mut conn = self.conn.lock().await;
+        let mut guard = self.conn.lock().await;
+        let conn = guard
+            .as_mut()
+            .ok_or_else(|| DbError::ConnectionLost("MySQL session is closed".into()))?;
         conn.query_drop("START TRANSACTION")
             .await
             .map_err(map_mysql_error)?;
@@ -285,14 +324,20 @@ impl DatabaseSession for MySqlSession {
     }
 
     async fn commit_transaction(&self) -> DbResult<()> {
-        let mut conn = self.conn.lock().await;
+        let mut guard = self.conn.lock().await;
+        let conn = guard
+            .as_mut()
+            .ok_or_else(|| DbError::ConnectionLost("MySQL session is closed".into()))?;
         conn.query_drop("COMMIT").await.map_err(map_mysql_error)?;
         *self.tx_state.write().await = TransactionState::Idle;
         Ok(())
     }
 
     async fn rollback_transaction(&self) -> DbResult<()> {
-        let mut conn = self.conn.lock().await;
+        let mut guard = self.conn.lock().await;
+        let conn = guard
+            .as_mut()
+            .ok_or_else(|| DbError::ConnectionLost("MySQL session is closed".into()))?;
         conn.query_drop("ROLLBACK").await.map_err(map_mysql_error)?;
         *self.tx_state.write().await = TransactionState::Idle;
         Ok(())
@@ -300,18 +345,25 @@ impl DatabaseSession for MySqlSession {
 
     async fn switch_namespace(&self, namespace: &str) -> DbResult<()> {
         let sql = format!("USE {}", DatabaseEngine::MySql.quote_identifier(namespace));
-        let mut conn = self.conn.lock().await;
+        let mut guard = self.conn.lock().await;
+        let conn = guard
+            .as_mut()
+            .ok_or_else(|| DbError::ConnectionLost("MySQL session is closed".into()))?;
         conn.query_drop(&sql).await.map_err(map_mysql_error)?;
-        drop(conn);
+        drop(guard);
         if let Ok(mut cat) = self.catalog_conn.try_lock()
             && let Some(ref mut c) = *cat
+            && let Err(e) = c.query_drop(&sql).await
         {
-            let _ = c.query_drop(&sql).await;
+            clear_catalog_on_error(&mut cat, &map_mysql_error(e));
         }
         Ok(())
     }
 
     async fn close(&self) -> DbResult<()> {
+        if let Some(c) = self.conn.lock().await.take() {
+            let _ = c.disconnect().await;
+        }
         if let Some(c) = self.catalog_conn.lock().await.take() {
             let _ = c.disconnect().await;
         }
@@ -409,7 +461,7 @@ impl DatabaseProvider for MySqlProvider {
         }
         let connection_id = u64::from(conn.id());
         Ok(Arc::new(MySqlSession {
-            conn: Arc::new(Mutex::new(conn)),
+            conn: Arc::new(Mutex::new(Some(conn))),
             catalog_conn: Arc::new(Mutex::new(None)),
             opts,
             connection_id,
