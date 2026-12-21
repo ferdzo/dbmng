@@ -5,10 +5,22 @@ use dbmng_storage::{
     PersistedTab, WorkspaceState,
 };
 use gpui_kit::*;
+use uuid::Uuid;
 
 
 use super::state::*;
 use super::DbmngWorkspace;
+
+pub(super) fn should_persist_tab_sql(
+    has_file_path: bool,
+    dirty: bool,
+    is_large_preview: bool,
+    text_len: usize,
+) -> bool {
+    !(has_file_path && !dirty)
+        && !is_large_preview
+        && text_len <= MAX_EDITOR_FILE_BYTES as usize
+}
 
 impl DbmngWorkspace {
     pub(super) fn persist_workspace_state(&self, cx: &App) {
@@ -17,14 +29,17 @@ impl DbmngWorkspace {
             .iter()
             .map(|t| {
                 let text_len = t.editor.read(cx).text().len();
-                // Don't bloat SQLite workspace_state with multi-hundred-KB SQL dumps already on disk.
-                let persisted_sql = if (t.file_path.is_some()
-                    && (!t.dirty || text_len > LARGE_SQL_THRESHOLD))
-                    || text_len > MAX_EDITOR_FILE_BYTES as usize
-                {
-                    String::new()
-                } else {
+                // Don't bloat SQLite workspace_state with clean disk-backed files or oversized dumps,
+                // while preserving unsaved edits on files up to MAX_EDITOR_FILE_BYTES (256 KB).
+                let persisted_sql = if should_persist_tab_sql(
+                    t.file_path.is_some(),
+                    t.dirty,
+                    t.large_file_preview.is_some(),
+                    text_len,
+                ) {
                     t.editor.read(cx).value().to_string()
+                } else {
+                    String::new()
                 };
                 PersistedTab {
                     title: t.title.clone(),
@@ -140,10 +155,26 @@ impl DbmngWorkspace {
         .detach();
     }
 
-    pub(super) fn save_sql_file_as(&mut self, tab_idx: usize, close_after_save: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn save_sql_file_as(
+        &mut self,
+        tab_id: Uuid,
+        close_after_save: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab_idx) = self.tab_index_by_id(tab_id) else {
+            return;
+        };
         let Some(tab) = self.tabs.get(tab_idx) else {
             return;
         };
+        if tab.large_file_preview.is_some() {
+            self.status_message = Some(
+                "Large-file preview is read-only to protect your full SQL dump on disk.".into(),
+            );
+            cx.notify();
+            return;
+        }
         let suggested = tab
             .file_path
             .as_ref()
@@ -171,7 +202,7 @@ impl DbmngWorkspace {
                 return;
             };
             let _ = this.update_in(cx, |ws, window, cx| {
-                ws.write_tab_to_path(tab_idx, path, close_after_save, window, cx);
+                ws.write_tab_to_path(tab_id, path, close_after_save, window, cx);
             });
         })
         .detach();
@@ -179,12 +210,16 @@ impl DbmngWorkspace {
 
     pub(super) fn write_tab_to_path(
         &mut self,
-        tab_idx: usize,
+        tab_id: Uuid,
         path: PathBuf,
         close_after_save: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(tab_idx) = self.tab_index_by_id(tab_id) else {
+            self.save_dialog_tab = None;
+            return;
+        };
         let Some(tab) = self.tabs.get_mut(tab_idx) else {
             return;
         };
@@ -277,5 +312,37 @@ impl DbmngWorkspace {
                 cx.notify();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::state::{LARGE_SQL_THRESHOLD, MAX_EDITOR_FILE_BYTES};
+    use super::should_persist_tab_sql;
+
+    #[test]
+    fn persists_dirty_files_between_128kb_and_256kb() {
+        let between = LARGE_SQL_THRESHOLD + 1024;
+        assert!(between <= MAX_EDITOR_FILE_BYTES as usize);
+        assert!(should_persist_tab_sql(true, true, false, between));
+        assert!(should_persist_tab_sql(
+            true,
+            true,
+            false,
+            MAX_EDITOR_FILE_BYTES as usize
+        ));
+    }
+
+    #[test]
+    fn omits_clean_disk_files_previews_and_oversized_buffers() {
+        assert!(!should_persist_tab_sql(true, false, false, 128));
+        assert!(!should_persist_tab_sql(true, true, true, 128));
+        assert!(!should_persist_tab_sql(
+            false,
+            true,
+            false,
+            MAX_EDITOR_FILE_BYTES as usize + 1
+        ));
+        assert!(should_persist_tab_sql(false, false, false, 1024));
     }
 }

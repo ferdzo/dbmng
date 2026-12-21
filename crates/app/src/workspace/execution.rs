@@ -5,12 +5,14 @@ use dbmng_database::{
     
     DbError, QueryEvent, QueryOptions,
 };
+use dbmng_result_engine::ExecutionStatus;
 use dbmng_sql_engine::{
     build_explain_sql, detect_destructive_statements,
     extract_variables, format_sql,
     split_statements, statement_at_cursor,
 };
 use gpui_kit::*;
+use uuid::Uuid;
 
 
 use super::state::*;
@@ -18,7 +20,7 @@ use super::DbmngWorkspace;
 
 impl DbmngWorkspace {
     pub(super) fn stream_execute_sql_file(&mut self, tab_idx: usize, cx: &mut Context<Self>) {
-        let Some((_, session_id, _)) = self.active_tab_session_id() else {
+        let Some((_, session_id, _)) = self.tab_session_id(tab_idx) else {
             self.status_message =
                 Some("Connect this tab to a database before running the SQL file.".into());
             cx.notify();
@@ -27,10 +29,23 @@ impl DbmngWorkspace {
         let Some(tab) = self.tabs.get_mut(tab_idx) else {
             return;
         };
+        let is_running = tab.active_execution.is_some()
+            || tab.table.read(cx).delegate().buffer.status == ExecutionStatus::Running;
+        if is_running {
+            self.status_message =
+                Some("A query is already running in this tab — stop it first.".into());
+            cx.notify();
+            return;
+        }
         let Some(path) = tab.file_path.clone() else {
             return;
         };
         let tab_id = tab.id;
+        tab.table.update(cx, |t, cx| {
+            t.delegate_mut().buffer.begin_execution();
+            t.delegate_mut().rebuild_columns();
+            t.refresh(cx);
+        });
         tab.results_tab = ResultsViewTab::Messages;
         self.results_open = true;
         self.status_message = Some(format!("Streaming {}...", path.display()));
@@ -38,6 +53,7 @@ impl DbmngWorkspace {
 
         let rt = Arc::clone(&self.runtime);
         cx.spawn(async move |this, cx| {
+            let started = std::time::Instant::now();
             let total_bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
             let opts = ExecutionOptions {
                 query: QueryOptions {
@@ -54,10 +70,13 @@ impl DbmngWorkspace {
                 async move { core.execute_file(session_id, &path, opts, false).await }
             });
 
+            let mut my_exec_id = None;
             let mut final_msg = None;
+            let mut terminal_event: Option<QueryEvent> = None;
             match stream_res.await {
                 Ok(Ok(mut stream)) => {
                     let exec_id = stream.execution_id;
+                    my_exec_id = Some(exec_id);
                     let _ = this.update(cx, |ws, cx| {
                         if let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == tab_id) {
                             tab.active_execution = Some(exec_id);
@@ -72,11 +91,16 @@ impl DbmngWorkspace {
                                 final_msg = Some(format!(
                                     "Stream execution cancelled after {executed} statements."
                                 ));
+                                terminal_event = Some(QueryEvent::Error(DbError::Cancelled));
                                 break;
                             }
                             ExecutionEvent::Query(QueryEvent::Error(e)) => {
-                                final_msg =
-                                    Some(format!("Stopped at statement #{}: {e}", executed + 1));
+                                let err_text = e.to_string();
+                                final_msg = Some(format!(
+                                    "Stopped at statement #{}: {err_text}",
+                                    executed + 1
+                                ));
+                                terminal_event = Some(QueryEvent::Error(e));
                                 break;
                             }
                             ExecutionEvent::StatementFinished { success, .. } => {
@@ -104,22 +128,47 @@ impl DbmngWorkspace {
                                         path.display(),
                                         total_bytes as f64 / (1024.0 * 1024.0)
                                     ));
+                                    terminal_event = Some(QueryEvent::Complete {
+                                        rows_affected: Some(executed as u64),
+                                        total_rows_streamed: 0,
+                                        duration_ms: started.elapsed().as_millis() as u64,
+                                    });
                                 }
                             _ => {}
                         }
                     }
+                    if terminal_event.is_none() {
+                        terminal_event = Some(QueryEvent::Complete {
+                            rows_affected: Some(executed as u64),
+                            total_rows_streamed: 0,
+                            duration_ms: started.elapsed().as_millis() as u64,
+                        });
+                    }
                 }
                 Ok(Err(e)) => {
-                    final_msg = Some(format!("Failed to stream file: {e}"));
+                    let msg = format!("Failed to stream file: {e}");
+                    final_msg = Some(msg.clone());
+                    terminal_event = Some(QueryEvent::Error(DbError::Internal(msg)));
                 }
                 Err(e) => {
-                    final_msg = Some(format!("Stream task failed: {e}"));
+                    let msg = format!("Stream task failed: {e}");
+                    final_msg = Some(msg.clone());
+                    terminal_event = Some(QueryEvent::Error(DbError::Internal(msg)));
                 }
             }
 
             let _ = this.update(cx, |ws, cx| {
                 if let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == tab_id) {
-                    tab.active_execution = None;
+                    if my_exec_id.is_none() || tab.active_execution == my_exec_id {
+                        tab.active_execution = None;
+                    }
+                    if let Some(ev) = terminal_event {
+                        tab.table.update(cx, |t, cx| {
+                            t.delegate_mut().buffer.consume_event(ev);
+                            t.delegate_mut().rebuild_columns();
+                            t.refresh(cx);
+                        });
+                    }
                 }
                 if let Some(msg) = final_msg {
                     ws.status_message = Some(msg);
@@ -331,7 +380,10 @@ impl DbmngWorkspace {
     /// Execute one or more SQL statements sequentially through the managed `DbmngCore`
     /// execution stream (unifying read-only policy, history recording, and cancellation).
     pub(super) fn execute_script(&mut self, statements: Vec<String>, cx: &mut Context<Self>) {
-        let engine = self.active_engine();
+        let Some(tab_id) = self.tabs.get(self.active_tab_idx).map(|t| t.id) else {
+            return;
+        };
+        let engine = self.tab_engine(tab_id);
         let mut var_names = Vec::new();
         for stmt in &statements {
             for name in extract_variables(stmt, engine) {
@@ -341,23 +393,28 @@ impl DbmngWorkspace {
             }
         }
         if !var_names.is_empty() {
-            self.pending_var_prompt = Some((statements, var_names));
+            self.pending_var_prompt = Some((tab_id, statements, var_names));
             self.var_prompt_inputs.clear();
             cx.notify();
             return;
         }
-        self.execute_script_after_vars(statements, cx);
+        self.execute_script_after_vars(tab_id, statements, cx);
     }
 
-    pub(super) fn execute_script_after_vars(&mut self, statements: Vec<String>, cx: &mut Context<Self>) {
-        let engine = self.active_engine();
+    pub(super) fn execute_script_after_vars(
+        &mut self,
+        tab_id: Uuid,
+        statements: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let engine = self.tab_engine(tab_id);
         let warnings = detect_destructive_statements(&statements, engine);
         if !warnings.is_empty() {
-            self.pending_destructive_exec = Some((statements, warnings));
+            self.pending_destructive_exec = Some((tab_id, statements, warnings));
             cx.notify();
             return;
         }
-        self.execute_script_confirmed(statements, cx);
+        self.execute_script_confirmed(tab_id, statements, cx);
     }
 
 }

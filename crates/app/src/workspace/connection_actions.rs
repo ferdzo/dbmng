@@ -109,11 +109,11 @@ impl DbmngWorkspace {
     pub(super) fn delete_connection(&mut self, id: Uuid, cx: &mut Context<Self>) {
         if let Some(cfg) = self.connections.iter().find(|c| c.id == id).cloned() {
             let _ = self.credentials.delete_password(&cfg.credential_key());
+            let _ = self.credentials.delete_password(&cfg.ssh_credential_key());
         }
         if let Ok(guard) = self.store.lock() {
             let _ = guard.delete_connection(id);
         }
-        self.live_connections.remove(&id);
         self.expanded_connections.remove(&id);
         self.connections.retain(|c| c.id != id);
         if self.active_connection_id == Some(id) {
@@ -124,7 +124,8 @@ impl DbmngWorkspace {
                 tab.connection_id = None;
             }
         }
-        self.sync_completion_state();
+        self.close_sessions_for_connection(id);
+        self.persist_workspace_state(cx);
         self.status_message = Some("Connection deleted.".into());
         cx.notify();
     }
