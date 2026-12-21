@@ -15,13 +15,13 @@ No Electron. No JVM. No browser runtime. Connect to PostgreSQL, MySQL, MariaDB, 
 **Linux & macOS:**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ferdzo/dbmng/develop/scripts/install.sh | sh
+curl -fsSL https://dbmng.ferdzo.xyz/install | sh
 ```
 
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/ferdzo/dbmng/develop/scripts/install.ps1 | iex
+irm https://dbmng.ferdzo.xyz/install.ps1 | iex
 ```
 
 Prebuilt binaries for **Linux (`x86_64`)**, **macOS (Apple Silicon & Intel)**, and **Windows (`x86_64`)** are available on [GitHub Releases](https://github.com/ferdzo/dbmng/releases/latest).
