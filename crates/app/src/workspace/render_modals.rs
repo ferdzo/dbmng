@@ -10,7 +10,7 @@ use super::DbmngWorkspace;
 impl DbmngWorkspace {
     pub(super) fn render_save_query_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
-        let Some((tab_idx, close_after_save)) = self.save_dialog_tab else {
+        let Some((tab_id, close_after_save)) = self.save_dialog_tab else {
             return div().into_any_element();
         };
 
@@ -73,7 +73,7 @@ impl DbmngWorkspace {
                                     .label("Save to .sql File...")
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.save_dialog_tab = None;
-                                        this.save_sql_file_as(tab_idx, close_after_save, window, cx);
+                                        this.save_sql_file_as(tab_id, close_after_save, window, cx);
                                     })),
                             )
                             .child(
@@ -112,7 +112,7 @@ impl DbmngWorkspace {
                                                 let name =
                                                     this.save_name_input.read(cx).value().to_string();
                                                 this.commit_save_query(
-                                                    tab_idx,
+                                                    tab_id,
                                                     None,
                                                     name,
                                                     close_after_save,
@@ -134,12 +134,13 @@ impl DbmngWorkspace {
 
     pub(super) fn render_close_confirm_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
-        let Some(tab_idx) = self.pending_close_tab else {
+        let Some(tab_id) = self.pending_close_tab else {
             return div().into_any_element();
         };
         let title = self
             .tabs
-            .get(tab_idx)
+            .iter()
+            .find(|t| t.id == tab_id)
             .map(|t| t.title.clone())
             .unwrap_or_else(|| "Query".into());
 
@@ -200,7 +201,7 @@ impl DbmngWorkspace {
                                     .small()
                                     .label("Discard")
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.force_close_tab(tab_idx, window, cx);
+                                        this.force_close_tab_by_id(tab_id, window, cx);
                                     })),
                             )
                             .child(
@@ -237,7 +238,11 @@ impl DbmngWorkspace {
                                             .text_color(p.fg_inverse)
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.pending_close_tab = None;
-                                                this.open_save_dialog(tab_idx, true, window, cx);
+                                                if let Some(idx) = this.tab_index_by_id(tab_id) {
+                                                    this.open_save_dialog(idx, true, window, cx);
+                                                } else {
+                                                    cx.notify();
+                                                }
                                             }))
                                             .child("Save & Close"),
                                     ),

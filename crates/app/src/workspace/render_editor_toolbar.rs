@@ -21,15 +21,18 @@ impl DbmngWorkspace {
         let p = self.palette;
         let active_tab = self.tabs.get(self.active_tab_idx);
         let tab_conn_id = self.active_tab_connection_id();
-        let active_live = self.active_tab_live();
+        let active_session = self.active_tab_session();
         let active_cfg = self.active_tab_config();
         let is_running = active_tab
-            .map(|t| t.table.read(cx).delegate().buffer.status == ExecutionStatus::Running)
+            .map(|t| {
+                t.active_execution.is_some()
+                    || t.table.read(cx).delegate().buffer.status == ExecutionStatus::Running
+            })
             .unwrap_or(false);
         let has_selection = active_tab
             .map(|t| !t.editor.read(cx).selected_value().trim().is_empty())
             .unwrap_or(false);
-        let can_execute = active_live.is_some() && !is_running;
+        let can_execute = active_session.is_some() && !is_running;
         let disabled_reason: &'static str = if is_running {
             "A query is already running in this tab"
         } else if active_cfg.is_some() {
@@ -177,12 +180,13 @@ impl DbmngWorkspace {
                             )
                             // Grouped, state-aware transaction controls (hidden for engines without SQL transactions)
                             .when_some(
-                                active_live
-                                    .filter(|l| l.session.capabilities().supports_transactions),
-                                |el, live| {
-                                let tx_state = live
-                                    .session_info
+                                active_session
                                     .as_ref()
+                                    .filter(|(_, sess, _, _)| {
+                                        sess.capabilities().supports_transactions
+                                    }),
+                                |el, (_, _, s_info, _)| {
+                                let tx_state = s_info
                                     .map(|i| i.transaction_state)
                                     .unwrap_or(TransactionState::Idle);
                                 let in_tx = tx_state != TransactionState::Idle;
@@ -276,7 +280,7 @@ impl DbmngWorkspace {
                                                 }),
                                             )
                                             .when_some(active_cfg, |el, cfg| {
-                                                let is_live = active_live.is_some();
+                                                let is_live = active_session.is_some();
                                                 let is_connecting =
                                                     self.connecting_id == Some(cfg.id);
                                                 let (dot_color, state_label) = if is_live {
@@ -342,7 +346,7 @@ impl DbmngWorkspace {
                             // Quick Connect button when tab is bound to a disconnected saved connection
                             .when_some(
                                 tab_conn_id.filter(|id| {
-                                    active_live.is_none() && self.connecting_id != Some(*id)
+                                    active_session.is_none() && self.connecting_id != Some(*id)
                                 }),
                                 |el, cid| {
                                     el.child(

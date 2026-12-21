@@ -326,9 +326,11 @@ impl DbmngWorkspace {
                                                             .snap_to_window_with_margin(px(8.0))
                                                             .child(
                                                                 div()
+                                                                    .occlude()
                                                                     .pt(px(2.0))
                                                                     .child(
                                                                         div()
+                                                                            .id("res-export-menu-popup")
                                                                             .w(px(160.0))
                                                                             .bg(p.elevated)
                                                                             .border_1()
@@ -336,6 +338,15 @@ impl DbmngWorkspace {
                                                                             .py_1()
                                                                             .flex()
                                                                             .flex_col()
+                                                                            .on_mouse_down_out(cx.listener(
+                                                                                |this, _, _, cx| {
+                                                                                    this.export_menu_open = false;
+                                                                                    cx.notify();
+                                                                                },
+                                                                            ))
+                                                                            .on_click(|_, _, cx| {
+                                                                                cx.stop_propagation();
+                                                                            })
                                                                             .children(
                                                                                 [
                                                                                     ExportFormat::Csv,

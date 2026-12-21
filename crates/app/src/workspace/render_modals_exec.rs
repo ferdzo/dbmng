@@ -12,12 +12,17 @@ use super::DbmngWorkspace;
 
 impl DbmngWorkspace {
     pub(super) fn render_destructive_confirm_modal(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some((_, warnings)) = self.pending_destructive_exec.as_ref() else {
+        let Some((tab_id, _, warnings)) = self.pending_destructive_exec.as_ref() else {
             return div().into_any_element();
         };
+        let tab_id = *tab_id;
         let p = self.palette;
         let conn_name = self
-            .active_tab_config()
+            .tabs
+            .iter()
+            .find(|t| t.id == tab_id)
+            .and_then(|t| t.connection_id)
+            .and_then(|cid| self.connections.iter().find(|c| c.id == cid))
             .map(|c| c.name.clone())
             .unwrap_or_else(|| "current connection".to_string());
         let warnings = warnings.clone();
@@ -128,13 +133,13 @@ impl DbmngWorkspace {
                                     .items_center()
                                     .text_size(px(12.0))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(gpui::white())
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        if let Some((stmts, _)) =
+                                    .text_color(p.fg_inverse)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if let Some((tid, stmts, _)) =
                                             this.pending_destructive_exec.take()
                                         {
                                             this.restore_workspace_focus(window, cx);
-                                            this.execute_script_confirmed(stmts, cx);
+                                            this.execute_script_confirmed(tid, stmts, cx);
                                         }
                                     }))
                                     .child("Execute Anyway"),
@@ -238,9 +243,11 @@ impl DbmngWorkspace {
                                     .items_center()
                                     .text_size(px(12.0))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(gpui::white())
+                                    .text_color(p.fg_inverse)
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        let Some((stmts, _)) = this.pending_var_prompt.take() else {
+                                        let Some((tab_id, stmts, _)) =
+                                            this.pending_var_prompt.take()
+                                        else {
                                             return;
                                         };
                                         let mut values = HashMap::new();
@@ -250,7 +257,7 @@ impl DbmngWorkspace {
                                                 .insert(name.clone(), val.clone());
                                             values.insert(name, val);
                                         }
-                                        let engine = this.active_engine();
+                                        let engine = this.tab_engine(tab_id);
                                         let mut substituted = Vec::with_capacity(stmts.len());
                                         for s in stmts {
                                             match substitute_variables(&s, &values, engine) {
@@ -267,7 +274,7 @@ impl DbmngWorkspace {
                                             }
                                         }
                                         this.restore_workspace_focus(window, cx);
-                                        this.execute_script_after_vars(substituted, cx);
+                                        this.execute_script_after_vars(tab_id, substituted, cx);
                                     }))
                                     .child("Run"),
                             ),

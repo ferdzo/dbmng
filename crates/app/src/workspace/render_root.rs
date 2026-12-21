@@ -15,7 +15,7 @@ use super::DbmngWorkspace;
 
 impl Render for DbmngWorkspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some((_, ref names)) = self.pending_var_prompt
+        if let Some((_, _, ref names)) = self.pending_var_prompt
             && self.var_prompt_inputs.is_empty()
         {
             for name in names {
@@ -100,6 +100,11 @@ impl Render for DbmngWorkspace {
                     this._modal_sub = None;
                     this.restore_workspace_focus(window, cx);
                     cx.notify();
+                } else if this.er_diagram.is_some() {
+                    this.er_diagram = None;
+                    this._er_sub = None;
+                    this.restore_workspace_focus(window, cx);
+                    cx.notify();
                 } else {
                     this.cancel_active_query(cx);
                 }
@@ -137,6 +142,11 @@ impl Render for DbmngWorkspace {
                     this.palette_open = false;
                     this.restore_workspace_focus(window, cx);
                     cx.notify();
+                } else if this.er_diagram.is_some() {
+                    this.er_diagram = None;
+                    this._er_sub = None;
+                    this.restore_workspace_focus(window, cx);
+                    cx.notify();
                 } else if this.tabs.is_empty() {
                     window.remove_window();
                 } else {
@@ -154,8 +164,9 @@ impl Render for DbmngWorkspace {
                 this.save_current_query(window, cx);
             }))
             .on_action(cx.listener(|this, _: &SaveSqlFileAs, window, cx| {
-                let idx = this.active_tab_idx;
-                this.save_sql_file_as(idx, false, window, cx);
+                if let Some(tab_id) = this.tabs.get(this.active_tab_idx).map(|t| t.id) {
+                    this.save_sql_file_as(tab_id, false, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ToggleTheme, window, cx| {
                 this.toggle_theme(window, cx);

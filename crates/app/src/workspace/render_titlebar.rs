@@ -246,8 +246,9 @@ impl DbmngWorkspace {
                         "Save As SQL File...",
                         mod_shift_key("S"),
                         Box::new(|ws, window, cx| {
-                            let idx = ws.active_tab_idx;
-                            ws.save_sql_file_as(idx, false, window, cx);
+                            if let Some(tab_id) = ws.tabs.get(ws.active_tab_idx).map(|t| t.id) {
+                                ws.save_sql_file_as(tab_id, false, window, cx);
+                            }
                         }),
                     )
                     .into_any_element(),

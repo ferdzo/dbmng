@@ -217,10 +217,19 @@ impl DbmngWorkspace {
         if live.catalog.namespace_model != NamespaceModel::DatabaseAndSchema {
             return false;
         }
-        let current = live
-            .session_info
-            .as_ref()
-            .and_then(|i| i.current_database.as_deref())
+        let dedicated_db = self
+            .tabs
+            .get(self.active_tab_idx)
+            .and_then(|t| t.dedicated_session.as_ref())
+            .filter(|d| d.conn_id == conn_id)
+            .and_then(|d| d.session_info.as_ref())
+            .and_then(|i| i.current_database.as_deref());
+        let current = dedicated_db
+            .or_else(|| {
+                live.session_info
+                    .as_ref()
+                    .and_then(|i| i.current_database.as_deref())
+            })
             .or(live.config.database.as_deref());
         current != Some(database)
     }

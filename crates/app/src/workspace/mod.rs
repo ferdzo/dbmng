@@ -114,13 +114,13 @@ pub struct DbmngWorkspace {
     // Modal & transient status
     connection_modal: Option<Entity<ConnectionModal>>,
     er_diagram: Option<Entity<ErDiagramView>>,
-    /// `(tab_idx, close_after_save)` when the Save Query dialog is open.
-    save_dialog_tab: Option<(usize, bool)>,
+    /// `(tab_id, close_after_save)` when the Save Query dialog is open.
+    save_dialog_tab: Option<(Uuid, bool)>,
     save_name_input: Entity<InputState>,
-    /// Tab index awaiting dirty-close confirmation.
-    pending_close_tab: Option<usize>,
-    pending_destructive_exec: Option<(Vec<String>, Vec<DestructiveWarning>)>,
-    pending_var_prompt: Option<(Vec<String>, Vec<String>)>,
+    /// Tab ID awaiting dirty-close confirmation.
+    pending_close_tab: Option<Uuid>,
+    pending_destructive_exec: Option<(Uuid, Vec<String>, Vec<DestructiveWarning>)>,
+    pending_var_prompt: Option<(Uuid, Vec<String>, Vec<String>)>,
     var_prompt_inputs: Vec<(String, Entity<InputState>)>,
     last_variable_values: HashMap<String, String>,
     status_message: Option<String>,
@@ -172,9 +172,20 @@ impl DbmngWorkspace {
                         cx.notify();
                     }
                     InputEvent::PressEnter { .. } => {
-                        this.palette_open = false;
-                        this.restore_workspace_focus(window, cx);
-                        cx.notify();
+                        let entries = this.palette_entries();
+                        let selected = if entries.is_empty() {
+                            None
+                        } else {
+                            entries.get(this.palette_selected_idx.min(entries.len() - 1))
+                        };
+                        if let Some(entry) = selected {
+                            let action = entry.action.clone();
+                            this.run_palette_action(action, window, cx);
+                        } else {
+                            this.palette_open = false;
+                            this.restore_workspace_focus(window, cx);
+                            cx.notify();
+                        }
                     }
                     _ => {}
                 }

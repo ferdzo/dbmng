@@ -149,13 +149,19 @@ impl DbmngWorkspace {
             cx.notify();
             return;
         };
-        if !self.live_connections.contains_key(&conn_id) {
-            self.connect_or_activate(conn_id, cx);
-        }
         let sql = spec.list_sql.to_string();
         self.add_tab(format!("Sessions · {}", cfg.name), sql.clone(), window, cx);
         if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
             tab.connection_id = Some(conn_id);
+        }
+        if !self.live_connections.contains_key(&conn_id) {
+            self.connect_or_activate(conn_id, cx);
+            self.status_message = Some(format!(
+                "Connecting to {} — run the query once connected to inspect active sessions.",
+                cfg.name
+            ));
+            cx.notify();
+            return;
         }
         self.execute_sql(sql, cx);
     }

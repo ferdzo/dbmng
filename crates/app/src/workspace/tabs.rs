@@ -144,11 +144,62 @@ impl DbmngWorkspace {
         cx.notify();
     }
 
+    pub(super) fn tab_index_by_id(&self, tab_id: Uuid) -> Option<usize> {
+        self.tabs.iter().position(|t| t.id == tab_id)
+    }
+
+    fn clear_pending_modals_for_tab(&mut self, tab_id: Uuid) {
+        if self.pending_close_tab == Some(tab_id) {
+            self.pending_close_tab = None;
+        }
+        if self.save_dialog_tab.is_some_and(|(id, _)| id == tab_id) {
+            self.save_dialog_tab = None;
+        }
+        if self
+            .pending_destructive_exec
+            .as_ref()
+            .is_some_and(|(id, _, _)| *id == tab_id)
+        {
+            self.pending_destructive_exec = None;
+        }
+        if self
+            .pending_var_prompt
+            .as_ref()
+            .is_some_and(|(id, _, _)| *id == tab_id)
+        {
+            self.pending_var_prompt = None;
+            self.var_prompt_inputs.clear();
+        }
+    }
+
+    fn teardown_tab(&mut self, tab: &mut QueryTab, cx: &App) {
+        let sql = tab.editor.read(cx).value().to_string();
+        if !sql.trim().is_empty() {
+            self.closed_tabs.push(ClosedTabSnapshot {
+                title: tab.title.clone(),
+                sql,
+            });
+            while self.closed_tabs.len() > 20 {
+                self.closed_tabs.remove(0);
+            }
+        }
+        if let Some(exec_id) = tab.active_execution.take() {
+            let core = Arc::clone(&self.runtime.core);
+            self.runtime.rt.spawn(async move {
+                let _ = core.cancel(exec_id).await;
+            });
+        }
+        if let Some(ded) = tab.dedicated_session.take() {
+            self.runtime.spawn_close_session(ded.session_id);
+        }
+        self.clear_pending_modals_for_tab(tab.id);
+    }
+
     pub(super) fn close_tab(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(tab) = self.tabs.get(idx) {
             let sql = tab.editor.read(cx).value().to_string();
             if tab.dirty && !sql.trim().is_empty() {
-                self.pending_close_tab = Some(idx);
+                self.pending_close_tab = Some(tab.id);
                 cx.notify();
                 return;
             }
@@ -156,42 +207,39 @@ impl DbmngWorkspace {
         self.force_close_tab(idx, window, cx);
     }
 
-    pub(super) fn force_close_tab(&mut self, idx: usize, _window: &mut Window, cx: &mut Context<Self>) {
-        self.pending_close_tab = None;
-        if let Some(tab) = self.tabs.get(idx) {
-            let sql = tab.editor.read(cx).value().to_string();
-            if !sql.trim().is_empty() {
-                self.closed_tabs.push(ClosedTabSnapshot {
-                    title: tab.title.clone(),
-                    sql,
-                });
-                if self.closed_tabs.len() > 20 {
-                    self.closed_tabs.remove(0);
-                }
-            }
-        }
-        if let Some(tab) = self.tabs.get_mut(idx) {
-            if let Some(exec_id) = tab.active_execution.take() {
-                let core = Arc::clone(&self.runtime.core);
-                self.runtime.rt.spawn(async move {
-                    let _ = core.cancel(exec_id).await;
-                });
-            }
-            if let Some(ded) = tab.dedicated_session.take() {
-                self.runtime.spawn_close_session(ded.session_id);
-            }
-        }
-        if idx < self.tabs.len() {
-            self.tabs.remove(idx);
-            self.active_tab_idx = if self.tabs.is_empty() {
-                0
-            } else {
-                self.active_tab_idx.min(self.tabs.len() - 1)
-            };
-            self.reset_value_viewer();
-            self.persist_workspace_state(cx);
+    pub(super) fn force_close_tab_by_id(
+        &mut self,
+        tab_id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.clear_pending_modals_for_tab(tab_id);
+        if let Some(idx) = self.tab_index_by_id(tab_id) {
+            self.force_close_tab(idx, window, cx);
+        } else {
             cx.notify();
         }
+    }
+
+    pub(super) fn force_close_tab(
+        &mut self,
+        idx: usize,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if idx >= self.tabs.len() {
+            return;
+        }
+        let mut tab = self.tabs.remove(idx);
+        self.teardown_tab(&mut tab, cx);
+        self.active_tab_idx = if self.tabs.is_empty() {
+            0
+        } else {
+            self.active_tab_idx.min(self.tabs.len() - 1)
+        };
+        self.reset_value_viewer();
+        self.persist_workspace_state(cx);
+        cx.notify();
     }
 
     pub(super) fn reopen_closed_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -203,16 +251,18 @@ impl DbmngWorkspace {
     }
 
     pub(super) fn close_all_tabs(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        for tab in &self.tabs {
+        if let Some(dirty_id) = self.tabs.iter().find_map(|tab| {
             let sql = tab.editor.read(cx).value().to_string();
-            if !sql.trim().is_empty() {
-                self.closed_tabs.push(ClosedTabSnapshot {
-                    title: tab.title.clone(),
-                    sql,
-                });
-            }
+            (tab.dirty && !sql.trim().is_empty()).then_some(tab.id)
+        }) {
+            self.pending_close_tab = Some(dirty_id);
+            cx.notify();
+            return;
         }
-        self.tabs.clear();
+        let mut tabs = std::mem::take(&mut self.tabs);
+        for tab in &mut tabs {
+            self.teardown_tab(tab, cx);
+        }
         self.active_tab_idx = 0;
         self.reset_value_viewer();
         self.persist_workspace_state(cx);
@@ -234,6 +284,7 @@ impl DbmngWorkspace {
         let Some(tab) = self.tabs.get(tab_idx) else {
             return;
         };
+        let tab_id = tab.id;
         let sql = tab.editor.read(cx).value().to_string();
         if sql.trim().is_empty() {
             self.status_message = Some("Nothing to save — query tab is empty.".into());
@@ -251,19 +302,26 @@ impl DbmngWorkspace {
         }
         // If backed by a real SQL file on disk, save directly to that file!
         if let Some(path) = tab.file_path.clone() {
-            self.write_tab_to_path(tab_idx, path, close_after_save, window, cx);
+            self.write_tab_to_path(tab_id, path, close_after_save, window, cx);
             return;
         }
 
         // If already linked to a SavedQuery, update it in place without prompting.
         if let Some(existing_id) = tab.saved_query_id {
             let title = tab.title.clone();
-            self.commit_save_query(tab_idx, Some(existing_id), title, close_after_save, window, cx);
+            self.commit_save_query(
+                tab_id,
+                Some(existing_id),
+                title,
+                close_after_save,
+                window,
+                cx,
+            );
             return;
         }
 
         let default_name = tab.title.clone();
-        self.save_dialog_tab = Some((tab_idx, close_after_save));
+        self.save_dialog_tab = Some((tab_id, close_after_save));
         self.save_name_input
             .update(cx, |s, cx| s.set_value(default_name, window, cx));
         self.save_name_input
@@ -273,7 +331,7 @@ impl DbmngWorkspace {
 
     pub(super) fn commit_save_query(
         &mut self,
-        tab_idx: usize,
+        tab_id: Uuid,
         existing_id: Option<Uuid>,
         name: String,
         close_after_save: bool,
@@ -284,11 +342,16 @@ impl DbmngWorkspace {
         if clean_name.is_empty() {
             return;
         }
+        let Some(tab_idx) = self.tab_index_by_id(tab_id) else {
+            self.save_dialog_tab = None;
+            return;
+        };
         let Some(tab) = self.tabs.get_mut(tab_idx) else {
             self.save_dialog_tab = None;
             return;
         };
         let sql = tab.editor.read(cx).value().to_string();
+        let conn_id = tab.connection_id;
         let id = existing_id.unwrap_or_else(Uuid::new_v4);
         tab.saved_query_id = Some(id);
         tab.title = clean_name.clone();
@@ -297,7 +360,7 @@ impl DbmngWorkspace {
         let saved = SavedQuery {
             id,
             name: clean_name,
-            connection_id: self.active_connection_id,
+            connection_id: conn_id.or(self.active_connection_id),
             sql,
             updated_at: Utc::now(),
         };
@@ -328,10 +391,26 @@ impl DbmngWorkspace {
         if keep_idx >= self.tabs.len() || self.tabs.len() <= 1 {
             return;
         }
+        let keep_id = self.tabs[keep_idx].id;
+        if let Some(dirty_id) = self.tabs.iter().find_map(|tab| {
+            if tab.id == keep_id {
+                return None;
+            }
+            let sql = tab.editor.read(cx).value().to_string();
+            (tab.dirty && !sql.trim().is_empty()).then_some(tab.id)
+        }) {
+            self.pending_close_tab = Some(dirty_id);
+            cx.notify();
+            return;
+        }
         let kept = self.tabs.remove(keep_idx);
-        self.tabs.clear();
+        let mut to_close = std::mem::take(&mut self.tabs);
+        for tab in &mut to_close {
+            self.teardown_tab(tab, cx);
+        }
         self.tabs.push(kept);
         self.active_tab_idx = 0;
+        self.reset_value_viewer();
         self.persist_workspace_state(cx);
         cx.notify();
     }

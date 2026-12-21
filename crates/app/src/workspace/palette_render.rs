@@ -5,6 +5,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 
+use super::palette::{next_palette_idx, PALETTE_GROUPS};
 use super::state::*;
 use super::DbmngWorkspace;
 
@@ -20,16 +21,9 @@ impl DbmngWorkspace {
         };
 
         // Group entries in stable section order so the palette is immediately scannable
-        let groups: &[(&str, &str)] = &[
-            ("CONN", "CONNECTIONS"),
-            ("TABLE", "TABLES"),
-            ("SAVED", "SAVED QUERIES"),
-            ("CMD", "COMMANDS"),
-        ];
-
         let mut list_items: Vec<AnyElement> = Vec::new();
         let mut flat_idx = 0usize;
-        for &(badge_key, group_title) in groups {
+        for &(badge_key, group_title) in PALETTE_GROUPS {
             let group_entries: Vec<&PaletteEntry> =
                 entries.iter().filter(|e| e.badge == badge_key).collect();
             if group_entries.is_empty() {
@@ -189,6 +183,31 @@ impl DbmngWorkspace {
                     .flex()
                     .flex_col()
                     .on_click(|_, _, cx| cx.stop_propagation())
+                    .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                        let mods = ev.keystroke.modifiers;
+                        if mods.control || mods.alt || mods.platform {
+                            return;
+                        }
+                        let count = this.palette_entries().len();
+                        if count == 0 {
+                            return;
+                        }
+                        match ev.keystroke.key.as_str() {
+                            "down" => {
+                                this.palette_selected_idx =
+                                    next_palette_idx(this.palette_selected_idx, count, true);
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                            "up" => {
+                                this.palette_selected_idx =
+                                    next_palette_idx(this.palette_selected_idx, count, false);
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                            _ => {}
+                        }
+                    }))
                     .child(
                         div()
                             .p_2()
@@ -229,7 +248,7 @@ impl DbmngWorkspace {
                             .justify_between()
                             .text_size(px(11.0))
                             .text_color(p.fg_muted)
-                            .child("Click to open · Scroll for more · Esc to close")
+                            .child("↑↓ to navigate · Enter to run · Esc to close")
                             .child(format!(
                                 "{} {}",
                                 total_count,

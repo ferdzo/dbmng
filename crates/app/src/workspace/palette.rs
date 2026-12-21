@@ -7,11 +7,44 @@ use super::keys::*;
 use super::state::*;
 use super::DbmngWorkspace;
 
+pub(super) const PALETTE_GROUPS: &[(&str, &str)] = &[
+    ("CONN", "CONNECTIONS"),
+    ("ER", "ER DIAGRAMS"),
+    ("TABLE", "TABLES"),
+    ("DDL", "DDL"),
+    ("SAVED", "SAVED QUERIES"),
+    ("CMD", "COMMANDS"),
+];
+
+pub(super) fn order_palette_entries_by_group(entries: &mut [PaletteEntry]) {
+    entries.sort_by_key(|e| {
+        PALETTE_GROUPS
+            .iter()
+            .position(|(badge, _)| *badge == e.badge)
+            .unwrap_or(PALETTE_GROUPS.len())
+    });
+}
+
+pub(super) fn next_palette_idx(current: usize, count: usize, forward: bool) -> usize {
+    if count == 0 {
+        return 0;
+    }
+    let cur = current.min(count - 1);
+    if forward {
+        (cur + 1) % count
+    } else if cur == 0 {
+        count - 1
+    } else {
+        cur - 1
+    }
+}
+
 impl DbmngWorkspace {
     pub(super) fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette_open = !self.palette_open;
         if self.palette_open {
             self.palette_query.clear();
+            self.palette_selected_idx = 0;
             self.palette_input
                 .update(cx, |input, cx| input.set_value("", window, cx));
             let focus = self.palette_input.read(cx).focus_handle(cx);
@@ -142,7 +175,7 @@ impl DbmngWorkspace {
             },
             PaletteEntry {
                 label: "Toggle Dark / Light Theme".into(),
-                detail: mod_shift_key("T"),
+                detail: "Switch between dark and light Graphite themes".into(),
                 badge: "CMD",
                 engine: None,
                 conn_status: None,
@@ -222,6 +255,7 @@ impl DbmngWorkspace {
             });
         }
         entries.truncate(14);
+        order_palette_entries_by_group(&mut entries);
         entries
     }
 
@@ -292,4 +326,54 @@ impl DbmngWorkspace {
         }
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::state::{PaletteAction, PaletteEntry};
+    use super::{next_palette_idx, order_palette_entries_by_group, PALETTE_GROUPS};
+
+    fn dummy_entry(label: &str, badge: &'static str) -> PaletteEntry {
+        PaletteEntry {
+            label: label.into(),
+            detail: String::new(),
+            badge,
+            engine: None,
+            conn_status: None,
+            action: PaletteAction::NewTab,
+        }
+    }
+
+    #[test]
+    fn palette_groups_include_er_and_ddl() {
+        assert!(PALETTE_GROUPS.iter().any(|(b, _)| *b == "ER"));
+        assert!(PALETTE_GROUPS.iter().any(|(b, _)| *b == "DDL"));
+    }
+
+    #[test]
+    fn order_palette_entries_groups_stably() {
+        let mut entries = vec![
+            dummy_entry("t1", "TABLE"),
+            dummy_entry("d1", "DDL"),
+            dummy_entry("t2", "TABLE"),
+            dummy_entry("d2", "DDL"),
+            dummy_entry("er1", "ER"),
+            dummy_entry("c1", "CMD"),
+            dummy_entry("conn1", "CONN"),
+        ];
+        order_palette_entries_by_group(&mut entries);
+        let ordered: Vec<&str> = entries.iter().map(|e| e.label.as_str()).collect();
+        assert_eq!(ordered, vec!["conn1", "er1", "t1", "t2", "d1", "d2", "c1"]);
+    }
+
+    #[test]
+    fn next_palette_idx_wraps_and_clamps() {
+        assert_eq!(next_palette_idx(0, 0, true), 0);
+        assert_eq!(next_palette_idx(0, 0, false), 0);
+        assert_eq!(next_palette_idx(0, 3, true), 1);
+        assert_eq!(next_palette_idx(2, 3, true), 0);
+        assert_eq!(next_palette_idx(0, 3, false), 2);
+        assert_eq!(next_palette_idx(99, 3, true), 0);
+        assert_eq!(next_palette_idx(99, 3, false), 1);
+    }
 }

@@ -7,15 +7,41 @@ use dbmng_database::{
 };
 use dbmng_result_engine::{ExecutionStatus, ResultBuffer};
 use gpui_kit::*;
+use uuid::Uuid;
 
 
 use super::state::*;
 use super::DbmngWorkspace;
 
 impl DbmngWorkspace {
-    pub(super) fn execute_script_confirmed(&mut self, statements: Vec<String>, cx: &mut Context<Self>) {
-        let Some((conn_id, session_id, is_dedicated)) = self.active_tab_session_id() else {
-            if self.active_tab_connection_id().is_some() {
+    pub(super) fn execute_script_confirmed(
+        &mut self,
+        tab_id: Uuid,
+        statements: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab_idx) = self.tab_index_by_id(tab_id) else {
+            self.status_message = Some("Target query tab was closed.".into());
+            cx.notify();
+            return;
+        };
+        let is_running = self.tabs.get(tab_idx).is_some_and(|tab| {
+            tab.active_execution.is_some()
+                || tab.table.read(cx).delegate().buffer.status == ExecutionStatus::Running
+        });
+        if is_running {
+            self.status_message =
+                Some("A query is already running in this tab — stop it first.".into());
+            cx.notify();
+            return;
+        }
+        let Some((conn_id, session_id, is_dedicated)) = self.tab_session_id(tab_idx) else {
+            let has_conn = self
+                .tabs
+                .get(tab_idx)
+                .and_then(|t| t.connection_id)
+                .is_some();
+            if has_conn {
                 self.status_message = Some(
                     "Selected connection is disconnected — connect it to execute SQL.".into(),
                 );
@@ -32,10 +58,9 @@ impl DbmngWorkspace {
         // so stale cell data from a previous query is never shown.
         self.inspected_table = None;
         self.reset_value_viewer();
-        let Some(tab) = self.tabs.get_mut(self.active_tab_idx) else {
+        let Some(tab) = self.tabs.get_mut(tab_idx) else {
             return;
         };
-        let tab_id = tab.id;
         let max_buffered = self.preferences.max_buffered_rows;
         let page_size = self.preferences.page_size;
         let total_stmts = statements.len();
@@ -108,7 +133,30 @@ impl DbmngWorkspace {
                     });
                     return;
                 }
-                Err(_) => return,
+                Err(e) => {
+                    let err_msg = format!("Query task failed: {e}");
+                    let _ = this.update(cx, |ws, cx| {
+                        if let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == tab_id) {
+                            tab.active_execution = None;
+                            tab.table.update(cx, |t, cx| {
+                                t.delegate_mut()
+                                    .buffer
+                                    .consume_event(QueryEvent::Error(DbError::Internal(
+                                        err_msg.clone(),
+                                    )));
+                                t.refresh(cx);
+                            });
+                            let snap = tab.table.read(cx).delegate().buffer.clone();
+                            if let Some(rs) = tab.result_sets.get_mut(0) {
+                                rs.buffer = snap;
+                            }
+                            tab.results_tab = ResultsViewTab::Messages;
+                        }
+                        ws.status_message = Some(err_msg);
+                        cx.notify();
+                    });
+                    return;
+                }
             };
 
             let exec_id = stream.execution_id;
@@ -242,7 +290,9 @@ impl DbmngWorkspace {
                 .flatten();
 
             let _ = this.update(cx, |ws, cx| {
-                if let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == tab_id) {
+                if let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == tab_id)
+                    && tab.active_execution == Some(exec_id)
+                {
                     tab.active_execution = None;
                 }
                 if let Some(info) = updated_info {

@@ -160,13 +160,31 @@ impl DbmngWorkspace {
 
     pub(super) fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
-        let active_live = self
-            .active_connection_id
-            .and_then(|id| self.live_connections.get(&id));
-        let tx_state = active_live
-            .and_then(|l| l.session_info.as_ref())
-            .map(|i| i.transaction_state)
-            .unwrap_or(TransactionState::Idle);
+        let (active_conn_meta, tx_state) =
+            if let Some((cid, _, s_info, _)) = self.active_tab_session() {
+                let meta = self
+                    .connections
+                    .iter()
+                    .find(|c| c.id == cid)
+                    .map(|c| (c.name.clone(), c.engine.display_name()));
+                let tx = s_info
+                    .map(|i| i.transaction_state)
+                    .unwrap_or(TransactionState::Idle);
+                (meta, tx)
+            } else if self.tabs.is_empty() {
+                let live = self
+                    .active_connection_id
+                    .and_then(|id| self.live_connections.get(&id));
+                let meta = live.map(|l| (l.config.name.clone(), l.config.engine.display_name()));
+                let tx = live
+                    .and_then(|l| l.session_info.as_ref())
+                    .map(|i| i.transaction_state)
+                    .unwrap_or(TransactionState::Idle);
+                (meta, tx)
+            } else {
+                (None, TransactionState::Idle)
+            };
+        let is_connected = active_conn_meta.is_some();
         let status = self
             .status_message
             .clone()
@@ -206,30 +224,30 @@ impl DbmngWorkspace {
                             .items_center()
                             .gap(px(5.0))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(if active_live.is_some() {
+                            .text_color(if is_connected {
                                 p.success
                             } else {
                                 p.fg_muted
                             })
-                            .child(if active_live.is_some() { "●" } else { "○" }),
+                            .child(if is_connected { "●" } else { "○" }),
                     )
-                    .when_some(active_live, |el, live| {
+                    .when_some(active_conn_meta, |el, (conn_name, engine_name)| {
                         el.child(
                             div()
                                 .min_w_0()
                                 .truncate()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(p.fg_primary)
-                                .child(live.config.name.clone()),
+                                .child(conn_name),
                         )
                         .child(
                             div()
                                 .flex_shrink_0()
                                 .text_color(p.fg_muted)
-                                .child(live.config.engine.display_name()),
+                                .child(engine_name),
                         )
                     })
-                    .when(active_live.is_none(), |el| {
+                    .when(!is_connected, |el| {
                         el.child(
                             div()
                                 .flex_shrink_0()
@@ -259,7 +277,7 @@ impl DbmngWorkspace {
                             .child(status),
                     )
                     .when(
-                        active_live.is_some() && tx_state != TransactionState::Idle,
+                        is_connected && tx_state != TransactionState::Idle,
                         |el| {
                             el.child(
                                 div()

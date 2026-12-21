@@ -34,9 +34,9 @@ impl Render for ErDiagramView {
                 data.edges
                     .iter()
                     .filter(|e| visible.contains(&e.from_idx) && visible.contains(&e.to_idx))
-                    .map(|e| {
-                        let from = &data.tables[e.from_idx];
-                        let to = &data.tables[e.to_idx];
+                    .filter_map(|e| {
+                        let from = data.tables.get(e.from_idx)?;
+                        let to = data.tables.get(e.to_idx)?;
                         let (x1, y1, x2, y2) = edge_anchor_points(from, to);
                         let sx1 = x1 * z + pan.x;
                         let sy1 = y1 * z + pan.y;
@@ -48,14 +48,14 @@ impl Render for ErDiagramView {
                         let is_highlighted =
                             focus_idx.is_some_and(|fi| e.from_idx == fi || e.to_idx == fi);
                         let is_dimmed = focus_idx.is_some() && !is_highlighted;
-                        (
+                        Some((
                             point(px(sx1), px(sy1)),
                             point(px(cx1), px(sy1)),
                             point(px(cx2), px(sy2)),
                             point(px(sx2), px(sy2)),
                             is_highlighted,
                             is_dimmed,
-                        )
+                        ))
                     })
                     .collect()
             } else {
@@ -116,8 +116,9 @@ impl Render for ErDiagramView {
                             let visible = this.visible_node_indices();
                             if let Some(idx) = this.hit_test_node(world_x, world_y, &visible) {
                                 this.selected_node = Some(idx);
-                                if let Some(data) = &this.data {
-                                    let n = &data.tables[idx];
+                                if let Some(data) = &this.data
+                                    && let Some(n) = data.tables.get(idx)
+                                {
                                     this.drag_mode = Some(DragMode::Node {
                                         idx,
                                         start_mouse: ev.position,
@@ -138,6 +139,11 @@ impl Render for ErDiagramView {
                         let Some(mode) = this.drag_mode else {
                             return;
                         };
+                        if ev.pressed_button.is_none() {
+                            this.drag_mode = None;
+                            cx.notify();
+                            return;
+                        }
                         match mode {
                             DragMode::Pan {
                                 start_mouse,
@@ -165,6 +171,14 @@ impl Render for ErDiagramView {
                         }
                     }))
                     .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            if this.drag_mode.take().is_some() {
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .on_mouse_up_out(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
                             if this.drag_mode.take().is_some() {
