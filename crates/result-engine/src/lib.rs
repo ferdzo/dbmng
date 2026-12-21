@@ -137,7 +137,6 @@ impl ResultBuffer {
                 true
             }
             QueryEvent::RowsBatch(batch) => {
-                let mut added_any = false;
                 let needle = (!self.filter_text.is_empty())
                     .then(|| self.filter_text.to_ascii_lowercase());
                 for row in batch {
@@ -152,13 +151,9 @@ impl ResultBuffer {
                         if matches_filter {
                             self.visible_indices.push(idx);
                         }
-                        added_any = true;
                     } else {
                         self.truncated = true;
                     }
-                }
-                if added_any && self.sort_column.is_some() {
-                    self.apply_sort();
                 }
                 true
             }
@@ -173,6 +168,9 @@ impl ResultBuffer {
                 }
                 self.duration_ms = duration_ms;
                 self.status = ExecutionStatus::Completed;
+                if self.sort_column.is_some() {
+                    self.apply_sort();
+                }
                 false
             }
             QueryEvent::Error(err) => {
@@ -240,6 +238,15 @@ impl ResultBuffer {
             self.sort_column = Some(col_idx);
             self.sort_direction = SortDirection::Asc;
         }
+        self.apply_sort();
+    }
+
+    pub fn set_sort(&mut self, col_idx: usize, direction: SortDirection) {
+        if col_idx >= self.columns.len() {
+            return;
+        }
+        self.sort_column = Some(col_idx);
+        self.sort_direction = direction;
         self.apply_sort();
     }
 
@@ -319,12 +326,8 @@ fn compare_db_values(a: &DbValue, b: &DbValue) -> Ordering {
         (DbValue::Int32(x), DbValue::Int32(y)) => x.cmp(y),
         (DbValue::Int64(x), DbValue::Int64(y)) => x.cmp(y),
         (DbValue::UInt64(x), DbValue::UInt64(y)) => x.cmp(y),
-        (DbValue::Float32(x), DbValue::Float32(y)) => {
-            x.partial_cmp(y).unwrap_or(Ordering::Equal)
-        }
-        (DbValue::Float64(x), DbValue::Float64(y)) => {
-            x.partial_cmp(y).unwrap_or(Ordering::Equal)
-        }
+        (DbValue::Float32(x), DbValue::Float32(y)) => x.total_cmp(y),
+        (DbValue::Float64(x), DbValue::Float64(y)) => x.total_cmp(y),
         (DbValue::Decimal(x), DbValue::Decimal(y)) => x.cmp(y),
         (DbValue::Date(x), DbValue::Date(y)) => x.cmp(y),
         (DbValue::Time(x), DbValue::Time(y)) => x.cmp(y),
@@ -529,5 +532,62 @@ mod tests {
             None,
         );
         assert_eq!(my, "SELECT * FROM `dbmng_dev`.`users` LIMIT 50 OFFSET 0");
+    }
+
+    #[test]
+    fn sort_handles_nan_values_with_total_ordering() {
+        let mut buf = ResultBuffer::new(100, 10);
+        buf.begin_execution();
+        buf.consume_event(QueryEvent::Columns(vec![ColumnMeta {
+            name: "v".into(),
+            native_type: "float8".into(),
+            nullable: Some(true),
+            ordinal: 0,
+        }]));
+        buf.consume_event(QueryEvent::RowsBatch(vec![
+            vec![DbValue::Float64(f64::NAN)],
+            vec![DbValue::Float64(2.0)],
+            vec![DbValue::Float64(-1.0)],
+            vec![DbValue::Float64(f64::INFINITY)],
+            vec![DbValue::Float64(f64::NAN)],
+            vec![DbValue::Float64(0.0)],
+        ]));
+        buf.set_sort(0, SortDirection::Asc);
+        assert_eq!(buf.visible_row(0).unwrap()[0], DbValue::Float64(-1.0));
+        assert_eq!(buf.visible_row(1).unwrap()[0], DbValue::Float64(0.0));
+        assert_eq!(buf.visible_row(2).unwrap()[0], DbValue::Float64(2.0));
+        assert_eq!(buf.visible_row(3).unwrap()[0], DbValue::Float64(f64::INFINITY));
+        assert!(matches!(buf.visible_row(4).unwrap()[0], DbValue::Float64(f) if f.is_nan()));
+        assert!(matches!(buf.visible_row(5).unwrap()[0], DbValue::Float64(f) if f.is_nan()));
+    }
+
+    #[test]
+    fn streaming_defers_sort_until_complete() {
+        let mut buf = ResultBuffer::new(100, 10);
+        buf.begin_execution();
+        buf.consume_event(QueryEvent::Columns(sample_cols()));
+        buf.consume_event(QueryEvent::RowsBatch(vec![
+            vec![DbValue::Int32(30), DbValue::Text("c".into())],
+            vec![DbValue::Int32(10), DbValue::Text("a".into())],
+        ]));
+        // User enables sort mid-stream; existing rows are sorted immediately
+        buf.set_sort(0, SortDirection::Asc);
+        assert_eq!(buf.visible_row(0).unwrap()[0], DbValue::Int32(10));
+
+        // Incoming batch is appended without re-sorting until Complete
+        buf.consume_event(QueryEvent::RowsBatch(vec![vec![
+            DbValue::Int32(5),
+            DbValue::Text("z".into()),
+        ]]));
+        assert_eq!(buf.visible_row(2).unwrap()[0], DbValue::Int32(5));
+
+        buf.consume_event(QueryEvent::Complete {
+            rows_affected: None,
+            total_rows_streamed: 3,
+            duration_ms: 4,
+        });
+        assert_eq!(buf.visible_row(0).unwrap()[0], DbValue::Int32(5));
+        assert_eq!(buf.visible_row(1).unwrap()[0], DbValue::Int32(10));
+        assert_eq!(buf.visible_row(2).unwrap()[0], DbValue::Int32(30));
     }
 }
