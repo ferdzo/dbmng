@@ -155,12 +155,12 @@ jobs:
 
             **Linux / macOS:**
             ```sh
-            curl -fsSL https://raw.githubusercontent.com/ferdzo/dbmng/develop/scripts/install.sh | sh
+            curl -fsSL https://dbmng.ferdzo.xyz/install | sh
             ```
 
             **Windows (PowerShell):**
             ```powershell
-            irm https://raw.githubusercontent.com/ferdzo/dbmng/develop/scripts/install.ps1 | iex
+            irm https://dbmng.ferdzo.xyz/install.ps1 | iex
             ```
           files: |
             release-assets/dbmng-*
