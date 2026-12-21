@@ -1,0 +1,685 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>dbmng. — Database IDE, CLI, and MCP server</title>
+  <meta name="description" content="Native desktop database IDE, headless terminal CLI, and stdio MCP server in one Rust binary. Linux, macOS, and Windows.">
+  <link rel="canonical" href="https://dbmng.ferdzo.xyz/">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://dbmng.ferdzo.xyz/">
+  <meta property="og:title" content="dbmng. — Database IDE, CLI, and MCP server">
+  <meta property="og:description" content="Native desktop workspace, headless terminal CLI, and stdio MCP server sharing one set of saved profiles and credentials.">
+  <meta property="og:image" content="https://dbmng.ferdzo.xyz/workspace.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="dbmng. — Database IDE, CLI, and MCP server">
+  <meta name="twitter:description" content="Native desktop workspace, headless terminal CLI, and stdio MCP server sharing one set of saved profiles and credentials.">
+  <meta name="twitter:image" content="https://dbmng.ferdzo.xyz/workspace.png">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23DADADA' stroke-width='2'%3E%3Crect x='3' y='3' width='18' height='18'/%3E%3Cline x1='3' y1='9' x2='21' y2='9'/%3E%3Cline x1='9' y1='9' x2='9' y2='21'/%3E%3C/svg%3E">
+  <style>
+    :root {
+      color-scheme: dark;
+      --canvas: #181818;
+      --panel: #1C1C1C;
+      --elevated: #232323;
+      --fg-primary: #DADADA;
+      --fg-secondary: #A5A5A5;
+      --fg-muted: #939393;
+      --fg-inverse: #181818;
+      --border-subtle: #292929;
+      --border-default: #303030;
+      --border-strong: #454545;
+      --accent: #D4D4D4;
+      --hover: #313131;
+      --pressed: #3E3E3E;
+      --font-ui: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--canvas);
+      color: var(--fg-primary);
+      font-family: var(--font-ui);
+      font-size: 13px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a {
+      color: var(--fg-secondary);
+      text-decoration: none;
+    }
+
+    a:hover {
+      color: var(--fg-primary);
+    }
+
+    a:focus-visible, button:focus-visible {
+      outline: 1px solid var(--fg-secondary);
+      outline-offset: -1px;
+    }
+
+    .shell {
+      max-width: 1080px;
+      margin: 0 auto;
+      border-left: 1px solid var(--border-default);
+      border-right: 1px solid var(--border-default);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* Sections */
+    .section {
+      border-bottom: 1px solid var(--border-default);
+    }
+
+    .section-header {
+      height: 32px;
+      padding: 0 16px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border-default);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--fg-muted);
+    }
+
+    .section-header .sep {
+      color: var(--border-strong);
+    }
+
+    /* Hero */
+    .hero {
+      padding: 56px 24px 36px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+    }
+
+    .wordmark {
+      font-family: var(--font-mono);
+      font-size: 32px;
+      font-weight: 600;
+      line-height: 1;
+      letter-spacing: -0.04em;
+      color: var(--fg-primary);
+      margin: 0 0 28px;
+      user-select: none;
+    }
+
+    .wordmark .dot {
+      color: var(--fg-muted);
+    }
+
+    .hero h1 {
+      margin: 0 0 12px;
+      font-size: 26px;
+      font-weight: 600;
+      line-height: 1.2;
+      letter-spacing: -0.02em;
+      color: var(--fg-primary);
+      max-width: 620px;
+      margin-left: auto;
+      margin-right: auto;
+    }
+
+    .hero-sub {
+      margin: 0 auto 24px;
+      font-size: 14px;
+      line-height: 1.55;
+      color: var(--fg-secondary);
+      max-width: 560px;
+    }
+
+    /* Install switcher */
+    .install-box {
+      width: 100%;
+      max-width: 580px;
+      margin: 0 auto;
+      border: 1px solid var(--border-default);
+      background: var(--panel);
+      text-align: left;
+    }
+
+    .tabs {
+      display: flex;
+      justify-content: center;
+      border-bottom: 1px solid var(--border-default);
+      background: var(--panel);
+    }
+
+    .tab {
+      height: 32px;
+      padding: 0 16px;
+      font-family: var(--font-ui);
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--fg-secondary);
+      background: transparent;
+      border: 0;
+      border-left: 1px solid var(--border-subtle);
+      border-right: 1px solid var(--border-subtle);
+      border-bottom: 2px solid transparent;
+      cursor: pointer;
+    }
+
+    .tab + .tab {
+      border-left: 0;
+    }
+
+    .tab:hover {
+      background: var(--hover);
+      color: var(--fg-primary);
+    }
+
+    .tab[aria-selected="true"] {
+      background: var(--canvas);
+      color: var(--fg-primary);
+      border-bottom-color: var(--accent);
+    }
+
+    .install-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 12px;
+      background: var(--canvas);
+    }
+
+    .install-row[hidden] {
+      display: none;
+    }
+
+    .install-cmd {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--fg-primary);
+      overflow-x: auto;
+      white-space: nowrap;
+      margin: 0;
+      padding: 2px 0;
+    }
+
+    .copy-btn {
+      flex: 0 0 auto;
+      height: 26px;
+      padding: 0 10px;
+      font-family: var(--font-ui);
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--fg-primary);
+      background: var(--panel);
+      border: 1px solid var(--border-default);
+      border-radius: 2px;
+      cursor: pointer;
+    }
+
+    .copy-btn:hover {
+      background: var(--hover);
+      border-color: var(--border-strong);
+    }
+
+    .copy-btn:active {
+      background: var(--pressed);
+    }
+
+    .install-links {
+      margin-top: 14px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 16px;
+      font-size: 12px;
+      color: var(--fg-muted);
+    }
+
+    .install-links a {
+      border-bottom: 1px solid var(--border-strong);
+      padding-bottom: 1px;
+    }
+
+    /* Screenshot */
+    .preview-wrap {
+      padding: 0 24px 36px;
+      display: flex;
+      justify-content: center;
+    }
+
+    .preview-frame {
+      width: 100%;
+      border: 1px solid var(--border-strong);
+      background: var(--panel);
+      line-height: 0;
+    }
+
+    .preview-frame img {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+
+    /* Interfaces grid */
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+    }
+
+    .grid-3 > .cell {
+      padding: 24px 20px;
+      border-right: 1px solid var(--border-default);
+      text-align: center;
+    }
+
+    .grid-3 > .cell:last-child {
+      border-right: 0;
+    }
+
+    .cell h2 {
+      margin: 0 0 8px;
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--fg-primary);
+    }
+
+    .cell p {
+      margin: 0 auto;
+      max-width: 300px;
+      font-size: 13px;
+      line-height: 1.55;
+      color: var(--fg-secondary);
+    }
+
+    /* Code examples */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1.2fr 0.8fr;
+      border-top: 1px solid var(--border-default);
+      margin: 0 auto;
+      width: 100%;
+    }
+
+    .code-pane {
+      display: flex;
+      flex-direction: column;
+      border-right: 1px solid var(--border-default);
+      min-width: 0;
+    }
+
+    .code-pane:last-child {
+      border-right: 0;
+    }
+
+    .code-bar {
+      height: 32px;
+      padding: 0 12px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--fg-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .code-pane pre {
+      margin: 0;
+      padding: 14px 16px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 1.6;
+      color: var(--fg-primary);
+      background: var(--canvas);
+      overflow-x: auto;
+      text-align: left;
+      flex: 1;
+    }
+
+    /* Engines grid */
+    .engines-grid {
+      display: grid;
+      grid-template-columns: repeat(7, 1fr);
+      margin: 0 auto;
+      width: 100%;
+    }
+
+    .engine {
+      height: 76px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      border-right: 1px solid var(--border-subtle);
+      border-bottom: 1px solid var(--border-subtle);
+      padding: 8px;
+      color: var(--fg-secondary);
+    }
+
+    .engine:nth-child(7n) {
+      border-right: 0;
+    }
+
+    .engine:nth-child(n + 8) {
+      border-bottom: 0;
+    }
+
+    .engine:hover {
+      background: var(--panel);
+      color: var(--fg-primary);
+    }
+
+    .engine-icon {
+      width: 22px;
+      height: 22px;
+      display: inline-block;
+      background-color: currentColor;
+      -webkit-mask-size: contain;
+      mask-size: contain;
+      -webkit-mask-repeat: no-repeat;
+      mask-repeat: no-repeat;
+      -webkit-mask-position: center;
+      mask-position: center;
+    }
+
+    .engine-name {
+      font-size: 11px;
+      font-weight: 500;
+      text-align: center;
+      white-space: nowrap;
+    }
+
+    /* Footer */
+    .footer {
+      margin-top: auto;
+      min-height: 44px;
+      padding: 12px 16px;
+      background: var(--panel);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 20px;
+      font-size: 12px;
+      color: var(--fg-muted);
+    }
+
+    .footer .sep {
+      color: var(--border-strong);
+    }
+
+    @media (max-width: 860px) {
+      .grid-3 {
+        grid-template-columns: 1fr;
+      }
+      .grid-3 > .cell {
+        border-right: 0;
+        border-bottom: 1px solid var(--border-default);
+      }
+      .grid-3 > .cell:last-child {
+        border-bottom: 0;
+      }
+      .grid-2 {
+        grid-template-columns: 1fr;
+      }
+      .code-pane {
+        border-right: 0;
+        border-bottom: 1px solid var(--border-default);
+      }
+      .code-pane:last-child {
+        border-bottom: 0;
+      }
+      .engines-grid {
+        grid-template-columns: repeat(4, 1fr);
+      }
+      .engine:nth-child(7n) {
+        border-right: 1px solid var(--border-subtle);
+      }
+      .engine:nth-child(4n) {
+        border-right: 0;
+      }
+      .engine:nth-child(n + 8) {
+        border-bottom: 1px solid var(--border-subtle);
+      }
+      .engine:nth-child(n + 13) {
+        border-bottom: 0;
+      }
+    }
+
+    @media (max-width: 560px) {
+      .hero {
+        padding: 52px 16px 28px;
+      }
+      .wordmark {
+        font-size: 28px;
+        margin-bottom: 22px;
+      }
+      .hero h1 {
+        font-size: 22px;
+      }
+      .preview-wrap {
+        padding: 0 16px 24px;
+      }
+      .engines-grid {
+        grid-template-columns: repeat(2, 1fr);
+      }
+      .engine:nth-child(4n) {
+        border-right: 1px solid var(--border-subtle);
+      }
+      .engine:nth-child(2n) {
+        border-right: 0;
+      }
+      .engine:nth-child(n + 13) {
+        border-bottom: 0;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <main id="top">
+      <section class="section" id="install">
+        <div class="hero">
+          <div class="wordmark">dbmng<span class="dot">.</span></div>
+          <h1>Database IDE, CLI, and MCP server in one binary.</h1>
+          <p class="hero-sub">Native desktop workspace, headless terminal CLI, and stdio MCP server sharing one set of saved profiles and credentials. Linux, macOS, and Windows.</p>
+
+          <div class="install-box">
+            <div class="tabs" role="tablist" aria-label="Install platform">
+              <button type="button" class="tab" role="tab" id="tab-unix" aria-selected="true" aria-controls="panel-unix">Linux / macOS</button>
+              <button type="button" class="tab" role="tab" id="tab-win" aria-selected="false" aria-controls="panel-win">Windows (PowerShell)</button>
+            </div>
+            <div class="install-row" role="tabpanel" id="panel-unix" aria-labelledby="tab-unix">
+              <pre class="install-cmd" id="cmd-unix">curl -fsSL https://dbmng.ferdzo.xyz/install | sh</pre>
+              <button type="button" class="copy-btn" data-copy-target="cmd-unix">Copy</button>
+            </div>
+            <div class="install-row" role="tabpanel" id="panel-win" aria-labelledby="tab-win" hidden>
+              <pre class="install-cmd" id="cmd-win">irm https://dbmng.ferdzo.xyz/install.ps1 | iex</pre>
+              <button type="button" class="copy-btn" data-copy-target="cmd-win">Copy</button>
+            </div>
+          </div>
+
+          <div class="install-links">
+            <a href="https://github.com/ferdzo/dbmng/releases/latest">Releases</a>
+            <a href="./install.sh">install.sh</a>
+            <a href="./install.ps1">install.ps1</a>
+            <a href="https://github.com/ferdzo/dbmng">GitHub</a>
+          </div>
+        </div>
+
+        <div class="preview-wrap">
+          <div class="preview-frame">
+            <img src="./workspace.png" alt="dbmng desktop workspace" width="1280" height="800">
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="interfaces">
+        <div class="section-header">
+          <span>Interfaces</span>
+          <span class="sep">·</span>
+          <span>One Binary</span>
+        </div>
+        <div class="grid-3">
+          <div class="cell">
+            <h2>Desktop IDE</h2>
+            <p>Native GPUI workspace, lazy object tree, Table Inspector and DDL, interactive ER diagrams with Mermaid and SVG export, SSH tunnels, per-tab sessions and transactions, multi-statement scripts, and streaming execution for large SQL files.</p>
+          </div>
+          <div class="cell">
+            <h2>Headless CLI</h2>
+            <p>Runs before GUI initialization with no display server required. Manage profiles, inspect tables and DDL, run parameterized queries (table, csv, json, jsonl), and stream SQL files from disk with --tx and --read-only.</p>
+          </div>
+          <div class="cell">
+            <h2>MCP Server</h2>
+            <p>Configure connections once in the app and expose inspect and query over stdio to Claude, Antigravity, or Codex. Read-only by default, per-connection allowlist, bounded row and cell output, no passwords in JSON config.</p>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="code-pane">
+            <div class="code-bar">
+              <span>CLI</span>
+              <button type="button" class="copy-btn" data-copy-target="code-cli">Copy</button>
+            </div>
+            <pre id="code-cli">dbmng tables -c "Local PostgreSQL"
+dbmng query -c "Local PostgreSQL" --read-only "SELECT * FROM orders LIMIT 10"
+dbmng run migration.sql -c "Local PostgreSQL" --tx</pre>
+          </div>
+          <div class="code-pane">
+            <div class="code-bar">
+              <span>MCP Config</span>
+              <button type="button" class="copy-btn" data-copy-target="code-mcp">Copy</button>
+            </div>
+            <pre id="code-mcp">{
+  "mcpServers": {
+    "dbmng": {
+      "command": "dbmng",
+      "args": ["mcp"]
+    }
+  }
+}</pre>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="databases">
+        <div class="section-header">
+          <span>Databases</span>
+          <span class="sep">·</span>
+          <span>14 Engines</span>
+        </div>
+        <div class="engines-grid">
+          <div class="engine">
+            <span class="engine-icon" style="-webkit-mask-image:url('./engines/postgresql.svg');mask-image:url('./engines/postgresql.svg')" aria-hidden="true"></span>
+            <span class="engine-name">PostgreSQL</span>
+          </div>
+          <div class="engine">
+            <span class="engine-icon" style="-webkit-mask-image:url('./engines/mysql.svg');mask-image:url('./engines/mysql.svg')" aria-hidden="true"></span>
+            <span class="engine-name">MySQL</span>
+          </div>
+          <div class="engine">
+            <span class="engine-icon" style="-webkit-mask-image:url('./engines/mariadb.svg');mask-image:url('./engines/mariadb.svg')" aria-hidden="true"></span>
+            <span class="engine-name">MariaDB</span>
+          </div>
+          <div class="engine">
+            <span class="engine-icon" style="-webkit-mask-image:url('./engines/sqlite.svg');mask-image:url('./engines/sqlite.svg')" aria-hidden="true"></span>
+            <span class="engine-name">SQLite</span>
+          </div>
+          <div class="engine">
+            <span class="engine-icon" style="-webkit-mask-image:url('./engines/cockroachdb.svg');mask-image:url('./engines/cockroachdb.svg')" aria-hidden="true"></span>
+            <span class="engine-name">CockroachDB</span>
+          </div>
+          <div class="engine">
+            <span class="engine-icon" style="-webkit-mask-image:url('./engines/tidb.svg');mask-image:url('./engines/tidb.svg')" aria-hidden="true"></span>
+            <span class="engine-name">TiDB</span>
+          </div>
+          <div class="engine">
+            <span class="engine-icon" style="-webkit-mask-image:url('./engines/clickhouse.svg');mask-image:url('./engines/clickhouse.svg')" aria-hidden="true"></span>
+            <span class="engine-name">ClickHouse</span>
+          </div>
+          <div class="engine">
+            <span class="engine-icon" style="-webkit-mask-image:url('./engines/mssql.svg');mask-image:url('./engines/mssql.svg')" aria-hidden="true"></span>
+            <span class="engine-name">SQL Server</span>
+          </div>
+          <div class="engine">
+            <span class="engine-icon" style="-webkit-mask-image:url('./engines/oracle.svg');mask-image:url('./engines/oracle.svg')" aria-hidden="true"></span>
+            <span class="engine-name">Oracle</span>
+          </div>
+          <div class="engine">
+            <span class="engine-icon" style="-webkit-mask-image:url('./engines/scylladb.svg');mask-image:url('./engines/scylladb.svg')" aria-hidden="true"></span>
+            <span class="engine-name">ScyllaDB</span>
+          </div>
+          <div class="engine">
+            <span class="engine-icon" style="-webkit-mask-image:url('./engines/cassandra.svg');mask-image:url('./engines/cassandra.svg')" aria-hidden="true"></span>
+            <span class="engine-name">Cassandra</span>
+          </div>
+          <div class="engine">
+            <span class="engine-icon" style="-webkit-mask-image:url('./engines/mongodb.svg');mask-image:url('./engines/mongodb.svg')" aria-hidden="true"></span>
+            <span class="engine-name">MongoDB</span>
+          </div>
+          <div class="engine">
+            <span class="engine-icon" style="-webkit-mask-image:url('./engines/redis.svg');mask-image:url('./engines/redis.svg')" aria-hidden="true"></span>
+            <span class="engine-name">Redis</span>
+          </div>
+          <div class="engine">
+            <span class="engine-icon" style="-webkit-mask-image:url('./engines/valkey.svg');mask-image:url('./engines/valkey.svg')" aria-hidden="true"></span>
+            <span class="engine-name">Valkey</span>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>MIT License</span>
+      <span class="sep">·</span>
+      <a href="https://github.com/ferdzo/dbmng">GitHub</a>
+      <span class="sep">·</span>
+      <a href="https://github.com/ferdzo/dbmng/releases/latest">Releases</a>
+      <span class="sep">·</span>
+      <a href="https://github.com/ferdzo/dbmng/blob/develop/CHANGELOG.md">Changelog</a>
+    </footer>
+  </div>
+
+  <script>
+    (function () {
+      var tabs = document.querySelectorAll('[role="tab"]');
+      tabs.forEach(function (tab) {
+        tab.addEventListener('click', function () {
+          tabs.forEach(function (t) {
+            var active = t === tab;
+            t.setAttribute('aria-selected', active ? 'true' : 'false');
+            var panel = document.getElementById(t.getAttribute('aria-controls'));
+            if (panel) panel.hidden = !active;
+          });
+        });
+      });
+
+      document.querySelectorAll('[data-copy-target]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var el = document.getElementById(btn.getAttribute('data-copy-target'));
+          if (!el || !navigator.clipboard) return;
+          navigator.clipboard.writeText(el.textContent).then(function () {
+            btn.textContent = 'Copied';
+            setTimeout(function () { btn.textContent = 'Copy'; }, 1200);
+          }).catch(function () {});
+        });
+      });
+    })();
+  </script>
+</body>
+</html>
