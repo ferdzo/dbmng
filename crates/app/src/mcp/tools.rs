@@ -179,7 +179,7 @@ impl McpContext {
                     cfg.name
                 ));
             }
-            return Ok(ResolvedTarget::Saved(cfg));
+            return Ok(ResolvedTarget::Saved(Box::new(cfg)));
         }
 
         let mut matches = saved
@@ -195,7 +195,7 @@ impl McpContext {
                     first.name
                 ));
             }
-            return Ok(ResolvedTarget::Saved(first));
+            return Ok(ResolvedTarget::Saved(Box::new(first)));
         }
 
         match ConnectionRef::parse(trimmed) {
@@ -739,7 +739,7 @@ impl McpContext {
 }
 
 enum ResolvedTarget {
-    Saved(ConnectionConfig),
+    Saved(Box<ConnectionConfig>),
     SqlitePath {
         raw: String,
         canonical: String,
