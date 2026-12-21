@@ -446,7 +446,7 @@ impl DatabaseSession for MssqlSession {
     async fn session_info(&self) -> DbResult<SessionInfo> {
         let mut client = self.client.lock().await;
         let row = client
-            .simple_query("SELECT @@VERSION, DB_NAME(), SCHEMA_NAME(), SYSTEM_USER")
+            .simple_query("SELECT @@VERSION, DB_NAME(), SCHEMA_NAME()")
             .await
             .map_err(map_tds_err)?
             .into_row()
@@ -465,10 +465,6 @@ impl DatabaseSession for MssqlSession {
         let schema = row
             .as_ref()
             .and_then(|r| r.get::<&str, usize>(2))
-            .map(String::from);
-        let _user = row
-            .as_ref()
-            .and_then(|r| r.get::<&str, usize>(3))
             .map(String::from);
 
         Ok(SessionInfo {

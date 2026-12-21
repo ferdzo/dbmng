@@ -71,7 +71,6 @@ struct GridTokens {
     alternate_row: String,
     header: String,
     line: String,
-    selected: String,
     null: String,
     number: String,
 }
@@ -114,8 +113,6 @@ pub struct GraphitePalette {
     pub grid_alt: Hsla,
     pub grid_header: Hsla,
     pub grid_line: Hsla,
-    #[allow(dead_code)]
-    pub grid_selected: Hsla,
     pub grid_null: Hsla,
     pub grid_number: Hsla,
 }
@@ -165,7 +162,6 @@ impl GraphitePalette {
             grid_alt: parse_hex(&c.grid.alternate_row),
             grid_header: parse_hex(&c.grid.header),
             grid_line: parse_hex(&c.grid.line),
-            grid_selected: parse_hex(&c.grid.selected),
             grid_null: parse_hex(&c.grid.null),
             grid_number: parse_hex(&c.grid.number),
         }

@@ -299,7 +299,7 @@ impl DbmngWorkspace {
     }
 
     pub(super) fn run_tx_command(&mut self, action: &'static str, cx: &mut Context<Self>) {
-        let Some((conn_id, session, _, is_dedicated)) = self.active_tab_session() else {
+        let Some((conn_id, session_id, is_dedicated)) = self.active_tab_session_id() else {
             return;
         };
         let tab_id = self.tabs.get(self.active_tab_idx).map(|t| t.id);
@@ -307,14 +307,15 @@ impl DbmngWorkspace {
 
         cx.spawn(async move |this, cx| {
             let (tx, rx) = tokio::sync::oneshot::channel();
+            let core = Arc::clone(&rt.core);
             rt.rt.spawn(async move {
                 let res = match action {
-                    "BEGIN" => session.begin_transaction().await,
-                    "COMMIT" => session.commit_transaction().await,
-                    "ROLLBACK" => session.rollback_transaction().await,
+                    "BEGIN" => core.begin_tx(session_id).await,
+                    "COMMIT" => core.commit_tx(session_id).await,
+                    "ROLLBACK" => core.rollback_tx(session_id).await,
                     _ => Ok(()),
                 };
-                let info = session.session_info().await.ok();
+                let info = core.session_info(session_id).await.ok();
                 let _ = tx.send((res, info));
             });
 

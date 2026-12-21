@@ -7,10 +7,8 @@ license.workspace = true
 [dependencies]
 dbmng-database.workspace = true
 async-trait.workspace = true
-chrono.workspace = true
 futures.workspace = true
-rust_decimal.workspace = true
-tiberius = { version = "0.12", default-features = false, features = ["rustls", "chrono", "rust_decimal", "tds73"] }
+tiberius = { version = "0.12", default-features = false, features = ["rustls", "tds73"] }
 tokio.workspace = true
 tokio-util = { version = "0.7", features = ["compat"] }
 uuid.workspace = true

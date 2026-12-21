@@ -63,7 +63,7 @@ impl DbmngWorkspace {
                     div()
                         .px_3()
                         .py_2()
-                        .rounded(px(4.0))
+                        .rounded(px(2.0))
                         .bg(p.panel)
                         .border_1()
                         .border_color(if rs.buffer.status == ExecutionStatus::Failed {
@@ -134,7 +134,7 @@ impl DbmngWorkspace {
             items.push(
                 div()
                     .p_3()
-                    .rounded(px(4.0))
+                    .rounded(px(2.0))
                     .bg(p.error.opacity(0.12))
                     .border_1()
                     .border_color(p.error.opacity(0.4))
@@ -160,7 +160,7 @@ impl DbmngWorkspace {
             items.push(
                 div()
                     .p_3()
-                    .rounded(px(4.0))
+                    .rounded(px(2.0))
                     .bg(p.success.opacity(0.1))
                     .border_1()
                     .border_color(p.success.opacity(0.35))
@@ -185,7 +185,7 @@ impl DbmngWorkspace {
                 div()
                     .px_3()
                     .py_2()
-                    .rounded(px(4.0))
+                    .rounded(px(2.0))
                     .bg(p.warning.opacity(0.1))
                     .border_1()
                     .border_color(p.warning.opacity(0.35))

@@ -1,359 +1,281 @@
-use std::rc::Rc;
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use chrono::Utc;
-use dbmng_result_engine::ResultBuffer;
-use dbmng_sql_engine::diagnose;
-use dbmng_storage::SavedQuery;
-use gpui_kit::component::input::{
-    EditorState, InputEvent, InputState,
+use dbmng_storage::{
+    PersistedTab, WorkspaceState,
 };
-use gpui_kit::component::table::{TableEvent, TableState};
 use gpui_kit::*;
-use uuid::Uuid;
 
-use crate::completion::SqlCompletionProvider;
-use crate::result_table::ResultTableDelegate;
 
 use super::state::*;
 use super::DbmngWorkspace;
 
 impl DbmngWorkspace {
-    pub(super) fn add_tab(
-        &mut self,
-        title: String,
-        initial_sql: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let tab_id = Uuid::new_v4();
-        let completion_provider = Rc::new(SqlCompletionProvider::new(self.completion_state.clone()));
-
-        let is_large = initial_sql.len() > LARGE_SQL_THRESHOLD;
-        let editor = cx.new(|cx| {
-            let mut state = EditorState::new(window, cx).default_value(initial_sql.clone());
-            if is_large {
-                // Disable soft-wrap on large files so gpui-base doesn't synchronously shape
-                // thousands of lines on the UI thread; viewport virtualization handles the rest.
-                state = state.soft_wrap(false);
-            } else {
-                state = state.language("sql");
-            }
-            state.lsp_mut().completion_provider = Some(completion_provider);
-            state
-        });
-        let weak_editor = editor.downgrade();
-        let comp_state = self.completion_state.clone();
-        editor.update(cx, |state, cx| {
-            state.create_line_decorations_collection(
-                Rc::new(ActiveStatementDecorator {
-                    editor: weak_editor,
-                    completion_state: comp_state,
-                }),
-                cx,
-            );
-        });
-
-        let filter_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Filter fetched results..."));
-
-        let sub_editor = cx.subscribe(&editor, move |this, editor, event, cx| {
-            if matches!(event, InputEvent::Change) {
-                let diags = if editor.read(cx).text().len() > LARGE_SQL_THRESHOLD {
-                    Vec::new()
+    pub(super) fn persist_workspace_state(&self, cx: &App) {
+        let tabs: Vec<PersistedTab> = self
+            .tabs
+            .iter()
+            .map(|t| {
+                let text_len = t.editor.read(cx).text().len();
+                // Don't bloat SQLite workspace_state with multi-hundred-KB SQL dumps already on disk.
+                let persisted_sql = if (t.file_path.is_some()
+                    && (!t.dirty || text_len > LARGE_SQL_THRESHOLD))
+                    || text_len > MAX_EDITOR_FILE_BYTES as usize
+                {
+                    String::new()
                 } else {
-                    let sql = editor.read(cx).value().to_string();
-                    diagnose(&sql, this.active_engine())
+                    t.editor.read(cx).value().to_string()
                 };
-                if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) {
-                    tab.diagnostics = diags;
-                    tab.dirty = true;
+                PersistedTab {
+                    title: t.title.clone(),
+                    sql: persisted_sql,
+                    connection_id: t.connection_id,
+                    file_path: t.file_path.as_ref().map(|p| p.to_string_lossy().into_owned()),
+                    dirty: t.dirty,
                 }
-                cx.notify();
-            }
-        });
+            })
+            .collect();
+        let state = WorkspaceState {
+            active_connection_id: self.active_connection_id,
+            active_tab_index: self.active_tab_idx,
+            tabs,
+            sidebar_width: None,
+            editor_height_ratio: None,
+            results_open: Some(self.results_open),
+        };
+        if let Ok(guard) = self.store.lock() {
+            let _ = guard.save_workspace_state(&state);
+        }
+    }
 
-        let sub_filter = cx.subscribe(&filter_input, move |this, input, event, cx| {
-            if matches!(event, InputEvent::Change) {
-                let text = input.read(cx).value().to_string();
-                if let Some(tab) = this.tabs.iter().find(|t| t.id == tab_id) {
-                    tab.table.update(cx, |table, cx| {
-                        table.delegate_mut().buffer.set_filter(text);
-                        table.refresh(cx);
+    pub(super) fn open_sql_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Open SQL File".into()),
+        });
+        let rt = Arc::clone(&self.runtime);
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+
+            let path_bg = path.clone();
+            let (read_tx, read_rx) = tokio::sync::oneshot::channel();
+            rt.rt.spawn_blocking(move || {
+                let _ = read_tx.send(read_sql_file_safe(&path_bg));
+            });
+
+            match read_rx.await {
+                Ok(Ok(loaded)) => {
+                    let title = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "query.sql".into());
+                    let (content, mtime, size, preview_meta) = match loaded {
+                        LoadedSqlFile::Full {
+                            content,
+                            mtime,
+                            size,
+                        } => (content, mtime, size, None),
+                        LoadedSqlFile::LargePreview {
+                            preview,
+                            mtime,
+                            size,
+                            reason,
+                        } => (preview, mtime, size, Some((size, reason))),
+                    };
+                    let is_large = size as usize > LARGE_SQL_THRESHOLD || preview_meta.is_some();
+                    let _ = this.update_in(cx, |ws, window, cx| {
+                        // Reuse existing tab if this file is already open
+                        if let Some(existing_idx) = ws
+                            .tabs
+                            .iter()
+                            .position(|t| t.file_path.as_ref() == Some(&path))
+                        {
+                            ws.active_tab_idx = existing_idx;
+                            ws.check_external_file_change(existing_idx, cx);
+                            cx.notify();
+                            return;
+                        }
+                        ws.add_tab(title, content, window, cx);
+                        if let Some(last) = ws.tabs.last_mut() {
+                            last.file_path = Some(path.clone());
+                            last.file_mtime = mtime;
+                            last.dirty = false;
+                            last.external_change_detected = false;
+                            last.large_file_preview = preview_meta.clone();
+                        }
+                        ws.persist_workspace_state(cx);
+                        ws.status_message = Some(if let Some((_, ref reason)) = preview_meta {
+                            format!(
+                                "Opened {} in safe preview mode ({reason}) — click 'Run Full File' to stream-execute from disk",
+                                path.display()
+                            )
+                        } else if is_large {
+                            format!(
+                                "Opened {} ({:.1} MB — large-file mode: live diagnostics paused)",
+                                path.display(),
+                                size as f64 / (1024.0 * 1024.0)
+                            )
+                        } else {
+                            format!("Opened {}", path.display())
+                        });
+                        cx.notify();
                     });
                 }
-                cx.notify();
-            }
-        });
-
-        let buffer = ResultBuffer::new(
-            self.preferences.max_buffered_rows,
-            self.preferences.page_size,
-        );
-        let palette = self.palette;
-        let table = cx.new(|cx| {
-            TableState::new(ResultTableDelegate::new(buffer, palette), window, cx)
-                .col_resizable(true)
-                .sortable(true)
-                .cell_selectable(true)
-        });
-
-        let sub_table = cx.subscribe_in(&table, window, |this, table, event, window, cx| match event {
-            TableEvent::SelectCell(row_ix, col_ix) => {
-                if *col_ix > 0 {
-                    this.sync_value_viewer_from_table(table, *row_ix, *col_ix, window, cx);
+                Ok(Err(msg)) => {
+                    let _ = this.update(cx, |ws, cx| {
+                        ws.status_message = Some(msg);
+                        cx.notify();
+                    });
                 }
+                Err(_) => {}
             }
-            TableEvent::DoubleClickedCell(row_ix, col_ix)
-                if *col_ix > 0 => {
-                    this.value_viewer_open = true;
-                    this.sync_value_viewer_from_table(table, *row_ix, *col_ix, window, cx);
-                }
-            _ => {}
-        });
-
-        let inherited_conn_id = self.active_tab_connection_id().or(self.active_connection_id);
-        let diags = if initial_sql.len() > LARGE_SQL_THRESHOLD {
-            Vec::new()
-        } else {
-            diagnose(&initial_sql, self.active_engine())
-        };
-        self.tabs.push(QueryTab {
-            id: tab_id,
-            saved_query_id: None,
-            connection_id: inherited_conn_id,
-            dedicated_session: None,
-            file_path: None,
-            file_mtime: None,
-            external_change_detected: false,
-            large_file_preview: None,
-            active_execution: None,
-            title,
-            editor,
-            dirty: false,
-            table,
-            result_sets: Vec::new(),
-            active_result_set_idx: 0,
-            results_tab: ResultsViewTab::Result,
-            diagnostics: diags,
-            filter_input,
-            _subscriptions: vec![sub_editor, sub_filter, sub_table],
-        });
-        self.active_tab_idx = self.tabs.len() - 1;
-        self.reset_value_viewer();
-        cx.notify();
+        })
+        .detach();
     }
 
-    pub(super) fn close_tab(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(tab) = self.tabs.get(idx) {
-            let sql = tab.editor.read(cx).value().to_string();
-            if tab.dirty && !sql.trim().is_empty() {
-                self.pending_close_tab = Some(idx);
-                cx.notify();
-                return;
-            }
-        }
-        self.force_close_tab(idx, window, cx);
-    }
-
-    pub(super) fn force_close_tab(&mut self, idx: usize, _window: &mut Window, cx: &mut Context<Self>) {
-        self.pending_close_tab = None;
-        if let Some(tab) = self.tabs.get(idx) {
-            let sql = tab.editor.read(cx).value().to_string();
-            if !sql.trim().is_empty() {
-                self.closed_tabs.push(ClosedTabSnapshot {
-                    title: tab.title.clone(),
-                    sql,
-                });
-                if self.closed_tabs.len() > 20 {
-                    self.closed_tabs.remove(0);
-                }
-            }
-        }
-        if let Some(tab) = self.tabs.get_mut(idx) {
-            if let Some(exec_id) = tab.active_execution.take() {
-                let core = Arc::clone(&self.runtime.core);
-                self.runtime.rt.spawn(async move {
-                    let _ = core.cancel(exec_id).await;
-                });
-            }
-            if let Some(ded) = tab.dedicated_session.take() {
-                self.runtime.spawn_close_session(ded.session_id);
-            }
-        }
-        if idx < self.tabs.len() {
-            self.tabs.remove(idx);
-            self.active_tab_idx = if self.tabs.is_empty() {
-                0
-            } else {
-                self.active_tab_idx.min(self.tabs.len() - 1)
-            };
-            self.reset_value_viewer();
-            self.persist_workspace_state(cx);
-            cx.notify();
-        }
-    }
-
-    pub(super) fn reopen_closed_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(snap) = self.closed_tabs.pop() {
-            self.add_tab(snap.title, snap.sql, window, cx);
-            self.status_message = Some("Reopened closed tab.".into());
-            cx.notify();
-        }
-    }
-
-    pub(super) fn close_all_tabs(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        for tab in &self.tabs {
-            let sql = tab.editor.read(cx).value().to_string();
-            if !sql.trim().is_empty() {
-                self.closed_tabs.push(ClosedTabSnapshot {
-                    title: tab.title.clone(),
-                    sql,
-                });
-            }
-        }
-        self.tabs.clear();
-        self.active_tab_idx = 0;
-        self.reset_value_viewer();
-        self.persist_workspace_state(cx);
-        cx.notify();
-    }
-
-
-    pub(super) fn save_current_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_save_dialog(self.active_tab_idx, false, window, cx);
-    }
-
-    pub(super) fn open_save_dialog(
-        &mut self,
-        tab_idx: usize,
-        close_after_save: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn save_sql_file_as(&mut self, tab_idx: usize, close_after_save: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(tab_idx) else {
             return;
         };
-        let sql = tab.editor.read(cx).value().to_string();
-        if sql.trim().is_empty() {
-            self.status_message = Some("Nothing to save — query tab is empty.".into());
-            cx.notify();
-            return;
-        }
+        let suggested = tab
+            .file_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| {
+                let base = tab.title.trim().replace(' ', "_");
+                if base.ends_with(".sql") {
+                    base
+                } else {
+                    format!("{base}.sql")
+                }
+            });
+        let start_dir = tab
+            .file_path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(PathBuf::from)
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("."));
 
-        // Guard against overwriting a huge file with its truncated preview!
-        if tab.large_file_preview.is_some() {
-            self.status_message = Some(
-                "Large-file preview is read-only to protect your full SQL dump on disk.".into(),
-            );
-            cx.notify();
-            return;
-        }
-        // If backed by a real SQL file on disk, save directly to that file!
-        if let Some(path) = tab.file_path.clone() {
-            self.write_tab_to_path(tab_idx, path, close_after_save, window, cx);
-            return;
-        }
-
-        // If already linked to a SavedQuery, update it in place without prompting.
-        if let Some(existing_id) = tab.saved_query_id {
-            let title = tab.title.clone();
-            self.commit_save_query(tab_idx, Some(existing_id), title, close_after_save, window, cx);
-            return;
-        }
-
-        let default_name = tab.title.clone();
-        self.save_dialog_tab = Some((tab_idx, close_after_save));
-        self.save_name_input
-            .update(cx, |s, cx| s.set_value(default_name, window, cx));
-        self.save_name_input
-            .update(cx, |s, cx| s.focus(window, cx));
-        cx.notify();
+        let rx = cx.prompt_for_new_path(&start_dir, Some(&suggested));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(path))) = rx.await else {
+                return;
+            };
+            let _ = this.update_in(cx, |ws, window, cx| {
+                ws.write_tab_to_path(tab_idx, path, close_after_save, window, cx);
+            });
+        })
+        .detach();
     }
 
-    pub(super) fn commit_save_query(
+    pub(super) fn write_tab_to_path(
         &mut self,
         tab_idx: usize,
-        existing_id: Option<Uuid>,
-        name: String,
+        path: PathBuf,
         close_after_save: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let clean_name = name.trim().to_string();
-        if clean_name.is_empty() {
-            return;
-        }
         let Some(tab) = self.tabs.get_mut(tab_idx) else {
-            self.save_dialog_tab = None;
             return;
         };
         let sql = tab.editor.read(cx).value().to_string();
-        let id = existing_id.unwrap_or_else(Uuid::new_v4);
-        tab.saved_query_id = Some(id);
-        tab.title = clean_name.clone();
-        tab.dirty = false;
-
-        let saved = SavedQuery {
-            id,
-            name: clean_name,
-            connection_id: self.active_connection_id,
-            sql,
-            updated_at: Utc::now(),
-        };
-        if let Ok(guard) = self.store.lock() {
-            let _ = guard.save_query(&saved);
-            self.saved_queries = guard.list_saved_queries().unwrap_or_default();
+        match std::fs::write(&path, &sql) {
+            Ok(()) => {
+                let mtime = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok());
+                let title = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| tab.title.clone());
+                tab.title = title;
+                tab.file_path = Some(path.clone());
+                tab.file_mtime = mtime;
+                tab.dirty = false;
+                tab.external_change_detected = false;
+                self.save_dialog_tab = None;
+                self.persist_workspace_state(cx);
+                self.status_message = Some(format!("Saved {}", path.display()));
+                if close_after_save {
+                    self.force_close_tab(tab_idx, window, cx);
+                } else {
+                    cx.notify();
+                }
+            }
+            Err(e) => {
+                self.status_message = Some(format!("Failed to save file: {e}"));
+                cx.notify();
+            }
         }
-        self.save_dialog_tab = None;
-        self.status_message = Some(format!("Saved '{}' to Saved Queries", saved.name));
-        self.persist_workspace_state(cx);
-        if close_after_save {
-            self.force_close_tab(tab_idx, window, cx);
-        } else {
+    }
+
+    pub(super) fn check_external_file_change(&mut self, tab_idx: usize, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get_mut(tab_idx) else {
+            return;
+        };
+        let Some(path) = tab.file_path.as_ref() else {
+            return;
+        };
+        if let Ok(meta) = std::fs::metadata(path)
+            && let Ok(disk_mtime) = meta.modified()
+            && tab.file_mtime.is_some_and(|known| disk_mtime > known)
+        {
+            tab.external_change_detected = true;
             cx.notify();
         }
     }
 
-
-    pub(super) fn duplicate_tab(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(tab) = self.tabs.get(idx) {
-            let title = format!("{} (copy)", tab.title);
-            let sql = tab.editor.read(cx).value().to_string();
-            self.add_tab(title, sql, window, cx);
-        }
-    }
-
-    pub(super) fn close_other_tabs(&mut self, keep_idx: usize, cx: &mut Context<Self>) {
-        if keep_idx >= self.tabs.len() || self.tabs.len() <= 1 {
+    pub(super) fn reload_tab_from_disk(&mut self, tab_idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get_mut(tab_idx) else {
             return;
+        };
+        let Some(path) = tab.file_path.clone() else {
+            return;
+        };
+        match read_sql_file_safe(&path) {
+            Ok(LoadedSqlFile::Full { content, mtime, .. }) => {
+                let is_large = content.len() > LARGE_SQL_THRESHOLD;
+                tab.editor.update(cx, |e, cx| {
+                    if is_large {
+                        e.set_soft_wrap(false, window, cx);
+                    }
+                    e.set_value(content, window, cx);
+                });
+                tab.file_mtime = mtime;
+                tab.dirty = false;
+                tab.external_change_detected = false;
+                tab.large_file_preview = None;
+                self.persist_workspace_state(cx);
+                self.status_message = Some(format!("Reloaded {} from disk", path.display()));
+                cx.notify();
+            }
+            Ok(LoadedSqlFile::LargePreview {
+                preview,
+                mtime,
+                size,
+                reason,
+            }) => {
+                tab.editor.update(cx, |e, cx| e.set_value(preview, window, cx));
+                tab.file_mtime = mtime;
+                tab.dirty = false;
+                tab.external_change_detected = false;
+                tab.large_file_preview = Some((size, reason));
+                self.persist_workspace_state(cx);
+                self.status_message = Some(format!("Reloaded {} preview from disk", path.display()));
+                cx.notify();
+            }
+            Err(e) => {
+                self.status_message = Some(format!("Reload failed: {e}"));
+                cx.notify();
+            }
         }
-        let kept = self.tabs.remove(keep_idx);
-        self.tabs.clear();
-        self.tabs.push(kept);
-        self.active_tab_idx = 0;
-        self.persist_workspace_state(cx);
-        cx.notify();
     }
-
-    pub(super) fn delete_saved_query(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        if let Ok(guard) = self.store.lock() {
-            let _ = guard.delete_saved_query(id);
-            self.saved_queries = guard.list_saved_queries().unwrap_or_default();
-        }
-        self.status_message = Some("Deleted saved query.".into());
-        cx.notify();
-    }
-
-
-    pub(super) fn restore_workspace_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(tab) = self.tabs.get(self.active_tab_idx) {
-            let editor_focus = tab.editor.read(cx).focus_handle(cx);
-            window.focus(&editor_focus, cx);
-        } else {
-            window.focus(&self.focus_handle, cx);
-        }
-    }
-
-
 }

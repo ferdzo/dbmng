@@ -11,7 +11,7 @@ This file documents the architecture, coding conventions, UI rules, and workflow
 ```
 crates/
 ├── database/       # Pure traits, types, CatalogCache, ProviderRegistry (no drivers, no GPUI)
-├── providers/*     # 8 pure-Rust engines (postgres, mysql, mariadb, sqlite, cockroachdb, tidb, clickhouse, mssql)
+├── providers/*     # 14 engines across 12 provider crates (postgres, mysql, mariadb, sqlite, cockroachdb, tidb, clickhouse, mssql, redis/valkey, mongodb, oracle, scylla/cassandra)
 ├── sql-engine/     # Dialect-aware lexer, statement splitting, diagnostics, completion, read-only SQL checks
 ├── result-engine/  # Bounded ResultBuffer, zero-copy sort/filter/paging, cell formatting, CSV/JSON export
 ├── storage/        # Local SQLite (WAL + busy_timeout=5000) & OS keyring CredentialStore
