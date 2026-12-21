@@ -51,7 +51,7 @@ impl DbmngWorkspace {
 
         let (icon, icon_color) = match tbl.kind {
             TableKind::Table => (IconName::Table2, p.accent),
-            TableKind::View | TableKind::MaterializedView => (IconName::Eye, p.info),
+            TableKind::View | TableKind::MaterializedView => (IconName::Eye, p.fg_secondary),
             TableKind::Key => (IconName::KeyRound, p.accent),
             TableKind::Collection => (IconName::Folder, p.accent),
         };
@@ -343,7 +343,7 @@ impl DbmngWorkspace {
                                         })
                                         .size(px(12.0))
                                         .text_color(if col.is_primary_key {
-                                            p.warning
+                                            p.fg_secondary
                                         } else {
                                             p.fg_muted
                                         }),

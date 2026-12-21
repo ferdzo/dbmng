@@ -67,7 +67,7 @@ impl DbmngWorkspace {
                     .id(ElementId::Name(format!("tab-conn-opt-{cid}").into()))
                     .px_2()
                     .py(px(6.0))
-                    .rounded(px(4.0))
+                    .rounded(px(2.0))
                     .cursor_pointer()
                     .bg(if is_bound {
                         p.selected
@@ -131,7 +131,7 @@ impl DbmngWorkspace {
                             .id("tab-conn-open-dedicated")
                             .px_2()
                             .py(px(5.0))
-                            .rounded(px(4.0))
+                            .rounded(px(2.0))
                             .cursor_pointer()
                             .hover(|s| s.bg(p.hover))
                             .flex()
@@ -150,7 +150,7 @@ impl DbmngWorkspace {
                             .id("tab-conn-release-dedicated")
                             .px_2()
                             .py(px(5.0))
-                            .rounded(px(4.0))
+                            .rounded(px(2.0))
                             .cursor_pointer()
                             .hover(|s| s.bg(p.hover))
                             .flex()
@@ -172,7 +172,7 @@ impl DbmngWorkspace {
                     .id("tab-conn-new")
                     .px_2()
                     .py(px(5.0))
-                    .rounded(px(4.0))
+                    .rounded(px(2.0))
                     .cursor_pointer()
                     .hover(|s| s.bg(p.hover))
                     .flex()
@@ -271,7 +271,7 @@ impl DbmngWorkspace {
                         .id(ElementId::Name(format!("db-opt-{db}").into()))
                         .px_2()
                         .py(px(5.0))
-                        .rounded(px(4.0))
+                        .rounded(px(2.0))
                         .cursor_pointer()
                         .bg(if is_curr {
                             p.selected
@@ -315,7 +315,7 @@ impl DbmngWorkspace {
                             .id(ElementId::Name(format!("ns-opt-{ns}").into()))
                             .px_2()
                             .py(px(5.0))
-                            .rounded(px(4.0))
+                            .rounded(px(2.0))
                             .cursor_pointer()
                             .bg(if is_curr {
                                 p.selected

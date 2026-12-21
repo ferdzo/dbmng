@@ -147,13 +147,12 @@ impl ConnectionModal {
     pub(super) fn render_network_fields(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
         let field = |label: &'static str, input: &Entity<InputState>| field_group(p, label, input);
-        let is_file_based = false;
         div()
             .flex()
             .flex_col()
             .gap(px(10.0))
                                     // Form fields: network server mode
-                                    .when(!is_file_based && self.form_tab == FormTab::General, |el| {
+                                    .when(self.form_tab == FormTab::General, |el| {
                                         el.child(field("Connection name", &self.name_input))
                                             .child(
                                                 div()
@@ -204,7 +203,7 @@ impl ConnectionModal {
                                                                         .id(("detected-db", ix))
                                                                         .px_2()
                                                                         .py(px(2.0))
-                                                                        .rounded(px(4.0))
+                                                                        .rounded(px(2.0))
                                                                         .border_1()
                                                                         .border_color(if is_sel {
                                                                             p.accent
@@ -303,7 +302,7 @@ impl ConnectionModal {
                                                     ),
                                             )
                                     })
-                                    .when(!is_file_based && self.form_tab == FormTab::Tls, |el| {
+                                    .when(self.form_tab == FormTab::Tls, |el| {
                                         el.child(
                                             div()
                                                 .flex()
@@ -347,7 +346,7 @@ impl ConnectionModal {
                                             },
                                         )
                                     })
-                                    .when(!is_file_based && self.form_tab == FormTab::Ssh, |el| {
+                                    .when(self.form_tab == FormTab::Ssh, |el| {
                                         el.child(
                                             div()
                                                 .flex()

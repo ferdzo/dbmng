@@ -41,11 +41,6 @@ impl DbmngWorkspace {
                                 .child(div().flex_1().min_w_0().child("Default / Comment")),
                         )
                         .children(cols.into_iter().enumerate().map(|(ix, col)| {
-                            let bg = if ix % 2 == 1 {
-                                p.panel.opacity(0.45)
-                            } else {
-                                hsla(0.0, 0.0, 0.0, 0.0)
-                            };
                             let default_and_comment = match (col.default_value, col.comment) {
                                 (Some(d), Some(c)) => format!("{d}  -- {c}"),
                                 (Some(d), None) => d,
@@ -55,7 +50,6 @@ impl DbmngWorkspace {
                             div()
                                 .h(px(26.0))
                                 .px_3()
-                                .bg(bg)
                                 .border_b_1()
                                 .border_color(p.border_subtle.opacity(0.5))
                                 .flex()
@@ -86,7 +80,7 @@ impl DbmngWorkspace {
                                         .w(px(170.0))
                                         .truncate()
                                         .text_size(px(11.5))
-                                        .text_color(p.info)
+                                        .text_color(p.fg_secondary)
                                         .child(col.data_type),
                                 )
                                 .child(
@@ -113,16 +107,12 @@ impl DbmngWorkspace {
                                                 .px(px(5.0))
                                                 .py(px(1.0))
                                                 .rounded(px(3.0))
-                                                .bg(if col.nullable {
-                                                    p.elevated
-                                                } else {
-                                                    p.warning.opacity(0.14)
-                                                })
+                                                .bg(p.elevated)
                                                 .text_size(px(10.0))
                                                 .text_color(if col.nullable {
                                                     p.fg_muted
                                                 } else {
-                                                    p.warning
+                                                    p.fg_secondary
                                                 })
                                                 .child(if col.nullable {
                                                     "NULL"

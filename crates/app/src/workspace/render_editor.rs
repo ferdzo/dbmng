@@ -1,5 +1,4 @@
 
-use dbmng_result_engine::ExecutionStatus;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{
@@ -20,35 +19,6 @@ impl DbmngWorkspace {
     pub(super) fn render_editor_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
         let active_tab = self.tabs.get(self.active_tab_idx);
-        let _tab_conn_id = self.active_tab_connection_id();
-        let active_live = self.active_tab_live();
-        let active_cfg = self.active_tab_config();
-        let is_running = active_tab
-            .map(|t| t.table.read(cx).delegate().buffer.status == ExecutionStatus::Running)
-            .unwrap_or(false);
-        let has_selection = active_tab
-            .map(|t| !t.editor.read(cx).selected_value().trim().is_empty())
-            .unwrap_or(false);
-        let can_execute = active_live.is_some() && !is_running;
-        let disabled_reason: &'static str = if is_running {
-            "A query is already running in this tab"
-        } else if active_cfg.is_some() {
-            "This tab's connection is disconnected — click Connect to execute SQL"
-        } else {
-            "Select and connect a database for this tab to run SQL"
-        };
-        let _run_tooltip: String = if !can_execute {
-            disabled_reason.to_string()
-        } else if has_selection {
-            format!("Run selected SQL ({})", mod_key(ENTER_LABEL))
-        } else {
-            format!("Run statement at cursor ({})", mod_key(ENTER_LABEL))
-        };
-        let _run_all_tooltip: String = if !can_execute {
-            disabled_reason.to_string()
-        } else {
-            format!("Run entire SQL script ({})", mod_shift_key(ENTER_LABEL))
-        };
 
         div()
             .size_full()

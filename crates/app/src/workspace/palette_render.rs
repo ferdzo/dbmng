@@ -64,7 +64,7 @@ impl DbmngWorkspace {
                         .id(ElementId::Name(format!("pal-{idx}").into()))
                         .px(px(10.0))
                         .py(px(7.0))
-                        .rounded(px(4.0))
+                        .rounded(px(2.0))
                         .border_l_2()
                         .border_color(if is_sel {
                             p.accent

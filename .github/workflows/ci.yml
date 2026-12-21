@@ -78,6 +78,9 @@ jobs:
       - name: Start Postgres & MySQL test databases
         run: docker compose up -d --wait
 
+      - name: Run Clippy across workspace
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
       - name: Run workspace unit & integration tests
         run: cargo test --workspace
 

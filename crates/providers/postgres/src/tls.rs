@@ -59,6 +59,8 @@ impl ServerCertVerifier for NoCertificateVerification {
 }
 
 pub fn build_rustls_connector(tls: &TlsConfig) -> DbResult<MakeRustlsConnect> {
+    // ring is pinned workspace-wide as the rustls crypto provider.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
 
     let client_config = match tls.mode {

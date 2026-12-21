@@ -71,7 +71,7 @@ impl DbmngWorkspace {
                                             div()
                                                 .px_3()
                                                 .py(px(6.0))
-                                                .rounded(px(4.0))
+                                                .rounded(px(2.0))
                                                 .bg(p.panel)
                                                 .border_1()
                                                 .border_color(p.border_subtle)
@@ -91,7 +91,7 @@ impl DbmngWorkspace {
                                                         .flex_1()
                                                         .min_w_0()
                                                         .truncate()
-                                                        .text_color(p.info)
+                                                        .text_color(p.fg_secondary)
                                                         .child(target),
                                                 )
                                                 .when(!actions.is_empty(), |r| {
@@ -122,7 +122,7 @@ impl DbmngWorkspace {
                                             div()
                                                 .px_3()
                                                 .py(px(6.0))
-                                                .rounded(px(4.0))
+                                                .rounded(px(2.0))
                                                 .bg(p.panel)
                                                 .border_1()
                                                 .border_color(p.border_subtle)
@@ -134,7 +134,7 @@ impl DbmngWorkspace {
                                                     div()
                                                         .px(px(6.0))
                                                         .py(px(1.0))
-                                                        .rounded(px(3.0))
+                                                        .rounded(px(2.0))
                                                         .bg(p.accent.opacity(0.14))
                                                         .text_size(px(10.0))
                                                         .font_weight(FontWeight::SEMIBOLD)
@@ -209,16 +209,10 @@ impl DbmngWorkspace {
                                     .child(div().flex_1().min_w_0().child("Columns"))
                                     .child(div().w(px(90.0)).child("Method")),
                             )
-                            .children(idxs.into_iter().enumerate().map(|(ix, idx)| {
-                                let bg = if ix % 2 == 1 {
-                                    p.panel.opacity(0.45)
-                                } else {
-                                    hsla(0.0, 0.0, 0.0, 0.0)
-                                };
+                            .children(idxs.into_iter().map(|idx| {
                                 div()
                                     .h(px(26.0))
                                     .px_3()
-                                    .bg(bg)
                                     .border_b_1()
                                     .border_color(p.border_subtle.opacity(0.5))
                                     .flex()
@@ -258,10 +252,10 @@ impl DbmngWorkspace {
                                                         .px(px(5.0))
                                                         .py(px(1.0))
                                                         .rounded(px(3.0))
-                                                        .bg(p.success.opacity(0.16))
+                                                        .bg(p.elevated)
                                                         .text_size(px(10.0))
                                                         .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(p.success)
+                                                        .text_color(p.fg_secondary)
                                                         .child("UNIQUE"),
                                                 )
                                             }),

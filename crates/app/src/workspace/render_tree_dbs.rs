@@ -256,7 +256,7 @@ impl DbmngWorkspace {
                                         .child(
                                             Icon::new(IconName::Folder)
                                                 .size(px(14.0))
-                                                .text_color(p.warning),
+                                                .text_color(p.fg_muted),
                                         )
                                         .child(
                                             div()
