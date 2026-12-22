@@ -10,6 +10,67 @@ use super::tools::{tool_definitions, McpContext};
 
 const SUPPORTED_PROTOCOL_VERSION: &str = "2024-11-05";
 const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18"];
+const MAX_MCP_LINE_BYTES: usize = 10 * 1024 * 1024;
+const MAX_CONCURRENT_TOOL_CALLS: usize = 16;
+
+enum BoundedLine {
+    Eof,
+    Line(String),
+    TooLarge,
+}
+
+async fn read_bounded_line<R: AsyncBufReadExt + Unpin>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> std::io::Result<BoundedLine> {
+    buf.clear();
+    let mut too_large = false;
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            return if too_large {
+                Ok(BoundedLine::TooLarge)
+            } else if buf.is_empty() {
+                Ok(BoundedLine::Eof)
+            } else {
+                let s = String::from_utf8(std::mem::take(buf))
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+                Ok(BoundedLine::Line(s))
+            };
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            let chunk_len = pos + 1;
+            if !too_large {
+                if buf.len() + chunk_len <= max_bytes {
+                    buf.extend_from_slice(&available[..chunk_len]);
+                } else {
+                    too_large = true;
+                    buf.clear();
+                }
+            }
+            reader.consume(chunk_len);
+            return if too_large {
+                Ok(BoundedLine::TooLarge)
+            } else {
+                let s = String::from_utf8(std::mem::take(buf))
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+                Ok(BoundedLine::Line(s))
+            };
+        } else {
+            let chunk_len = available.len();
+            if !too_large {
+                if buf.len() + chunk_len <= max_bytes {
+                    buf.extend_from_slice(available);
+                } else {
+                    too_large = true;
+                    buf.clear();
+                }
+            }
+            reader.consume(chunk_len);
+        }
+    }
+}
 
 /// Serve MCP JSON-RPC 2.0 messages line-by-line over stdin/stdout until EOF.
 /// Stdout is strictly reserved for JSON-RPC frames; diagnostics go to stderr.
@@ -40,14 +101,28 @@ where
         }
     });
 
-    let mut lines = BufReader::new(reader).lines();
+    let mut reader = BufReader::new(reader);
+    let mut line_buf = Vec::new();
     let mut active_tasks: JoinSet<()> = JoinSet::new();
     let mut exit_code = ExitCode::SUCCESS;
 
     loop {
-        let line = match lines.next_line().await {
-            Ok(Some(line)) => line,
-            Ok(None) => break,
+        let line = match read_bounded_line(&mut reader, &mut line_buf, MAX_MCP_LINE_BYTES).await {
+            Ok(BoundedLine::Line(line)) => line,
+            Ok(BoundedLine::TooLarge) => {
+                let _ = out_tx
+                    .send(json!({
+                        "jsonrpc": "2.0",
+                        "id": Value::Null,
+                        "error": {
+                            "code": -32600,
+                            "message": "Invalid Request: message exceeds maximum frame size (10 MiB)"
+                        }
+                    }))
+                    .await;
+                continue;
+            }
+            Ok(BoundedLine::Eof) => break,
             Err(e) => {
                 eprintln!("error: failed to read MCP input: {e}");
                 ctx.cancel_request(None).await;
@@ -171,6 +246,23 @@ where
                     .cloned()
                     .unwrap_or_else(|| json!({}));
 
+                // Reap any already-completed tasks so the JoinSet stays bounded.
+                while active_tasks.try_join_next().is_some() {}
+
+                if active_tasks.len() >= MAX_CONCURRENT_TOOL_CALLS {
+                    let _ = out_tx
+                        .send(json!({
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "error": {
+                                "code": -32000,
+                                "message": "Server busy: too many concurrent tool calls"
+                            }
+                        }))
+                        .await;
+                    continue;
+                }
+
                 let Some(handle) = ctx.register_request(&req_id) else {
                     let _ = out_tx
                         .send(json!({
@@ -186,9 +278,6 @@ where
                 };
                 let ctx_task = Arc::clone(&ctx);
                 let out_task = out_tx.clone();
-
-                // Reap any already-completed tasks so the JoinSet stays bounded.
-                while active_tasks.try_join_next().is_some() {}
 
                 active_tasks.spawn(async move {
                     let call_result = tokio::select! {
@@ -512,5 +601,57 @@ mod tests {
 
         let code = serve_io(ctx, server_in, server_out).await;
         assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::FAILURE));
+    }
+
+    #[tokio::test]
+    async fn mcp_oversized_frame_returns_error_and_continues() {
+        let core = Arc::new(DbmngCore::open_in_memory().unwrap());
+        let ctx = Arc::new(McpContext::new(core, McpConfig::default()));
+
+        let (mut client_in, server_in) = tokio::io::duplex(64 * 1024);
+        let (server_out, client_out) = tokio::io::duplex(8192);
+
+        let server = tokio::spawn(serve_io(ctx, server_in, server_out));
+
+        let writer = tokio::spawn(async move {
+            let chunk = vec![b'a'; 64 * 1024];
+            let mut remaining = MAX_MCP_LINE_BYTES + 128;
+            while remaining > 0 {
+                let n = remaining.min(chunk.len());
+                client_in.write_all(&chunk[..n]).await.unwrap();
+                remaining -= n;
+            }
+            client_in
+                .write_all(b"\n{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"ping\"}\n")
+                .await
+                .unwrap();
+            client_in.flush().await.unwrap();
+            drop(client_in);
+        });
+
+        let mut lines = BufReader::new(client_out).lines();
+        let err_line = tokio::time::timeout(Duration::from_secs(5), lines.next_line())
+            .await
+            .expect("oversized frame error should arrive")
+            .unwrap()
+            .unwrap();
+        let err_resp: Value = serde_json::from_str(&err_line).unwrap();
+        assert_eq!(err_resp["error"]["code"], -32600);
+        assert!(err_resp["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("frame size"));
+
+        let ping_line = tokio::time::timeout(Duration::from_secs(5), lines.next_line())
+            .await
+            .expect("ping response should arrive after oversized frame")
+            .unwrap()
+            .unwrap();
+        let ping_resp: Value = serde_json::from_str(&ping_line).unwrap();
+        assert_eq!(ping_resp["id"], 99);
+        assert!(ping_resp.get("result").is_some());
+
+        writer.await.unwrap();
+        let _ = tokio::time::timeout(Duration::from_secs(2), server).await;
     }
 }

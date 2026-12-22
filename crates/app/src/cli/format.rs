@@ -34,6 +34,10 @@ pub fn format_cli_value(val: &DbValue) -> String {
     }
 }
 
+pub fn format_csv_header(name: &str) -> String {
+    dbmng_result_engine::neutralize_csv_formula(name.to_string())
+}
+
 pub fn format_csv_value(val: &DbValue) -> String {
     dbmng_result_engine::db_value_to_csv_cell(val)
 }
