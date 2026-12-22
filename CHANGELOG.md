@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.2.18](https://github.com/ferdzo/dbmng/compare/v0.2.17...v0.2.18) (2026-12-22)
+
+
+### Bug Fixes
+
+* **release,ui:** publish draft releases after asset upload and trap ConnectionModal keyboard focus ([4c8b323](https://github.com/ferdzo/dbmng/commit/4c8b323900ffacd15a44916cc3f6543f01b9cce1))
+* **release,ui:** publish draft releases after asset upload and trap ConnectionModal keyboard focus ([132aea3](https://github.com/ferdzo/dbmng/commit/132aea3fe844b5f51db1728c8e8001396e29667c))
+* **security:** enforce Postgres SslMode, DB read-only sessions, Mongo URI redaction, and TLS validation ([a3c3a1e](https://github.com/ferdzo/dbmng/commit/a3c3a1e158d7cb0450da1104d195b768295278bf))
+* **security:** enforce Postgres SslMode, DB read-only sessions, Mongo URI redaction, and TLS validation ([b144b13](https://github.com/ferdzo/dbmng/commit/b144b13a9f7754a8f0009bc9d4902c56b8750729))
+* **ui:** use native FocusTrapElement to trap Tab focus in ConnectionModal ([58e8058](https://github.com/ferdzo/dbmng/commit/58e80589564f317f82f7d2b93af92ac9380318a6))
+
 ## [0.2.17](https://github.com/ferdzo/dbmng/compare/v0.2.16...v0.2.17) (2026-12-21)
 
 
