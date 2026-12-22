@@ -213,17 +213,9 @@ impl DbmngWorkspace {
                                             div()
                                                 .px(px(5.0))
                                                 .rounded(px(3.0))
-                                                .bg(if has_error {
-                                                    p.error.opacity(0.2)
-                                                } else {
-                                                    p.warning.opacity(0.2)
-                                                })
+                                                .bg(p.error.opacity(0.2))
                                                 .text_size(px(10.5))
-                                                .text_color(if has_error {
-                                                    p.error
-                                                } else {
-                                                    p.warning
-                                                })
+                                                .text_color(p.error)
                                                 .child(msg_count.to_string()),
                                         )
                                     }),

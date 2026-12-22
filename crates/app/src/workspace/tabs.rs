@@ -3,11 +3,10 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use dbmng_result_engine::ResultBuffer;
-use dbmng_sql_engine::diagnose;
+use dbmng_sql_engine::{diagnose, SqlDiagnostic};
 use dbmng_storage::SavedQuery;
-use gpui_kit::component::input::{
-    EditorState, InputEvent, InputState,
-};
+use gpui_kit::component::highlighter::{Diagnostic, DiagnosticSeverity};
+use gpui_kit::component::input::{EditorState, InputEvent, InputState, RopeExt};
 use gpui_kit::component::table::{TableEvent, TableState};
 use gpui_kit::*;
 use uuid::Uuid;
@@ -18,7 +17,51 @@ use crate::result_table::ResultTableDelegate;
 use super::state::*;
 use super::DbmngWorkspace;
 
+pub(super) fn sync_editor_diagnostics(
+    editor: &Entity<EditorState>,
+    diagnostics: &[SqlDiagnostic],
+    cx: &mut Context<DbmngWorkspace>,
+) {
+    editor.update(cx, |state, cx| {
+        let rope = state.text().clone();
+        let text_len = rope.len();
+        if let Some(diag_set) = state.diagnostics_mut() {
+            diag_set.reset(&rope);
+            for d in diagnostics {
+                let start = d.range.start.min(text_len);
+                let end = d.range.end.min(text_len).max(start);
+                let start_pos = rope.offset_to_position(start);
+                let end_pos = rope.offset_to_position(end);
+                diag_set.push(
+                    Diagnostic::new(start_pos..end_pos, d.message.clone())
+                        .with_severity(DiagnosticSeverity::Error)
+                        .with_source("SQL"),
+                );
+            }
+            cx.notify();
+        }
+    });
+}
+
 impl DbmngWorkspace {
+    pub(super) fn refresh_active_tab_diagnostics(&mut self, cx: &mut Context<Self>) {
+        let engine = self.active_engine();
+        let Some(tab) = self.tabs.get(self.active_tab_idx) else {
+            return;
+        };
+        let editor = tab.editor.clone();
+        let diags = if editor.read(cx).text().len() > LARGE_SQL_THRESHOLD {
+            Vec::new()
+        } else {
+            let sql = editor.read(cx).value().to_string();
+            diagnose(&sql, engine)
+        };
+        if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
+            tab.diagnostics = diags.clone();
+        }
+        sync_editor_diagnostics(&editor, &diags, cx);
+    }
+
     pub(super) fn add_tab(
         &mut self,
         title: String,
@@ -65,6 +108,7 @@ impl DbmngWorkspace {
                     let sql = editor.read(cx).value().to_string();
                     diagnose(&sql, this.active_engine())
                 };
+                sync_editor_diagnostics(&editor, &diags, cx);
                 if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) {
                     tab.diagnostics = diags;
                     tab.dirty = true;
@@ -118,6 +162,7 @@ impl DbmngWorkspace {
         } else {
             diagnose(&initial_sql, self.active_engine())
         };
+        sync_editor_diagnostics(&editor, &diags, cx);
         self.tabs.push(QueryTab {
             id: tab_id,
             saved_query_id: None,

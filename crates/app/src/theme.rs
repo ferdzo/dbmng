@@ -252,6 +252,8 @@ pub fn apply_graphite_theme(
         colors.warning_foreground = p.fg_inverse;
         colors.danger = p.error;
         colors.danger_foreground = p.fg_inverse;
+        colors.red = p.error;
+        colors.yellow = p.warning;
         colors.info = p.info;
         colors.info_foreground = p.fg_inverse;
 

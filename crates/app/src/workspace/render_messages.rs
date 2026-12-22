@@ -1,6 +1,7 @@
 
 use dbmng_result_engine::ExecutionStatus;
 use gpui_kit::assets::IconName;
+use gpui_kit::component::input::RopeExt;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::Icon;
 use gpui_kit::*;
@@ -10,7 +11,7 @@ use super::state::*;
 use super::DbmngWorkspace;
 
 impl DbmngWorkspace {
-    pub(super) fn render_messages_view(&self, tab: &QueryTab, cx: &App) -> impl IntoElement {
+    pub(super) fn render_messages_view(&self, tab: &QueryTab, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
         let mut items: Vec<AnyElement> = Vec::new();
         let (err_opt, affected_opt, dur_ms) = {
@@ -180,29 +181,45 @@ impl DbmngWorkspace {
             );
         }
 
-        for diag in &tab.diagnostics {
+        let tab_id = tab.id;
+        for (diag_idx, diag) in tab.diagnostics.iter().enumerate() {
+            let jump_offset = diag.range.start;
             items.push(
                 div()
+                    .id(ElementId::Name(format!("msg-diag-{diag_idx}").into()))
                     .px_3()
                     .py_2()
                     .rounded(px(2.0))
-                    .bg(p.warning.opacity(0.1))
+                    .bg(p.error.opacity(0.10))
                     .border_1()
-                    .border_color(p.warning.opacity(0.35))
+                    .border_color(p.error.opacity(0.35))
+                    .hover(|s| s.bg(p.error.opacity(0.16)))
+                    .cursor_pointer()
                     .flex()
                     .items_start()
                     .gap_2()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if let Some(target_tab) = this.tabs.iter().find(|t| t.id == tab_id) {
+                            let editor = target_tab.editor.clone();
+                            editor.update(cx, |state, cx| {
+                                let offset = jump_offset.min(state.text().len());
+                                let pos = state.text().offset_to_position(offset);
+                                state.set_cursor_position(pos, window, cx);
+                            });
+                            cx.notify();
+                        }
+                    }))
                     .child(
                         Icon::new(IconName::CircleAlert)
                             .size(px(14.0))
-                            .text_color(p.warning),
+                            .text_color(p.error),
                     )
                     .child(
                         div()
                             .text_size(px(12.0))
-                            .text_color(p.fg_secondary)
+                            .text_color(p.fg_primary)
                             .child(format!(
-                                "Advisory SQL diagnostic (Ln {}, Col {}): {}",
+                                "Syntax error (Ln {}, Col {}): {}",
                                 diag.line, diag.column, diag.message
                             )),
                     )
