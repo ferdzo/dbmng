@@ -34,12 +34,25 @@ impl DbmngCore {
         target: ConnectionRef<'_>,
         database_override: Option<&str>,
     ) -> CoreResult<SessionId> {
+        self.open_session_with_read_only(target, database_override, false)
+            .await
+    }
+
+    /// Open a live database session from a profile ref or ad-hoc SQLite target,
+    /// optionally forcing database-level read-only mode on the session.
+    pub async fn open_session_with_read_only(
+        &self,
+        target: ConnectionRef<'_>,
+        database_override: Option<&str>,
+        read_only: bool,
+    ) -> CoreResult<SessionId> {
         let mut config = self.resolve_connection(target)?;
         if let Some(db) = database_override
             && !db.is_empty()
         {
             config.database = Some(db.to_string());
         }
+        config.read_only = config.read_only || read_only;
         let creds = self.resolve_credentials(&config);
         self.open_session_with_config(config, creds).await
     }
@@ -154,5 +167,77 @@ impl DbmngCore {
             m.close().await;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dbmng_database::{QueryEvent, QueryOptions};
+
+    #[tokio::test]
+    async fn open_session_with_read_only_enforces_db_read_only_on_sqlite_file() {
+        let db_path = std::env::temp_dir().join(format!("dbmng-ro-test-{}.sqlite", Uuid::new_v4()));
+        let db_str = db_path.to_string_lossy().to_string();
+
+        let core = DbmngCore::open_in_memory().unwrap();
+        let rw_sid = core
+            .open_session(ConnectionRef::SqlitePath(&db_str), None)
+            .await
+            .unwrap();
+        let rw_sess = core.session_handle(rw_sid).unwrap();
+        let mut setup = rw_sess
+            .execute_query(
+                "CREATE TABLE items (id INTEGER PRIMARY KEY, val TEXT); INSERT INTO items VALUES (1, 'a');",
+                QueryOptions::default(),
+            )
+            .await
+            .unwrap();
+        while let Some(ev) = setup.events.recv().await {
+            if let QueryEvent::Error(e) = ev {
+                panic!("setup query failed: {e}");
+            }
+        }
+        core.close_session(rw_sid).await.unwrap();
+
+        let ro_sid = core
+            .open_session_with_read_only(ConnectionRef::SqlitePath(&db_str), None, true)
+            .await
+            .unwrap();
+        let ro_sess = core.session_handle(ro_sid).unwrap();
+
+        // Reads succeed.
+        let mut sel = ro_sess
+            .execute_query("SELECT val FROM items WHERE id = 1", QueryOptions::default())
+            .await
+            .unwrap();
+        let mut saw_row = false;
+        while let Some(ev) = sel.events.recv().await {
+            match ev {
+                QueryEvent::RowsBatch(rows) => saw_row = !rows.is_empty(),
+                QueryEvent::Error(e) => panic!("read query failed: {e}"),
+                _ => {}
+            }
+        }
+        assert!(saw_row);
+
+        // Writes are rejected at the SQLite connection level even without SQL-level guard.
+        let mut ins = ro_sess
+            .execute_query(
+                "INSERT INTO items VALUES (2, 'b')",
+                QueryOptions::default(),
+            )
+            .await
+            .unwrap();
+        let mut saw_err = false;
+        while let Some(ev) = ins.events.recv().await {
+            if matches!(ev, QueryEvent::Error(_)) {
+                saw_err = true;
+            }
+        }
+        assert!(saw_err, "SQLite read-only connection must reject writes");
+
+        core.close_session(ro_sid).await.unwrap();
+        let _ = std::fs::remove_file(&db_path);
     }
 }

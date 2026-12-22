@@ -400,6 +400,23 @@ impl DatabaseSession for ClickHouseSession {
     }
 }
 
+fn has_non_empty(opt: &Option<String>) -> bool {
+    opt.as_deref().is_some_and(|s| !s.trim().is_empty())
+}
+
+fn validate_clickhouse_tls(tls: &dbmng_database::TlsConfig) -> DbResult<()> {
+    if has_non_empty(&tls.ca_cert_path)
+        || has_non_empty(&tls.client_cert_path)
+        || has_non_empty(&tls.client_key_path)
+    {
+        return Err(DbError::TlsError(
+            "ClickHouse provider does not support custom CA or client TLS certificate paths"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
 /// ClickHouse database provider.
 #[derive(Debug, Default)]
 pub struct ClickHouseProvider;
@@ -477,6 +494,7 @@ impl DatabaseProvider for ClickHouseProvider {
         config: &ConnectionConfig,
         credentials: &ConnectionCredentials,
     ) -> DbResult<Arc<dyn DatabaseSession>> {
+        validate_clickhouse_tls(&config.tls)?;
         let initial_db = config
             .database
             .as_deref()
@@ -598,5 +616,36 @@ mod tests {
             ClickHouseProvider::build_url(&cfg),
             "https://ch.example.com:8123"
         );
+    }
+
+    #[tokio::test]
+    async fn rejects_unsupported_tls_cert_paths() {
+        let provider = ClickHouseProvider::new();
+        for (ca, cert, key) in [
+            (Some("/tmp/ca.pem"), None, None),
+            (None, Some("/tmp/client.pem"), None),
+            (None, None, Some("/tmp/client.key")),
+        ] {
+            let mut cfg = ConnectionConfig::new(
+                "CH TLS",
+                DatabaseEngine::ClickHouse,
+                "127.0.0.1",
+                8443,
+                "default",
+                Some("default".into()),
+            );
+            cfg.tls.mode = TlsMode::VerifyFull;
+            cfg.tls.ca_cert_path = ca.map(str::to_string);
+            cfg.tls.client_cert_path = cert.map(str::to_string);
+            cfg.tls.client_key_path = key.map(str::to_string);
+            let err = match provider
+                .connect(&cfg, &ConnectionCredentials::default())
+                .await
+            {
+                Ok(_) => panic!("expected DbError::TlsError"),
+                Err(e) => e,
+            };
+            assert!(matches!(err, DbError::TlsError(_)), "got {err:?}");
+        }
     }
 }

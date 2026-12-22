@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use dbmng_database::config::{has_uri_userinfo, redact_uri_userinfo};
 use dbmng_database::{
     ConnectionConfig, ConnectionCredentials, ConnectionExportBundle, DatabaseEngine, DbResult,
     MutexExt, ProviderDescriptor,
@@ -51,7 +52,12 @@ impl DbmngCore {
 
     /// Export all saved connection profiles as secret-free JSON (passwords are never included).
     pub fn export_connections_json(&self) -> CoreResult<String> {
-        let connections = self.list_connections()?;
+        let mut connections = self.list_connections()?;
+        for cfg in &mut connections {
+            if has_uri_userinfo(&cfg.host) {
+                cfg.host = redact_uri_userinfo(&cfg.host).into_owned();
+            }
+        }
         let bundle = ConnectionExportBundle {
             version: 1,
             connections,
@@ -85,6 +91,11 @@ impl DbmngCore {
             if cfg.name.trim().is_empty() {
                 return Err(CoreError::InvalidInput(
                     "Connection profile name cannot be empty".to_string(),
+                ));
+            }
+            if has_uri_userinfo(&cfg.host) {
+                return Err(CoreError::InvalidInput(
+                    "Host must not contain embedded credentials (user:pass@); pass credentials via --url or the Username/Password fields instead.".to_string(),
                 ));
             }
             if let Some(pos) = existing.iter().position(|e| e.id == cfg.id) {
@@ -172,6 +183,11 @@ impl DbmngCore {
         config: &ConnectionConfig,
         password: Option<&str>,
     ) -> CoreResult<()> {
+        if has_uri_userinfo(&config.host) {
+            return Err(CoreError::InvalidInput(
+                "Host must not contain embedded credentials (user:pass@); pass credentials via --url or the Username/Password fields instead.".to_string(),
+            ));
+        }
         {
             let guard = self.store.lock_ignore_poison();
             guard.save_connection(config)?;
@@ -391,5 +407,42 @@ mod tests {
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].id, first.id);
         assert_eq!(loaded[0].host, "second.internal");
+    }
+
+    #[test]
+    fn rejects_embedded_uri_credentials_in_host_and_redacts_legacy_export() {
+        let core = DbmngCore::open_in_memory().unwrap();
+        let bad_cfg = ConnectionConfig::new(
+            "Mongo Secret",
+            DatabaseEngine::MongoDb,
+            "mongodb://alice:secret@mongo.internal:27017/app",
+            27017,
+            "",
+            Some("app".into()),
+        );
+        assert!(matches!(
+            core.save_connection(&bad_cfg, None),
+            Err(CoreError::InvalidInput(_))
+        ));
+
+        let bad_bundle = serde_json::to_string(&ConnectionExportBundle {
+            version: 1,
+            connections: vec![bad_cfg.clone()],
+        })
+        .unwrap();
+        assert!(matches!(
+            core.import_connections_json(&bad_bundle, false),
+            Err(CoreError::InvalidInput(_))
+        ));
+
+        // Simulate a legacy row written directly to LocalStore before validation existed.
+        core.store
+            .lock_ignore_poison()
+            .save_connection(&bad_cfg)
+            .unwrap();
+        let exported = core.export_connections_json().unwrap();
+        assert!(!exported.contains("secret"));
+        assert!(!exported.contains("alice"));
+        assert!(exported.contains("mongodb://***@mongo.internal:27017/app"));
     }
 }

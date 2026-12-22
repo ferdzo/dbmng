@@ -36,6 +36,21 @@ where
     F: FnOnce(Arc<DbmngCore>, SessionId) -> Fut,
     Fut: Future<Output = ExitCode>,
 {
+    with_session_read_only(conn_target, database, false, f)
+}
+
+/// Open `DbmngCore` and a live session (optionally forcing database-level read-only mode),
+/// run `f`, then cleanly shut down with a 2s timeout.
+pub fn with_session_read_only<F, Fut>(
+    conn_target: &str,
+    database: Option<&str>,
+    read_only: bool,
+    f: F,
+) -> ExitCode
+where
+    F: FnOnce(Arc<DbmngCore>, SessionId) -> Fut,
+    Fut: Future<Output = ExitCode>,
+{
     let conn_target = conn_target.to_string();
     let database = database.map(str::to_string);
     run_async(async move {
@@ -48,7 +63,11 @@ where
         };
 
         let session_id = match core
-            .open_session(ConnectionRef::parse(&conn_target), database.as_deref())
+            .open_session_with_read_only(
+                ConnectionRef::parse(&conn_target),
+                database.as_deref(),
+                read_only,
+            )
             .await
         {
             Ok(id) => id,

@@ -18,6 +18,22 @@ use tokio::sync::mpsc;
 
 use crate::types::{decode_row, metadata_to_columns};
 
+fn has_non_empty(opt: &Option<String>) -> bool {
+    opt.as_deref().is_some_and(|s| !s.trim().is_empty())
+}
+
+fn validate_oracle_tls(tls: &dbmng_database::TlsConfig) -> DbResult<()> {
+    if has_non_empty(&tls.ca_cert_path)
+        || has_non_empty(&tls.client_cert_path)
+        || has_non_empty(&tls.client_key_path)
+    {
+        return Err(DbError::TlsError(
+            "Oracle provider does not support custom CA or client TLS certificate paths".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Official pure-Rust Oracle Database provider (thin-mode TNS/TTC).
 pub struct OracleProvider;
 
@@ -59,6 +75,7 @@ impl DatabaseProvider for OracleProvider {
         config: &ConnectionConfig,
         credentials: &ConnectionCredentials,
     ) -> DbResult<Arc<dyn DatabaseSession>> {
+        validate_oracle_tls(&config.tls)?;
         let connect_str = build_connect_string(config);
         let user = config.username.trim().to_string();
         let password = credentials.password.clone().unwrap_or_default();
@@ -648,5 +665,36 @@ mod tests {
         assert!(is_oracle_read_only_sql("COMMIT"));
         assert!(!is_oracle_read_only_sql("DELETE FROM users"));
         assert!(!is_oracle_read_only_sql("BEGIN DELETE FROM users; END;"));
+    }
+
+    #[tokio::test]
+    async fn rejects_unsupported_tls_cert_paths() {
+        let provider = OracleProvider::new();
+        for (ca, cert, key) in [
+            (Some("/tmp/ca.pem"), None, None),
+            (None, Some("/tmp/client.pem"), None),
+            (None, None, Some("/tmp/client.key")),
+        ] {
+            let mut cfg = ConnectionConfig::new(
+                "Oracle TLS",
+                DatabaseEngine::Oracle,
+                "127.0.0.1",
+                1521,
+                "system",
+                Some("FREEPDB1".into()),
+            );
+            cfg.tls.mode = TlsMode::VerifyFull;
+            cfg.tls.ca_cert_path = ca.map(str::to_string);
+            cfg.tls.client_cert_path = cert.map(str::to_string);
+            cfg.tls.client_key_path = key.map(str::to_string);
+            let err = match provider
+                .connect(&cfg, &ConnectionCredentials::default())
+                .await
+            {
+                Ok(_) => panic!("expected DbError::TlsError"),
+                Err(e) => e,
+            };
+            assert!(matches!(err, DbError::TlsError(_)), "got {err:?}");
+        }
     }
 }
