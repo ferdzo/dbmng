@@ -1,8 +1,7 @@
-use dbmng_database::ProviderDescriptor;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::Input;
-use gpui_kit::component::{Icon, Sizable};
+use gpui_kit::component::input::{Escape, Input, MoveDown, MoveUp};
+use gpui_kit::component::{FocusTrapElement, Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -27,19 +26,7 @@ impl Render for ConnectionModal {
             "New Connection".to_string()
         };
 
-        let query = self.search_query.trim().to_ascii_lowercase();
-        let visible_providers: Vec<ProviderDescriptor> = self
-            .runtime
-            .registry
-            .descriptors()
-            .into_iter()
-            .filter(|prov| {
-                query.is_empty()
-                    || prov.display_name.to_ascii_lowercase().contains(&query)
-                    || prov.description.to_ascii_lowercase().contains(&query)
-                    || prov.aliases.iter().any(|a| a.contains(&query))
-            })
-            .collect();
+        let visible_providers = self.visible_providers();
 
         let engine_badge = |icon_asset: &'static str, brand_color_hex: u32, size_px: f32| {
             let brand_color: Hsla = rgb(brand_color_hex).into();
@@ -67,6 +54,9 @@ impl Render for ConnectionModal {
             .child(
                 div()
                     .id("connection-modal-dialog")
+                    .key_context("ConnectionModal")
+                    .track_focus(&self.focus_handle)
+                    .tab_stop(false)
                     .w(if is_editing { px(480.0) } else { px(700.0) })
                     .max_w(relative(0.94))
                     .bg(p.overlay)
@@ -76,7 +66,70 @@ impl Render for ConnectionModal {
                     .overflow_hidden()
                     .flex()
                     .flex_col()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            if !this.focus_handle.contains_focused(window, cx) {
+                                window.focus(&this.focus_handle, cx);
+                            }
+                        }),
+                    )
                     .on_click(|_, _, cx| cx.stop_propagation())
+                    .on_action(cx.listener(|this, _: &Escape, _, cx| {
+                        let _ = this;
+                        cx.emit(ConnectionModalEvent::Cancelled);
+                    }))
+                    .on_action(cx.listener(|this, _: &MoveUp, window, cx| {
+                        if this.editing_id.is_none()
+                            && (this
+                                .search_input
+                                .read(cx)
+                                .focus_handle(cx)
+                                .is_focused(window)
+                                || this.focus_handle.is_focused(window))
+                        {
+                            this.step_provider(false, window, cx);
+                        }
+                    }))
+                    .on_action(cx.listener(|this, _: &MoveDown, window, cx| {
+                        if this.editing_id.is_none()
+                            && (this
+                                .search_input
+                                .read(cx)
+                                .focus_handle(cx)
+                                .is_focused(window)
+                                || this.focus_handle.is_focused(window))
+                        {
+                            this.step_provider(true, window, cx);
+                        }
+                    }))
+                    .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                        let mods = ev.keystroke.modifiers;
+                        let key = ev.keystroke.key.as_str();
+                        if key == "escape" && !mods.control && !mods.alt && !mods.platform {
+                            cx.emit(ConnectionModalEvent::Cancelled);
+                            cx.stop_propagation();
+                            return;
+                        }
+                        if this.editing_id.is_none()
+                            && !mods.control
+                            && !mods.alt
+                            && !mods.platform
+                            && !mods.shift
+                            && matches!(key, "up" | "down")
+                        {
+                            let search_focused = this
+                                .search_input
+                                .read(cx)
+                                .focus_handle(cx)
+                                .is_focused(window);
+                            let root_focused = this.focus_handle.is_focused(window);
+                            if search_focused || root_focused {
+                                this.step_provider(key == "down", window, cx);
+                                cx.stop_propagation();
+                            }
+                        }
+                    }))
                     // Header
                     .child(
                         div()
@@ -209,6 +262,15 @@ impl Render for ConnectionModal {
                                                                     this.select_engine(
                                                                         eng, window, cx,
                                                                     );
+                                                                    if !this
+                                                                        .focus_handle
+                                                                        .contains_focused(window, cx)
+                                                                    {
+                                                                        window.focus(
+                                                                            &this.focus_handle,
+                                                                            cx,
+                                                                        );
+                                                                    }
                                                                 },
                                                             ))
                                                             .child(engine_badge(
@@ -313,8 +375,13 @@ impl Render for ConnectionModal {
                                                                 p.fg_muted
                                                             },
                                                         )
-                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                        .on_click(cx.listener(|this, _, window, cx| {
                                                             this.form_tab = FormTab::General;
+                                                            let fh = this
+                                                                .name_input
+                                                                .read(cx)
+                                                                .focus_handle(cx);
+                                                            window.focus(&fh, cx);
                                                             cx.notify();
                                                         }))
                                                         .child("General"),
@@ -338,8 +405,24 @@ impl Render for ConnectionModal {
                                                                 p.fg_muted
                                                             },
                                                         )
-                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                        .on_click(cx.listener(|this, _, window, cx| {
                                                             this.form_tab = FormTab::Tls;
+                                                            if matches!(
+                                                                this.tls_mode,
+                                                                dbmng_database::TlsMode::VerifyCa
+                                                                    | dbmng_database::TlsMode::VerifyFull
+                                                            ) {
+                                                                let fh = this
+                                                                    .ca_cert_input
+                                                                    .read(cx)
+                                                                    .focus_handle(cx);
+                                                                window.focus(&fh, cx);
+                                                            } else {
+                                                                window.focus(
+                                                                    &this.focus_handle,
+                                                                    cx,
+                                                                );
+                                                            }
                                                             cx.notify();
                                                         }))
                                                         .child("TLS & Options"),
@@ -363,8 +446,13 @@ impl Render for ConnectionModal {
                                                                 p.fg_muted
                                                             },
                                                         )
-                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                        .on_click(cx.listener(|this, _, window, cx| {
                                                             this.form_tab = FormTab::Ssh;
+                                                            let fh = this
+                                                                .ssh_host_input
+                                                                .read(cx)
+                                                                .focus_handle(cx);
+                                                            window.focus(&fh, cx);
                                                             cx.notify();
                                                         }))
                                                         .child(if self.ssh_enabled {
@@ -515,7 +603,8 @@ impl Render for ConnectionModal {
                                             .child("Save & Connect"),
                                     ),
                             ),
-                    ),
+                    )
+                    .focus_trap("connection-modal", &self.focus_handle),
             )
     }
 }
