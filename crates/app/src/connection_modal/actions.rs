@@ -2,7 +2,6 @@ use dbmng_database::{
     ConnectionConfig, ConnectionCredentials, DatabaseEngine, ProviderDescriptor, SshAuthMethod,
     SshTunnelConfig, TlsConfig, TlsMode,
 };
-use gpui_kit::component::input::InputState;
 use gpui_kit::*;
 
 use super::{ConnectionModal, ConnectionModalEvent, FormTab, ProviderDraft};
@@ -364,71 +363,6 @@ impl ConnectionModal {
             .into_iter()
             .filter(|prov| provider_matches_query(prov, &query))
             .collect()
-    }
-
-    pub(super) fn visible_inputs(&self) -> Vec<Entity<InputState>> {
-        let mut inputs = Vec::new();
-        if self.editing_id.is_none() {
-            inputs.push(self.search_input.clone());
-        }
-        let is_file_based = self
-            .descriptor()
-            .map(|d| d.is_file_based)
-            .unwrap_or_else(|| self.engine.is_file_based());
-        if is_file_based {
-            inputs.push(self.name_input.clone());
-            inputs.push(self.database_input.clone());
-            inputs.push(self.group_input.clone());
-        } else {
-            match self.form_tab {
-                FormTab::General => {
-                    inputs.push(self.name_input.clone());
-                    inputs.push(self.host_input.clone());
-                    inputs.push(self.port_input.clone());
-                    inputs.push(self.database_input.clone());
-                    inputs.push(self.username_input.clone());
-                    inputs.push(self.password_input.clone());
-                    inputs.push(self.group_input.clone());
-                }
-                FormTab::Tls => {
-                    if matches!(self.tls_mode, TlsMode::VerifyCa | TlsMode::VerifyFull) {
-                        inputs.push(self.ca_cert_input.clone());
-                    }
-                }
-                FormTab::Ssh => {
-                    inputs.push(self.ssh_host_input.clone());
-                    inputs.push(self.ssh_port_input.clone());
-                    inputs.push(self.ssh_user_input.clone());
-                    if self.ssh_auth_method == SshAuthMethod::KeyFile {
-                        inputs.push(self.ssh_key_path_input.clone());
-                    }
-                    if self.ssh_auth_method != SshAuthMethod::Agent {
-                        inputs.push(self.ssh_secret_input.clone());
-                    }
-                }
-            }
-        }
-        inputs
-    }
-
-    pub(super) fn cycle_input_focus(
-        &self,
-        forward: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let inputs = self.visible_inputs();
-        if inputs.is_empty() {
-            window.focus(&self.focus_handle, cx);
-            return;
-        }
-        let current = inputs
-            .iter()
-            .position(|input| input.read(cx).focus_handle(cx).is_focused(window));
-        if let Some(next_idx) = cycle_index(current, inputs.len(), forward) {
-            let fh = inputs[next_idx].read(cx).focus_handle(cx);
-            window.focus(&fh, cx);
-        }
     }
 
     pub(super) fn step_provider(
