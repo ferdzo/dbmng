@@ -34,13 +34,36 @@ const FORBIDDEN_FUNCTIONS: &[&str] = &[
     "pg_cancel_backend",
     "pg_reload_conf",
     "pg_rotate_logfile",
+    "pg_read_file",
+    "pg_read_binary_file",
+    "pg_ls_dir",
+    "pg_stat_file",
+    "dblink",
+    "dblink_exec",
+    "dblink_connect",
+    "dblink_send_query",
     "set_config",
     "lo_unlink",
     "lo_import",
     "lo_export",
+    "lo_create",
+    "lo_from_bytea",
+    "lo_put",
+    "lo_truncate",
+    "lo_truncate64",
+    "pg_advisory_lock",
+    "pg_advisory_lock_shared",
+    "pg_try_advisory_lock",
+    "pg_advisory_xact_lock",
+    "pg_sleep",
     "nextval",
     "setval",
     "load_extension",
+    "load_file",
+    "get_lock",
+    "release_lock",
+    "sleep",
+    "benchmark",
 ];
 
 const MONGO_READ_COMMANDS: &[&str] = &[
@@ -1125,5 +1148,11 @@ mod tests {
         assert!(check_read_only_sql("SELECT load_extension('evil.so')", DatabaseEngine::Sqlite).is_err());
         assert!(check_read_only_sql("SELECT nextval('users_id_seq')", DatabaseEngine::Postgres).is_err());
         assert!(check_read_only_sql("SELECT * FROM pg_terminate_backend(123)", DatabaseEngine::Postgres).is_err());
+        assert!(check_read_only_sql("SELECT pg_read_file('/etc/passwd')", DatabaseEngine::Postgres).is_err());
+        assert!(check_read_only_sql("SELECT dblink_exec('conn', 'DELETE FROM t')", DatabaseEngine::Postgres).is_err());
+        assert!(check_read_only_sql("SELECT lo_create(0)", DatabaseEngine::Postgres).is_err());
+        assert!(check_read_only_sql("SELECT pg_advisory_lock(42)", DatabaseEngine::Postgres).is_err());
+        assert!(check_read_only_sql("SELECT LOAD_FILE('/etc/passwd')", DatabaseEngine::MySql).is_err());
+        assert!(check_read_only_sql("SELECT GET_LOCK('k', 1)", DatabaseEngine::MySql).is_err());
     }
 }

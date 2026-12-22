@@ -193,6 +193,10 @@ pub(super) fn run_add(args: &[String]) -> ExitCode {
         cfg.engine = e;
     }
     if let Some(h) = host {
+        if dbmng_database::config::has_uri_userinfo(&h) {
+            eprintln!("error: --host must not contain embedded credentials (user:pass@); pass credentials via --url or --user/--password-stdin instead");
+            return ExitCode::from(2);
+        }
         cfg.host = h;
     }
     if let Some(p) = port {

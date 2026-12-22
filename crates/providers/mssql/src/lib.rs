@@ -845,6 +845,34 @@ impl DatabaseSession for MssqlSession {
     }
 }
 
+fn validate_mssql_tls(tls: &dbmng_database::TlsConfig) -> DbResult<Option<&str>> {
+    let has_client_cert = tls
+        .client_cert_path
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    let has_client_key = tls
+        .client_key_path
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    if has_client_cert || has_client_key {
+        return Err(DbError::TlsError(
+            "MSSQL provider does not support client TLS certificate or key paths".into(),
+        ));
+    }
+    let ca_cert = tls
+        .ca_cert_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if ca_cert.is_some() && !matches!(tls.mode, TlsMode::VerifyCa | TlsMode::VerifyFull) {
+        return Err(DbError::TlsError(
+            "Custom CA certificate path for MSSQL requires TLS mode verify_ca or verify_full"
+                .into(),
+        ));
+    }
+    Ok(ca_cert)
+}
+
 /// Microsoft SQL Server (MSSQL) database provider.
 #[derive(Debug, Default)]
 pub struct MssqlProvider;
@@ -854,7 +882,11 @@ impl MssqlProvider {
         Self
     }
 
-    fn build_config(config: &ConnectionConfig, credentials: &ConnectionCredentials) -> Config {
+    fn build_config(
+        config: &ConnectionConfig,
+        credentials: &ConnectionCredentials,
+    ) -> DbResult<Config> {
+        let ca_cert = validate_mssql_tls(&config.tls)?;
         let mut tds = Config::new();
         tds.host(&config.host);
         tds.port(config.port);
@@ -877,19 +909,22 @@ impl MssqlProvider {
             }
             TlsMode::VerifyCa | TlsMode::VerifyFull => {
                 tds.encryption(EncryptionLevel::Required);
+                if let Some(ca) = ca_cert {
+                    tds.trust_cert_ca(ca);
+                }
             }
         }
         if config.read_only {
             tds.readonly(true);
         }
         tds.application_name("dbmng");
-        tds
+        Ok(tds)
     }
     async fn open_client(
         config: &ConnectionConfig,
         credentials: &ConnectionCredentials,
     ) -> DbResult<MssqlClient> {
-        let tds_cfg = Self::build_config(config, credentials);
+        let tds_cfg = Self::build_config(config, credentials)?;
         let addr = tds_cfg.get_addr();
         let tcp = tokio::time::timeout(
             Duration::from_secs(config.connect_timeout_secs.max(1)),
@@ -986,5 +1021,76 @@ mod tests {
         assert!(!is_mssql_read_only_sql("SELECT * INTO backup_users FROM users"));
         assert!(!is_mssql_read_only_sql("SELECT 1; DROP TABLE users;"));
         assert!(!is_mssql_read_only_sql("WITH cte AS (SELECT 1 AS x) DELETE FROM users"));
+    }
+
+    #[tokio::test]
+    async fn tls_validation_and_ca_wiring() {
+        let provider = MssqlProvider::new();
+
+        // Reject client cert / key paths
+        for (cert, key) in [
+            (Some("/tmp/client.pem"), None),
+            (None, Some("/tmp/client.key")),
+        ] {
+            let mut cfg = ConnectionConfig::new(
+                "MSSQL mTLS",
+                DatabaseEngine::Mssql,
+                "127.0.0.1",
+                1433,
+                "sa",
+                Some("master".into()),
+            );
+            cfg.tls.mode = TlsMode::VerifyFull;
+            cfg.tls.client_cert_path = cert.map(str::to_string);
+            cfg.tls.client_key_path = key.map(str::to_string);
+            let err = match provider
+                .connect(&cfg, &ConnectionCredentials::default())
+                .await
+            {
+                Ok(_) => panic!("expected DbError::TlsError"),
+                Err(e) => e,
+            };
+            assert!(matches!(err, DbError::TlsError(_)), "got {err:?}");
+        }
+
+        // Reject CA cert when mode is not VerifyCa/VerifyFull
+        for mode in [TlsMode::Disable, TlsMode::Prefer, TlsMode::Require] {
+            let mut cfg = ConnectionConfig::new(
+                "MSSQL CA",
+                DatabaseEngine::Mssql,
+                "127.0.0.1",
+                1433,
+                "sa",
+                Some("master".into()),
+            );
+            cfg.tls.mode = mode;
+            cfg.tls.ca_cert_path = Some("/tmp/ca.pem".into());
+            let err = match provider
+                .connect(&cfg, &ConnectionCredentials::default())
+                .await
+            {
+                Ok(_) => panic!("expected DbError::TlsError for {mode:?}"),
+                Err(e) => e,
+            };
+            assert!(matches!(err, DbError::TlsError(_)), "got {err:?}");
+        }
+
+        // Accept CA cert under VerifyCa and VerifyFull (wires into tiberius::Config::trust_cert_ca without panic).
+        for mode in [TlsMode::VerifyCa, TlsMode::VerifyFull] {
+            let mut cfg = ConnectionConfig::new(
+                "MSSQL CA",
+                DatabaseEngine::Mssql,
+                "127.0.0.1",
+                1433,
+                "sa",
+                Some("master".into()),
+            );
+            cfg.tls.mode = mode;
+            cfg.tls.ca_cert_path = Some("/tmp/ca.pem".into());
+            assert!(
+                MssqlProvider::build_config(&cfg, &ConnectionCredentials::default()).is_ok(),
+                "expected CA cert to be accepted for {mode:?}"
+            );
+        }
     }
 }

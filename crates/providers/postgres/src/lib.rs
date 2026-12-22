@@ -18,6 +18,7 @@ use dbmng_database::{
 };
 use futures::StreamExt;
 use tokio::sync::{mpsc, RwLock};
+use tokio_postgres::config::SslMode;
 use tokio_postgres::{CancelToken, Client, Config, NoTls};
 use tracing::{debug, warn};
 
@@ -409,6 +410,17 @@ impl PostgresProvider {
         }
         pg.connect_timeout(Duration::from_secs(config.connect_timeout_secs.max(1)));
         pg.application_name("dbmng");
+        match config.tls.mode {
+            TlsMode::Disable => {
+                pg.ssl_mode(SslMode::Disable);
+            }
+            TlsMode::Prefer => {
+                pg.ssl_mode(SslMode::Prefer);
+            }
+            TlsMode::Require | TlsMode::VerifyCa | TlsMode::VerifyFull => {
+                pg.ssl_mode(SslMode::Require);
+            }
+        }
         pg
     }
 
@@ -439,8 +451,10 @@ impl PostgresProvider {
                     }
                     Err(err) if is_tls_fallback_eligible(&err) => {
                         // Fallback to plaintext only for TLS/handshake/SSL-not-supported errors.
+                        let mut fallback_cfg = pg_cfg.clone();
+                        fallback_cfg.ssl_mode(SslMode::Disable);
                         let (client, connection) =
-                            pg_cfg.connect(NoTls).await.map_err(map_pg_error)?;
+                            fallback_cfg.connect(NoTls).await.map_err(map_pg_error)?;
                         tokio::spawn(async move {
                             if let Err(e) = connection.await {
                                 warn!("PostgreSQL fallback connection task ended: {e}");
@@ -578,6 +592,8 @@ impl DatabaseProvider for PostgresProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
 
     #[test]
     fn tls_prefer_fallback_only_on_tls_errors() {
@@ -586,5 +602,44 @@ mod tests {
         assert!(!is_tls_fallback_message("connection timed out"));
         assert!(!is_tls_fallback_message("password authentication failed"));
         assert!(!is_tls_fallback_message("database \"nope\" does not exist"));
+    }
+
+    #[tokio::test]
+    async fn tls_require_rejects_server_declining_ssl() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut req = [0u8; 8];
+            sock.read_exact(&mut req).await.unwrap();
+            assert_eq!(req, [0, 0, 0, 8, 0x04, 0xd2, 0x16, 0x2f]);
+            // Reply 'N' (TLS declined) and ensure client does not send a plaintext startup message.
+            sock.write_all(b"N").await.unwrap();
+            let mut extra = [0u8; 1];
+            let n = tokio::time::timeout(Duration::from_millis(250), sock.read(&mut extra))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or(0);
+            assert_eq!(n, 0, "client must not fall back to plaintext after TLS refusal");
+        });
+
+        let mut cfg = ConnectionConfig::new(
+            "TLS Mock PG",
+            DatabaseEngine::Postgres,
+            "127.0.0.1",
+            addr.port(),
+            "postgres",
+            Some("postgres".into()),
+        );
+        cfg.tls.mode = TlsMode::Require;
+        cfg.connect_timeout_secs = 2;
+
+        let res = PostgresProvider::new()
+            .connect(&cfg, &ConnectionCredentials::default())
+            .await;
+        assert!(res.is_err(), "TlsMode::Require must fail when server replies 'N'");
+        server.await.unwrap();
     }
 }

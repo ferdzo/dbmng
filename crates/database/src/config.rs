@@ -250,9 +250,62 @@ impl ConnectionConfig {
                 .unwrap_or(":memory:")
                 .to_string();
         }
+        let redacted_host = redact_uri_userinfo(&self.host);
+        if uri_scheme_end(redacted_host.as_ref()).is_some() {
+            return redacted_host.trim().to_string();
+        }
         let db = self.database.as_deref().unwrap_or("(default)");
-        format!("{}@{}:{}/{}", self.username, self.host, self.port, db)
+        format!("{}@{}:{}/{}", self.username, redacted_host, self.port, db)
     }
+}
+
+fn uri_scheme_end(raw: &str) -> Option<usize> {
+    let lead = raw.len() - raw.trim_start().len();
+    let trimmed = &raw[lead..];
+    let scheme_end = trimmed.find("://")?;
+    let scheme = &trimmed[..scheme_end];
+    if scheme.is_empty()
+        || !scheme.as_bytes()[0].is_ascii_alphabetic()
+        || !scheme
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    {
+        return None;
+    }
+    Some(lead + scheme_end + 3)
+}
+
+fn uri_userinfo_span(raw: &str) -> Option<(usize, usize)> {
+    let after_scheme = uri_scheme_end(raw)?;
+    let authority_end = raw[after_scheme..]
+        .find(['/', '?', '#'])
+        .map(|off| after_scheme + off)
+        .unwrap_or(raw.len());
+    let authority = &raw[after_scheme..authority_end];
+    // Use rfind so passwords containing literal '@' are redacted completely.
+    let at_rel = authority.rfind('@')?;
+    if at_rel == 0 {
+        return None;
+    }
+    Some((after_scheme, after_scheme + at_rel))
+}
+
+/// Returns `true` when `raw` looks like a URI with embedded userinfo (`scheme://userinfo@authority`)
+/// before any `/`, `?`, or `#`.
+pub fn has_uri_userinfo(raw: &str) -> bool {
+    uri_userinfo_span(raw).is_some()
+}
+
+/// Replaces embedded URI userinfo (`scheme://userinfo@authority`) with `***`.
+pub fn redact_uri_userinfo(raw: &str) -> std::borrow::Cow<'_, str> {
+    let Some((start, end)) = uri_userinfo_span(raw) else {
+        return std::borrow::Cow::Borrowed(raw);
+    };
+    let mut out = String::with_capacity(raw.len());
+    out.push_str(&raw[..start]);
+    out.push_str("***");
+    out.push_str(&raw[end..]);
+    std::borrow::Cow::Owned(out)
 }
 
 /// Secret-free export bundle of connection profiles for team sharing or backup.
@@ -273,5 +326,71 @@ impl ConnectionCredentials {
             password: Some(password.into()),
             ssh_secret: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_and_redacts_uri_userinfo() {
+        assert!(has_uri_userinfo("mongodb://alice:s3cr3t@cluster.example.net:27017/app"));
+        assert!(has_uri_userinfo("mongodb+srv://alice:p@ss@cluster.example.net/app"));
+        assert!(has_uri_userinfo("postgres://alice@db.internal:5432/app"));
+        assert!(has_uri_userinfo("  mongodb://:onlypass@host:27017"));
+        assert!(!has_uri_userinfo("mongodb://cluster.example.net:27017/app?opt=a@b"));
+        assert!(!has_uri_userinfo("mongodb://cluster.example.net:27017/a@b"));
+        assert!(!has_uri_userinfo("db.internal"));
+        assert!(!has_uri_userinfo("mongodb://@host:27017"));
+
+        assert_eq!(
+            redact_uri_userinfo("mongodb://alice:s3cr3t@cluster.example.net:27017/app"),
+            "mongodb://***@cluster.example.net:27017/app"
+        );
+        assert_eq!(
+            redact_uri_userinfo("mongodb+srv://alice:p@ss@cluster.example.net/app"),
+            "mongodb+srv://***@cluster.example.net/app"
+        );
+        assert_eq!(
+            redact_uri_userinfo("mongodb://cluster.example.net:27017/app"),
+            "mongodb://cluster.example.net:27017/app"
+        );
+    }
+
+    #[test]
+    fn summary_redacts_and_formats_uri_hosts() {
+        let cfg = ConnectionConfig::new(
+            "Mongo Legacy",
+            DatabaseEngine::MongoDb,
+            "mongodb://admin:topsecret@mongo.internal:27017/app",
+            27017,
+            "",
+            Some("app".into()),
+        );
+        let s = cfg.summary();
+        assert_eq!(s, "mongodb://***@mongo.internal:27017/app");
+        assert!(!s.contains("topsecret"));
+        assert!(!s.contains("admin"));
+
+        let clean_uri = ConnectionConfig::new(
+            "Mongo Clean URI",
+            DatabaseEngine::MongoDb,
+            "mongodb+srv://cluster0.example.net/app",
+            27017,
+            "",
+            Some("app".into()),
+        );
+        assert_eq!(clean_uri.summary(), "mongodb+srv://cluster0.example.net/app");
+
+        let standard = ConnectionConfig::new(
+            "PG",
+            DatabaseEngine::Postgres,
+            "db.internal",
+            5432,
+            "reader",
+            Some("app".into()),
+        );
+        assert_eq!(standard.summary(), "reader@db.internal:5432/app");
     }
 }

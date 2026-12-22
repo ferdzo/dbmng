@@ -7,7 +7,7 @@ use dbmng_database::{ColumnMeta, QueryEvent, QueryOptions};
 
 use super::format::{format_cli_value, format_csv_value, print_table, row_to_json, OutputFormat};
 use super::print_help;
-use super::util::{next_arg, with_session};
+use super::util::{next_arg, with_session_read_only};
 
 const MAX_TABLE_ROWS: usize = 100_000;
 
@@ -139,7 +139,11 @@ pub fn run(args: &[String]) -> ExitCode {
         }
     };
 
-    with_session(&conn_target, database.as_deref(), move |core, session_id| async move {
+    with_session_read_only(
+        &conn_target,
+        database.as_deref(),
+        read_only,
+        move |core, session_id| async move {
         let engine = core
             .session_handle(session_id)
             .map(|s| s.engine())

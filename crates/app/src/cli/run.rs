@@ -6,7 +6,7 @@ use dbmng_core::{ExecutionEvent, ExecutionOptions};
 use dbmng_database::{QueryEvent, QueryOptions};
 
 use super::print_help;
-use super::util::{next_arg, with_session};
+use super::util::{next_arg, with_session_read_only};
 
 pub fn run(args: &[String]) -> ExitCode {
     let mut connection: Option<String> = None;
@@ -68,7 +68,11 @@ pub fn run(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     };
 
-    with_session(&conn_target, database.as_deref(), move |core, session_id| async move {
+    with_session_read_only(
+        &conn_target,
+        database.as_deref(),
+        read_only,
+        move |core, session_id| async move {
         let opts = ExecutionOptions {
             query: QueryOptions::default(),
             read_only,

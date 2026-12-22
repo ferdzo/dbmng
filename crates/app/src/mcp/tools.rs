@@ -290,12 +290,20 @@ impl McpContext {
         let open_res = match &resolved {
             ResolvedTarget::Saved(cfg) => {
                 self.core
-                    .open_session(ConnectionRef::Id(cfg.id), open_db_override.as_deref())
+                    .open_session_with_read_only(
+                        ConnectionRef::Id(cfg.id),
+                        open_db_override.as_deref(),
+                        !self.config.allow_write,
+                    )
                     .await
             }
             ResolvedTarget::SqlitePath { canonical, .. } => {
                 self.core
-                    .open_session(ConnectionRef::SqlitePath(canonical), None)
+                    .open_session_with_read_only(
+                        ConnectionRef::SqlitePath(canonical),
+                        None,
+                        !self.config.allow_write,
+                    )
                     .await
             }
         };
