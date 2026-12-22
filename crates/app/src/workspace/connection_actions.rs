@@ -101,8 +101,11 @@ impl DbmngWorkspace {
             }
         });
 
-        self.connection_modal = Some(modal);
+        self.connection_modal = Some(modal.clone());
         self._modal_sub = Some(sub);
+        modal.update(cx, |modal, cx| {
+            modal.focus_initial(window, cx);
+        });
         cx.notify();
     }
 

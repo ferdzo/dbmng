@@ -1,10 +1,31 @@
 use dbmng_database::{
-    ConnectionConfig, ConnectionCredentials, DatabaseEngine, SshAuthMethod, SshTunnelConfig,
-    TlsConfig, TlsMode,
+    ConnectionConfig, ConnectionCredentials, DatabaseEngine, ProviderDescriptor, SshAuthMethod,
+    SshTunnelConfig, TlsConfig, TlsMode,
 };
+use gpui_kit::component::input::InputState;
 use gpui_kit::*;
 
 use super::{ConnectionModal, ConnectionModalEvent, FormTab, ProviderDraft};
+
+pub(super) fn cycle_index(current: Option<usize>, len: usize, forward: bool) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    Some(match (current, forward) {
+        (None, true) => 0,
+        (None, false) => len - 1,
+        (Some(idx), true) => (idx + 1) % len,
+        (Some(0), false) => len - 1,
+        (Some(idx), false) => idx - 1,
+    })
+}
+
+pub(super) fn provider_matches_query(prov: &ProviderDescriptor, query: &str) -> bool {
+    query.is_empty()
+        || prov.display_name.to_ascii_lowercase().contains(query)
+        || prov.description.to_ascii_lowercase().contains(query)
+        || prov.aliases.iter().any(|a| a.contains(query))
+}
 
 impl ConnectionModal {
     pub(super) fn select_engine(&mut self, next: DatabaseEngine, window: &mut Window, cx: &mut Context<Self>) {
@@ -335,6 +356,97 @@ impl ConnectionModal {
         .detach();
     }
 
+    pub(super) fn visible_providers(&self) -> Vec<ProviderDescriptor> {
+        let query = self.search_query.trim().to_ascii_lowercase();
+        self.runtime
+            .registry
+            .descriptors()
+            .into_iter()
+            .filter(|prov| provider_matches_query(prov, &query))
+            .collect()
+    }
+
+    pub(super) fn visible_inputs(&self) -> Vec<Entity<InputState>> {
+        let mut inputs = Vec::new();
+        if self.editing_id.is_none() {
+            inputs.push(self.search_input.clone());
+        }
+        let is_file_based = self
+            .descriptor()
+            .map(|d| d.is_file_based)
+            .unwrap_or_else(|| self.engine.is_file_based());
+        if is_file_based {
+            inputs.push(self.name_input.clone());
+            inputs.push(self.database_input.clone());
+            inputs.push(self.group_input.clone());
+        } else {
+            match self.form_tab {
+                FormTab::General => {
+                    inputs.push(self.name_input.clone());
+                    inputs.push(self.host_input.clone());
+                    inputs.push(self.port_input.clone());
+                    inputs.push(self.database_input.clone());
+                    inputs.push(self.username_input.clone());
+                    inputs.push(self.password_input.clone());
+                    inputs.push(self.group_input.clone());
+                }
+                FormTab::Tls => {
+                    if matches!(self.tls_mode, TlsMode::VerifyCa | TlsMode::VerifyFull) {
+                        inputs.push(self.ca_cert_input.clone());
+                    }
+                }
+                FormTab::Ssh => {
+                    inputs.push(self.ssh_host_input.clone());
+                    inputs.push(self.ssh_port_input.clone());
+                    inputs.push(self.ssh_user_input.clone());
+                    if self.ssh_auth_method == SshAuthMethod::KeyFile {
+                        inputs.push(self.ssh_key_path_input.clone());
+                    }
+                    if self.ssh_auth_method != SshAuthMethod::Agent {
+                        inputs.push(self.ssh_secret_input.clone());
+                    }
+                }
+            }
+        }
+        inputs
+    }
+
+    pub(super) fn cycle_input_focus(
+        &self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let inputs = self.visible_inputs();
+        if inputs.is_empty() {
+            window.focus(&self.focus_handle, cx);
+            return;
+        }
+        let current = inputs
+            .iter()
+            .position(|input| input.read(cx).focus_handle(cx).is_focused(window));
+        if let Some(next_idx) = cycle_index(current, inputs.len(), forward) {
+            let fh = inputs[next_idx].read(cx).focus_handle(cx);
+            window.focus(&fh, cx);
+        }
+    }
+
+    pub(super) fn step_provider(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let providers = self.visible_providers();
+        if providers.is_empty() {
+            return;
+        }
+        let current = providers.iter().position(|p| p.engine == self.engine);
+        if let Some(next_idx) = cycle_index(current, providers.len(), forward) {
+            self.select_engine(providers[next_idx].engine, window, cx);
+        }
+    }
+
     pub(super) fn save(&mut self, connect_immediately: bool, cx: &mut Context<Self>) {
         if self.testing {
             return;
@@ -346,6 +458,67 @@ impl ConnectionModal {
             ssh_secret: creds.ssh_secret,
             connect_immediately,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{cycle_index, provider_matches_query};
+    use dbmng_database::{DatabaseCapabilities, DatabaseEngine, ProviderDescriptor};
+
+    fn sample_descriptor(
+        engine: DatabaseEngine,
+        display_name: &'static str,
+        description: &'static str,
+        aliases: &'static [&'static str],
+    ) -> ProviderDescriptor {
+        ProviderDescriptor {
+            engine,
+            display_name,
+            description,
+            aliases,
+            default_port: 5432,
+            default_username: "user",
+            is_file_based: false,
+            icon_asset: "",
+            brand_color_hex: 0,
+            capabilities: DatabaseCapabilities::postgres(),
+        }
+    }
+
+    #[test]
+    fn cycle_index_handles_empty_and_single() {
+        assert_eq!(cycle_index(None, 0, true), None);
+        assert_eq!(cycle_index(Some(0), 0, false), None);
+        assert_eq!(cycle_index(None, 1, true), Some(0));
+        assert_eq!(cycle_index(None, 1, false), Some(0));
+        assert_eq!(cycle_index(Some(0), 1, true), Some(0));
+        assert_eq!(cycle_index(Some(0), 1, false), Some(0));
+    }
+
+    #[test]
+    fn cycle_index_wraps_forward_and_backward() {
+        assert_eq!(cycle_index(None, 3, true), Some(0));
+        assert_eq!(cycle_index(None, 3, false), Some(2));
+        assert_eq!(cycle_index(Some(0), 3, true), Some(1));
+        assert_eq!(cycle_index(Some(2), 3, true), Some(0));
+        assert_eq!(cycle_index(Some(0), 3, false), Some(2));
+        assert_eq!(cycle_index(Some(2), 3, false), Some(1));
+    }
+
+    #[test]
+    fn provider_matches_query_checks_name_description_and_aliases() {
+        let desc = sample_descriptor(
+            DatabaseEngine::Postgres,
+            "PostgreSQL",
+            "Relational database server",
+            &["pg", "psql"],
+        );
+        assert!(provider_matches_query(&desc, ""));
+        assert!(provider_matches_query(&desc, "postgres"));
+        assert!(provider_matches_query(&desc, "relational"));
+        assert!(provider_matches_query(&desc, "psql"));
+        assert!(!provider_matches_query(&desc, "redis"));
     }
 }
 

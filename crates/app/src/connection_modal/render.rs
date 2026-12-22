@@ -1,4 +1,3 @@
-use dbmng_database::ProviderDescriptor;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
@@ -27,19 +26,7 @@ impl Render for ConnectionModal {
             "New Connection".to_string()
         };
 
-        let query = self.search_query.trim().to_ascii_lowercase();
-        let visible_providers: Vec<ProviderDescriptor> = self
-            .runtime
-            .registry
-            .descriptors()
-            .into_iter()
-            .filter(|prov| {
-                query.is_empty()
-                    || prov.display_name.to_ascii_lowercase().contains(&query)
-                    || prov.description.to_ascii_lowercase().contains(&query)
-                    || prov.aliases.iter().any(|a| a.contains(&query))
-            })
-            .collect();
+        let visible_providers = self.visible_providers();
 
         let engine_badge = |icon_asset: &'static str, brand_color_hex: u32, size_px: f32| {
             let brand_color: Hsla = rgb(brand_color_hex).into();
@@ -67,6 +54,8 @@ impl Render for ConnectionModal {
             .child(
                 div()
                     .id("connection-modal-dialog")
+                    .key_context("ConnectionModal")
+                    .track_focus(&self.focus_handle)
                     .w(if is_editing { px(480.0) } else { px(700.0) })
                     .max_w(relative(0.94))
                     .bg(p.overlay)
@@ -77,6 +66,38 @@ impl Render for ConnectionModal {
                     .flex()
                     .flex_col()
                     .on_click(|_, _, cx| cx.stop_propagation())
+                    .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                        let mods = ev.keystroke.modifiers;
+                        let key = ev.keystroke.key.as_str();
+                        if key == "escape" && !mods.control && !mods.alt && !mods.platform {
+                            cx.emit(ConnectionModalEvent::Cancelled);
+                            cx.stop_propagation();
+                            return;
+                        }
+                        if key == "tab" && !mods.control && !mods.alt && !mods.platform {
+                            this.cycle_input_focus(!mods.shift, window, cx);
+                            cx.stop_propagation();
+                            return;
+                        }
+                        if this.editing_id.is_none()
+                            && !mods.control
+                            && !mods.alt
+                            && !mods.platform
+                            && !mods.shift
+                            && matches!(key, "up" | "down")
+                        {
+                            let search_focused = this
+                                .search_input
+                                .read(cx)
+                                .focus_handle(cx)
+                                .is_focused(window);
+                            let root_focused = this.focus_handle.is_focused(window);
+                            if search_focused || root_focused {
+                                this.step_provider(key == "down", window, cx);
+                                cx.stop_propagation();
+                            }
+                        }
+                    }))
                     // Header
                     .child(
                         div()

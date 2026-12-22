@@ -47,18 +47,33 @@ impl Render for DbmngWorkspace {
                 .key_context("DbmngWorkspace")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &RunStatement, _, cx| {
+                if this.connection_modal.is_some() {
+                    return;
+                }
                 this.run_statement_at_cursor(cx);
             }))
             .on_action(cx.listener(|this, _: &RunAll, _, cx| {
+                if this.connection_modal.is_some() {
+                    return;
+                }
                 this.run_all_statements(cx);
             }))
             .on_action(cx.listener(|this, _: &SelectStatement, _, cx| {
+                if this.connection_modal.is_some() {
+                    return;
+                }
                 this.select_current_statement(cx);
             }))
             .on_action(cx.listener(|this, _: &FormatSql, window, cx| {
+                if this.connection_modal.is_some() {
+                    return;
+                }
                 this.format_active_sql(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ExplainStatement, _, cx| {
+                if this.connection_modal.is_some() {
+                    return;
+                }
                 this.explain_statement_at_cursor(false, cx);
             }))
             .on_action(cx.listener(|this, _: &CancelQuery, window, cx| {
@@ -110,6 +125,9 @@ impl Render for DbmngWorkspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &NewTab, window, cx| {
+                if this.connection_modal.is_some() {
+                    return;
+                }
                 let n = this.tabs.len() + 1;
                 this.add_tab(format!("Query {n}"), String::new(), window, cx);
             }))
@@ -155,35 +173,62 @@ impl Render for DbmngWorkspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &ReopenClosedTab, window, cx| {
+                if this.connection_modal.is_some() {
+                    return;
+                }
                 this.reopen_closed_tab(window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenSqlFile, window, cx| {
+                if this.connection_modal.is_some() {
+                    return;
+                }
                 this.open_sql_file(window, cx);
             }))
             .on_action(cx.listener(|this, _: &SaveQueryAction, window, cx| {
+                if this.connection_modal.is_some() {
+                    return;
+                }
                 this.save_current_query(window, cx);
             }))
             .on_action(cx.listener(|this, _: &SaveSqlFileAs, window, cx| {
+                if this.connection_modal.is_some() {
+                    return;
+                }
                 if let Some(tab_id) = this.tabs.get(this.active_tab_idx).map(|t| t.id) {
                     this.save_sql_file_as(tab_id, false, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleTheme, window, cx| {
+                if this.connection_modal.is_some() {
+                    return;
+                }
                 this.toggle_theme(window, cx);
             }))
             .on_action(cx.listener(|this, _: &NewConnection, window, cx| {
+                if this.connection_modal.is_some() {
+                    return;
+                }
                 this.open_connection_modal(None, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
+                if this.connection_modal.is_some() {
+                    return;
+                }
                 this.sidebar_open = !this.sidebar_open;
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleResults, _, cx| {
+                if this.connection_modal.is_some() {
+                    return;
+                }
                 this.results_open = !this.results_open;
                 this.persist_workspace_state(cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &OpenCommandPalette, window, cx| {
+                if this.connection_modal.is_some() {
+                    return;
+                }
                 this.open_command_palette(window, cx);
             }))
             .on_action(cx.listener(|this, _: &CopyGridCell, _, cx| {

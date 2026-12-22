@@ -60,6 +60,7 @@ pub struct ConnectionModal {
     pub(super) ssh_auth_method: SshAuthMethod,
     pub(super) palette: GraphitePalette,
     pub(super) drafts: HashMap<DatabaseEngine, ProviderDraft>,
+    pub(super) focus_handle: FocusHandle,
 
     pub(super) search_input: Entity<InputState>,
     pub(super) search_query: String,
@@ -85,6 +86,12 @@ pub struct ConnectionModal {
 }
 
 impl EventEmitter<ConnectionModalEvent> for ConnectionModal {}
+
+impl Focusable for ConnectionModal {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
 
 impl ConnectionModal {
     pub fn new(
@@ -234,6 +241,7 @@ impl ConnectionModal {
             ssh_auth_method,
             palette,
             drafts: HashMap::new(),
+            focus_handle: cx.focus_handle(),
             search_input,
             search_query: String::new(),
             name_input: make_input(name, "Connection name", false, window, cx),
@@ -267,6 +275,16 @@ impl ConnectionModal {
             runtime,
             _subscriptions: vec![sub_search],
         }
+    }
+
+    pub fn focus_initial(&self, window: &mut Window, cx: &mut App) {
+        let target = if self.editing_id.is_none() {
+            &self.search_input
+        } else {
+            &self.name_input
+        };
+        let fh = target.read(cx).focus_handle(cx);
+        window.focus(&fh, cx);
     }
 
     pub(super) fn descriptor(&self) -> Option<ProviderDescriptor> {
