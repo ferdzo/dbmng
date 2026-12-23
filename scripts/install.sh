@@ -4,6 +4,7 @@ set -eu
 REPO="ferdzo/dbmng"
 INSTALL_DIR="${DBMNG_INSTALL_DIR:-$HOME/.local/bin}"
 VERSION="${DBMNG_VERSION:-latest}"
+SKIP_VERIFY="${DBMNG_SKIP_VERIFY:-0}"
 
 need_cmd() {
     if ! command -v "$1" >/dev/null 2>&1; then
@@ -56,24 +57,33 @@ trap 'rm -rf "$TMP_DIR"' EXIT INT TERM
 echo "Downloading ${ARCHIVE} (${VERSION})..."
 curl -fsSL "${BASE_URL}/${ARCHIVE}" -o "${TMP_DIR}/${ARCHIVE}"
 
-if curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${TMP_DIR}/SHA256SUMS.txt" 2>/dev/null; then
-    EXPECTED="$(awk -v file="$ARCHIVE" '$2 == file { print $1 }' "${TMP_DIR}/SHA256SUMS.txt")"
-    if [ -n "$EXPECTED" ]; then
-        if command -v sha256sum >/dev/null 2>&1; then
-            ACTUAL="$(sha256sum "${TMP_DIR}/${ARCHIVE}" | awk '{ print $1 }')"
-        elif command -v shasum >/dev/null 2>&1; then
-            ACTUAL="$(shasum -a 256 "${TMP_DIR}/${ARCHIVE}" | awk '{ print $1 }')"
-        else
-            ACTUAL=""
-        fi
-        if [ -n "$ACTUAL" ] && [ "$ACTUAL" != "$EXPECTED" ]; then
-            echo "error: SHA-256 checksum mismatch for ${ARCHIVE}" >&2
-            echo "  expected: ${EXPECTED}" >&2
-            echo "  actual:   ${ACTUAL}" >&2
-            exit 1
-        fi
-        echo "Verified SHA-256 checksum."
+if [ "$SKIP_VERIFY" = "1" ]; then
+    echo "warning: skipping SHA-256 checksum verification (DBMNG_SKIP_VERIFY=1)" >&2
+else
+    if ! curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${TMP_DIR}/SHA256SUMS.txt"; then
+        echo "error: failed to download SHA256SUMS.txt (set DBMNG_SKIP_VERIFY=1 to bypass)" >&2
+        exit 1
     fi
+    EXPECTED="$(awk -v file="$ARCHIVE" '$2 == file { print $1 }' "${TMP_DIR}/SHA256SUMS.txt")"
+    if [ -z "$EXPECTED" ]; then
+        echo "error: no SHA-256 entry found for ${ARCHIVE} in SHA256SUMS.txt" >&2
+        exit 1
+    fi
+    if command -v sha256sum >/dev/null 2>&1; then
+        ACTUAL="$(sha256sum "${TMP_DIR}/${ARCHIVE}" | awk '{ print $1 }')"
+    elif command -v shasum >/dev/null 2>&1; then
+        ACTUAL="$(shasum -a 256 "${TMP_DIR}/${ARCHIVE}" | awk '{ print $1 }')"
+    else
+        echo "error: neither sha256sum nor shasum found to verify download (set DBMNG_SKIP_VERIFY=1 to bypass)" >&2
+        exit 1
+    fi
+    if [ "$ACTUAL" != "$EXPECTED" ]; then
+        echo "error: SHA-256 checksum mismatch for ${ARCHIVE}" >&2
+        echo "  expected: ${EXPECTED}" >&2
+        echo "  actual:   ${ACTUAL}" >&2
+        exit 1
+    fi
+    echo "Verified SHA-256 checksum."
 fi
 
 mkdir -p "$INSTALL_DIR"

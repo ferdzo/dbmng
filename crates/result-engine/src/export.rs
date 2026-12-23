@@ -77,7 +77,7 @@ pub fn db_value_to_csv_cell(val: &DbValue) -> String {
     }
 }
 
-fn neutralize_csv_formula(cell: String) -> String {
+pub fn neutralize_csv_formula(cell: String) -> String {
     if cell.starts_with(['=', '+', '-', '@', '\t', '\r']) {
         format!("'{cell}")
     } else {
@@ -233,7 +233,11 @@ impl ResultBuffer {
     /// Export all currently visible (filtered & sorted) rows to a CSV writer.
     pub fn export_csv<W: Write>(&self, writer: W) -> Result<(), ResultEngineError> {
         let mut wtr = csv::Writer::from_writer(writer);
-        let headers: Vec<&str> = self.columns.iter().map(|c| c.name.as_str()).collect();
+        let headers: Vec<String> = self
+            .columns
+            .iter()
+            .map(|c| neutralize_csv_formula(c.name.clone()))
+            .collect();
         wtr.write_record(&headers)?;
 
         for &raw_idx in &self.visible_indices {
@@ -518,5 +522,23 @@ mod tests {
         assert_eq!(db_value_to_csv_cell(&DbValue::Text("hello".into())), "hello");
         assert_eq!(db_value_to_csv_cell(&DbValue::Int64(-42)), "-42");
         assert_eq!(db_value_to_csv_cell(&DbValue::Float64(-3.5)), "-3.5");
+    }
+
+    #[test]
+    fn export_csv_neutralizes_formula_injection_in_headers() {
+        let mut buf = ResultBuffer::new(10, 10);
+        buf.begin_execution();
+        buf.consume_event(dbmng_database::QueryEvent::Columns(vec![
+            dbmng_database::ColumnMeta {
+                name: "=cmd|' /C calc'!A0".into(),
+                native_type: "text".into(),
+                nullable: Some(true),
+                ordinal: 0,
+            },
+        ]));
+        let mut out = Vec::new();
+        buf.export_csv(&mut out).unwrap();
+        let csv_str = String::from_utf8(out).unwrap();
+        assert_eq!(csv_str, "'=cmd|' /C calc'!A0\n");
     }
 }

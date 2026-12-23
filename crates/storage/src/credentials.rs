@@ -44,6 +44,9 @@ impl CredentialStore {
             match keyring::Entry::new(SERVICE_NAME, key) {
                 Ok(entry) => {
                     if entry.set_password(password).is_ok() {
+                        if let Err(e) = self.delete_fallback(key) {
+                            warn!("Failed to remove stale fallback credential: {e}");
+                        }
                         return Ok(());
                     }
                     warn!("OS keyring unavailable for set_password; falling back to 0600 local store");
@@ -98,8 +101,9 @@ impl CredentialStore {
             .fallback_path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
+            && !parent.exists()
         {
-            fs::create_dir_all(parent)?;
+            crate::ensure_private_dir(parent)?;
         }
         let raw = serde_json::to_string_pretty(map)?;
 

@@ -5,7 +5,9 @@ use std::sync::Arc;
 use dbmng_core::{ExecutionEvent, ExecutionOptions};
 use dbmng_database::{ColumnMeta, QueryEvent, QueryOptions};
 
-use super::format::{format_cli_value, format_csv_value, print_table, row_to_json, OutputFormat};
+use super::format::{
+    format_cli_value, format_csv_header, format_csv_value, print_table, row_to_json, OutputFormat,
+};
 use super::print_help;
 use super::util::{next_arg, with_session_read_only};
 
@@ -228,7 +230,8 @@ pub fn run(args: &[String]) -> ExitCode {
                     columns = cols;
                     if format == OutputFormat::Csv && stmt_has_columns {
                         let mut wtr = csv::Writer::from_writer(io::stdout());
-                        let header: Vec<&str> = columns.iter().map(|c| c.name.as_str()).collect();
+                        let header: Vec<String> =
+                            columns.iter().map(|c| format_csv_header(&c.name)).collect();
                         if wtr.write_record(&header).is_err() || wtr.flush().is_err() {
                             broken_pipe = true;
                             break 'events;

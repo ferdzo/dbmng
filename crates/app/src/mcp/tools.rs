@@ -640,6 +640,7 @@ impl McpContext {
 
             let mut statements: Vec<StatementResult> = Vec::new();
             let mut total_duration_ms = 0u64;
+            let mut total_rows = 0usize;
             let mut retry_stale = false;
 
             loop {
@@ -674,8 +675,9 @@ impl McpContext {
                         }
                         if let Some(cur) = statements.last_mut() {
                             for row in batch {
-                                if cur.rows.len() < max_rows {
+                                if cur.rows.len() < max_rows && total_rows < max_rows {
                                     cur.rows.push(row_to_bounded_json(&cur.columns, &row));
+                                    total_rows += 1;
                                 } else {
                                     cur.truncated = true;
                                 }
@@ -1269,5 +1271,35 @@ mod tests {
         assert!(!first.is_cancelled());
         ctx.finish_request(&id);
         assert!(ctx.register_request(&id).is_some());
+    }
+
+    #[tokio::test]
+    async fn tool_query_caps_total_rows_across_multiple_statements() {
+        let ctx = new_ctx(McpConfig {
+            allow_sqlite_paths: true,
+            ..Default::default()
+        });
+        let req = InFlightRequest::new();
+        let out = ctx
+            .tool_query(
+                &json!({
+                    "connection": ":memory:",
+                    "query": "SELECT 1 AS a UNION ALL SELECT 2; SELECT 3 AS b UNION ALL SELECT 4;",
+                    "max_rows": 2
+                }),
+                &req,
+            )
+            .await
+            .unwrap();
+        let payload: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(payload["statement_count"], 2);
+        let results = payload["results"].as_array().unwrap();
+        let total: usize = results
+            .iter()
+            .map(|r| r["rows"].as_array().unwrap().len())
+            .sum();
+        assert_eq!(total, 2);
+        assert_eq!(results[1]["rows"].as_array().unwrap().len(), 0);
+        assert_eq!(results[1]["truncated"], true);
     }
 }

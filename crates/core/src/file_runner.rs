@@ -1,5 +1,3 @@
-use std::fs::File;
-use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -7,6 +5,7 @@ use std::time::Instant;
 
 use dbmng_database::{DatabaseSession, DbError, MutexExt, QueryEvent, QueryLanguage};
 use dbmng_sql_engine::{check_read_only_sql, extract_complete_statements};
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::{mpsc, Notify};
 use uuid::Uuid;
 
@@ -14,6 +13,42 @@ use crate::{
     ActiveExecution, CoreError, CoreResult, DbmngCore, ExecutionEvent, ExecutionOptions,
     ExecutionStream, SessionId,
 };
+
+const MAX_STATEMENT_BYTES: usize = 16 * 1024 * 1024;
+
+async fn read_bounded_bytes_line<R: AsyncBufReadExt + Unpin>(
+    reader: &mut R,
+    out: &mut Vec<u8>,
+    max_bytes: usize,
+) -> std::io::Result<Option<usize>> {
+    out.clear();
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            return Ok(Some(out.len()));
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            let chunk_len = pos + 1;
+            if out.len() + chunk_len > max_bytes {
+                reader.consume(chunk_len);
+                out.clear();
+                return Ok(None);
+            }
+            out.extend_from_slice(&available[..chunk_len]);
+            reader.consume(chunk_len);
+            return Ok(Some(out.len()));
+        } else {
+            let chunk_len = available.len();
+            if out.len() + chunk_len > max_bytes {
+                reader.consume(chunk_len);
+                out.clear();
+                return Ok(None);
+            }
+            out.extend_from_slice(available);
+            reader.consume(chunk_len);
+        }
+    }
+}
 
 impl DbmngCore {
     /// Stream-execute a SQL file from disk in bounded chunks (safe for multi-GB dumps).
@@ -56,7 +91,31 @@ impl DbmngCore {
         transactional: bool,
         external_cancel: Option<Arc<AtomicBool>>,
     ) -> CoreResult<ExecutionStream> {
-        let file = File::open(path)?;
+        self.execute_file_on_session_with_limit(
+            session,
+            session_id,
+            conn_id,
+            path,
+            options,
+            transactional,
+            external_cancel,
+            MAX_STATEMENT_BYTES,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn execute_file_on_session_with_limit(
+        &self,
+        session: Arc<dyn DatabaseSession>,
+        session_id: Option<SessionId>,
+        conn_id: Option<Uuid>,
+        path: &Path,
+        options: ExecutionOptions,
+        transactional: bool,
+        external_cancel: Option<Arc<AtomicBool>>,
+        max_statement_bytes: usize,
+    ) -> CoreResult<ExecutionStream> {
+        let std_file = std::fs::File::open(path)?;
 
         let execution_id = Uuid::new_v4();
         let cap = options.query.channel_capacity.max(8);
@@ -83,6 +142,7 @@ impl DbmngCore {
 
         tokio::spawn(async move {
             let script_started = Instant::now();
+            let file = tokio::fs::File::from_std(std_file);
             let mut reader = BufReader::with_capacity(64 * 1024, file);
             let mut buffer = String::new();
             let mut line = Vec::new();
@@ -108,9 +168,25 @@ impl DbmngCore {
                     break;
                 }
 
-                line.clear();
-                let bytes_read = match reader.read_until(b'\n', &mut line) {
-                    Ok(n) => n,
+                let bytes_read = match read_bounded_bytes_line(
+                    &mut reader,
+                    &mut line,
+                    max_statement_bytes,
+                )
+                .await
+                {
+                    Ok(Some(n)) => n,
+                    Ok(None) => {
+                        let _ = tx
+                            .send(ExecutionEvent::Query(QueryEvent::Error(DbError::Internal(
+                                format!(
+                                    "Statement exceeds maximum allowed size ({max_statement_bytes} bytes)"
+                                ),
+                            ))))
+                            .await;
+                        failed = true;
+                        break;
+                    }
                     Err(e) => {
                         let _ = tx
                             .send(ExecutionEvent::Query(QueryEvent::Error(DbError::Internal(
@@ -125,6 +201,17 @@ impl DbmngCore {
                 let eof = bytes_read == 0;
                 let text = String::from_utf8_lossy(&line);
                 if !eof {
+                    if buffer.len().saturating_add(text.len()) > max_statement_bytes {
+                        let _ = tx
+                            .send(ExecutionEvent::Query(QueryEvent::Error(DbError::Internal(
+                                format!(
+                                    "Statement exceeds maximum allowed size ({max_statement_bytes} bytes)"
+                                ),
+                            ))))
+                            .await;
+                        failed = true;
+                        break;
+                    }
                     buffer.push_str(&text);
                 }
 
@@ -494,5 +581,58 @@ mod tests {
         let tables = core.list_tables(sid, "main", "main", true).await.unwrap();
         let _ = std::fs::remove_file(&sql_path);
         assert!(!tables.iter().any(|t| t.name == "should_not_exist"));
+    }
+
+    #[tokio::test]
+    async fn execute_file_rejects_oversized_statement_and_rolls_back() {
+        let core = DbmngCore::open_in_memory().unwrap();
+        let sid = core
+            .open_session(ConnectionRef::parse(":memory:"), None)
+            .await
+            .unwrap();
+        let session = core.session_handle(sid).unwrap();
+
+        let sql_path = std::env::temp_dir().join(format!("dbmng_oversized_{}.sql", Uuid::new_v4()));
+        let huge_val = "x".repeat(600);
+        std::fs::write(
+            &sql_path,
+            format!("CREATE TABLE rolled_back (v TEXT);\nINSERT INTO rolled_back VALUES ('{huge_val}');\n"),
+        )
+        .unwrap();
+
+        let mut stream = core
+            .execute_file_on_session_with_limit(
+                session,
+                Some(sid),
+                None,
+                &sql_path,
+                ExecutionOptions::default(),
+                true,
+                None,
+                512,
+            )
+            .unwrap();
+
+        let mut saw_size_error = false;
+        let mut saw_completed = false;
+        while let Some(ev) = stream.events.recv().await {
+            match ev {
+                ExecutionEvent::Query(QueryEvent::Error(e)) => {
+                    if e.to_string().contains("maximum allowed size") {
+                        saw_size_error = true;
+                    }
+                }
+                ExecutionEvent::ScriptCompleted { .. } => {
+                    saw_completed = true;
+                }
+                _ => {}
+            }
+        }
+        let tables = core.list_tables(sid, "main", "main", true).await.unwrap();
+        let _ = std::fs::remove_file(&sql_path);
+
+        assert!(saw_size_error, "expected oversized statement error");
+        assert!(saw_completed, "expected ScriptCompleted event");
+        assert!(!tables.iter().any(|t| t.name == "rolled_back"));
     }
 }

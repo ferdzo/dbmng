@@ -101,6 +101,17 @@ pub fn default_data_dir() -> PathBuf {
         .join("dbmng")
 }
 
+/// Ensure a directory exists with owner-only (`0700`) permissions on Unix.
+pub(crate) fn ensure_private_dir(dir: &Path) -> Result<(), StorageError> {
+    fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
 /// SQLite-backed local persistence for connections, queries, history, preferences, and workspace state.
 pub struct LocalStore {
     conn: Connection,
@@ -109,7 +120,7 @@ pub struct LocalStore {
 impl LocalStore {
     pub fn open_default() -> Result<Self, StorageError> {
         let dir = default_data_dir();
-        fs::create_dir_all(&dir)?;
+        ensure_private_dir(&dir)?;
         Self::open(&dir.join("dbmng.db"))
     }
 
@@ -557,5 +568,17 @@ mod tests {
         assert_eq!(loaded.len(), 2);
         assert!(loaded.iter().any(|c| c.id == a.id));
         assert!(loaded.iter().any(|c| c.id == b.id));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_private_dir_sets_0700_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("dbmng_private_dir_{}", Uuid::new_v4()));
+        ensure_private_dir(&dir).unwrap();
+        let mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(mode, 0o700);
     }
 }

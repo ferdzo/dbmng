@@ -314,10 +314,19 @@ pub struct ConnectionExportBundle {
     pub version: u32,
     pub connections: Vec<ConnectionConfig>,
 }
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct ConnectionCredentials {
     pub password: Option<String>,
     pub ssh_secret: Option<String>,
+}
+
+impl std::fmt::Debug for ConnectionCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectionCredentials")
+            .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
+            .field("ssh_secret", &self.ssh_secret.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
 }
 
 impl ConnectionCredentials {
@@ -392,5 +401,22 @@ mod tests {
             Some("app".into()),
         );
         assert_eq!(standard.summary(), "reader@db.internal:5432/app");
+    }
+
+    #[test]
+    fn credentials_debug_redacts_secrets() {
+        let creds = ConnectionCredentials {
+            password: Some("super-secret-db-pass".into()),
+            ssh_secret: Some("private-key-material".into()),
+        };
+        let rendered = format!("{creds:?}");
+        assert!(!rendered.contains("super-secret-db-pass"));
+        assert!(!rendered.contains("private-key-material"));
+        assert!(rendered.contains("[REDACTED]"));
+
+        let empty = ConnectionCredentials::default();
+        let empty_rendered = format!("{empty:?}");
+        assert!(empty_rendered.contains("password: None"));
+        assert!(empty_rendered.contains("ssh_secret: None"));
     }
 }
