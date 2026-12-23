@@ -345,3 +345,60 @@ pub(super) struct LiveConnection {
     pub(super) session_info: Option<SessionInfo>,
     pub(super) catalog: CatalogCache,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{LoadedSqlFile, read_sql_file_safe};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_sql_path(name: &str) -> PathBuf {
+        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "dbmng-state-test-{name}-{}-{id}.sql",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn read_sql_file_safe_handles_full_large_long_line_and_missing() {
+        let small_path = temp_sql_path("small");
+        std::fs::write(&small_path, "SELECT 1;\n").unwrap();
+        match read_sql_file_safe(&small_path).unwrap() {
+            LoadedSqlFile::Full { content, size, .. } => {
+                assert_eq!(content, "SELECT 1;\n");
+                assert_eq!(size, 10);
+            }
+            LoadedSqlFile::LargePreview { .. } => panic!("expected Full"),
+        }
+        let _ = std::fs::remove_file(&small_path);
+
+        let big_path = temp_sql_path("big");
+        let big_content = "SELECT 1;\n".repeat(30_000); // > 256 KB
+        std::fs::write(&big_path, &big_content).unwrap();
+        match read_sql_file_safe(&big_path).unwrap() {
+            LoadedSqlFile::LargePreview { preview, size, .. } => {
+                assert_eq!(size as usize, big_content.len());
+                assert!(preview.contains("Run Full File"));
+            }
+            LoadedSqlFile::Full { .. } => panic!("expected LargePreview for >256KB file"),
+        }
+        let _ = std::fs::remove_file(&big_path);
+
+        let long_line_path = temp_sql_path("long-line");
+        let long_line = format!("SELECT '{}';\n", "a".repeat(20_000));
+        std::fs::write(&long_line_path, &long_line).unwrap();
+        match read_sql_file_safe(&long_line_path).unwrap() {
+            LoadedSqlFile::LargePreview { preview, .. } => {
+                assert!(preview.contains("line truncated in preview"));
+            }
+            LoadedSqlFile::Full { .. } => panic!("expected LargePreview for >16KB line"),
+        }
+        let _ = std::fs::remove_file(&long_line_path);
+
+        let missing = temp_sql_path("does-not-exist");
+        assert!(read_sql_file_safe(&missing).is_err());
+    }
+}

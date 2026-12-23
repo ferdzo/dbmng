@@ -652,4 +652,44 @@ mod tests {
         );
         server.await.unwrap();
     }
+
+    #[test]
+    fn build_pg_config_maps_fields_override_timeout_and_ssl_mode() {
+        let mut cfg = ConnectionConfig::new(
+            "PG Test",
+            DatabaseEngine::Postgres,
+            "pg.internal",
+            5433,
+            "bob",
+            Some("main_db".into()),
+        );
+        cfg.connect_timeout_secs = 0; // should clamp to >= 1s
+        let creds = ConnectionCredentials {
+            password: Some("pw".into()),
+            ..Default::default()
+        };
+
+        let pg = PostgresProvider::build_pg_config(&cfg, &creds, None);
+        assert_eq!(pg.get_hosts().len(), 1);
+        assert_eq!(pg.get_ports(), &[5433]);
+        assert_eq!(pg.get_user(), Some("bob"));
+        assert_eq!(pg.get_dbname(), Some("main_db"));
+        assert_eq!(pg.get_application_name(), Some("dbmng"));
+        assert_eq!(pg.get_connect_timeout(), Some(&Duration::from_secs(1)));
+
+        let overridden = PostgresProvider::build_pg_config(&cfg, &creds, Some("other_db"));
+        assert_eq!(overridden.get_dbname(), Some("other_db"));
+
+        for (mode, expected) in [
+            (TlsMode::Disable, SslMode::Disable),
+            (TlsMode::Prefer, SslMode::Prefer),
+            (TlsMode::Require, SslMode::Require),
+            (TlsMode::VerifyCa, SslMode::Require),
+            (TlsMode::VerifyFull, SslMode::Require),
+        ] {
+            cfg.tls.mode = mode;
+            let built = PostgresProvider::build_pg_config(&cfg, &creds, None);
+            assert_eq!(built.get_ssl_mode(), expected, "mode {mode:?}");
+        }
+    }
 }

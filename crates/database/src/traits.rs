@@ -266,3 +266,234 @@ impl DatabaseSession for DelegatingSession {
         self.inner.close().await
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    struct MockSession {
+        calls: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl MockSession {
+        fn new() -> (Self, Arc<Mutex<Vec<String>>>) {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            (
+                Self {
+                    calls: Arc::clone(&calls),
+                },
+                calls,
+            )
+        }
+
+        fn record(&self, name: &str) {
+            self.calls.lock().unwrap().push(name.to_string());
+        }
+    }
+
+    #[async_trait]
+    impl CatalogProvider for MockSession {
+        async fn list_databases(&self) -> DbResult<Vec<DatabaseInfo>> {
+            self.record("list_databases");
+            Ok(vec![])
+        }
+
+        async fn list_namespaces(&self, database: &str) -> DbResult<Vec<NamespaceInfo>> {
+            self.record(&format!("list_namespaces:{database}"));
+            Ok(vec![])
+        }
+
+        async fn list_tables(&self, database: &str, namespace: &str) -> DbResult<Vec<TableInfo>> {
+            self.record(&format!("list_tables:{database}.{namespace}"));
+            Ok(vec![])
+        }
+
+        async fn list_routines(
+            &self,
+            database: &str,
+            namespace: &str,
+        ) -> DbResult<Vec<RoutineInfo>> {
+            self.record(&format!("list_routines:{database}.{namespace}"));
+            Ok(vec![])
+        }
+
+        async fn get_table_details(
+            &self,
+            database: &str,
+            namespace: &str,
+            table: &str,
+        ) -> DbResult<TableDetails> {
+            self.record(&format!("get_table_details:{database}.{namespace}.{table}"));
+            Ok(TableDetails::default())
+        }
+    }
+
+    #[async_trait]
+    impl DatabaseSession for MockSession {
+        fn engine(&self) -> DatabaseEngine {
+            DatabaseEngine::Postgres
+        }
+
+        fn capabilities(&self) -> DatabaseCapabilities {
+            DatabaseCapabilities::postgres()
+        }
+
+        async fn session_info(&self) -> DbResult<SessionInfo> {
+            self.record("session_info");
+            Ok(SessionInfo {
+                server_version: "mock".into(),
+                current_database: None,
+                current_namespace: None,
+                transaction_state: crate::TransactionState::Idle,
+                backend_pid: None,
+            })
+        }
+
+        async fn ping(&self) -> DbResult<()> {
+            self.record("ping");
+            Ok(())
+        }
+
+        async fn execute_query(
+            &self,
+            sql: &str,
+            _options: QueryOptions,
+        ) -> DbResult<QueryExecutionHandle> {
+            self.record(&format!("execute_query:{sql}"));
+            let (_tx, rx) = mpsc::channel(1);
+            Ok(QueryExecutionHandle {
+                events: rx,
+                canceller: None,
+            })
+        }
+
+        async fn begin_transaction(&self) -> DbResult<()> {
+            self.record("begin_transaction");
+            Ok(())
+        }
+
+        async fn commit_transaction(&self) -> DbResult<()> {
+            self.record("commit_transaction");
+            Ok(())
+        }
+
+        async fn rollback_transaction(&self) -> DbResult<()> {
+            self.record("rollback_transaction");
+            Ok(())
+        }
+
+        async fn switch_namespace(&self, namespace: &str) -> DbResult<()> {
+            self.record(&format!("switch_namespace:{namespace}"));
+            Ok(())
+        }
+
+        async fn close(&self) -> DbResult<()> {
+            self.record("close");
+            Ok(())
+        }
+    }
+
+    struct StubProvider(DatabaseEngine);
+
+    #[async_trait]
+    impl DatabaseProvider for StubProvider {
+        fn engine(&self) -> DatabaseEngine {
+            self.0
+        }
+
+        fn descriptor(&self) -> ProviderDescriptor {
+            self.0.descriptor()
+        }
+
+        async fn test_connection(
+            &self,
+            _config: &ConnectionConfig,
+            _credentials: &ConnectionCredentials,
+        ) -> DbResult<String> {
+            Ok("ok".into())
+        }
+
+        async fn connect(
+            &self,
+            _config: &ConnectionConfig,
+            _credentials: &ConnectionCredentials,
+        ) -> DbResult<Arc<dyn DatabaseSession>> {
+            let (s, _) = MockSession::new();
+            Ok(Arc::new(s))
+        }
+    }
+
+    #[tokio::test]
+    async fn delegating_session_overrides_metadata_and_forwards_all_calls() {
+        let (mock, calls) = MockSession::new();
+        let delegating = DelegatingSession::new(
+            DatabaseEngine::CockroachDb,
+            DatabaseCapabilities::cockroachdb(),
+            Arc::new(mock),
+        );
+
+        assert_eq!(delegating.engine(), DatabaseEngine::CockroachDb);
+        assert_eq!(
+            delegating.capabilities(),
+            DatabaseCapabilities::cockroachdb()
+        );
+
+        delegating.list_databases().await.unwrap();
+        delegating.list_namespaces("db").await.unwrap();
+        delegating.list_tables("db", "ns").await.unwrap();
+        delegating.list_routines("db", "ns").await.unwrap();
+        delegating.get_table_details("db", "ns", "t").await.unwrap();
+        delegating.session_info().await.unwrap();
+        delegating.ping().await.unwrap();
+        delegating
+            .execute_query("SELECT 1", QueryOptions::default())
+            .await
+            .unwrap();
+        delegating.begin_transaction().await.unwrap();
+        delegating.commit_transaction().await.unwrap();
+        delegating.rollback_transaction().await.unwrap();
+        delegating.switch_namespace("alt").await.unwrap();
+        delegating.close().await.unwrap();
+
+        let recorded = calls.lock().unwrap().clone();
+        assert_eq!(
+            recorded,
+            vec![
+                "list_databases",
+                "list_namespaces:db",
+                "list_tables:db.ns",
+                "list_routines:db.ns",
+                "get_table_details:db.ns.t",
+                "session_info",
+                "ping",
+                "execute_query:SELECT 1",
+                "begin_transaction",
+                "commit_transaction",
+                "rollback_transaction",
+                "switch_namespace:alt",
+                "close",
+            ]
+        );
+    }
+
+    #[test]
+    fn provider_registry_preserves_order_and_resolves_engines() {
+        let mut reg = ProviderRegistry::new();
+        reg.register(Arc::new(StubProvider(DatabaseEngine::Sqlite)));
+        reg.register(Arc::new(StubProvider(DatabaseEngine::Postgres)));
+        // Re-registering does not duplicate in order list.
+        reg.register(Arc::new(StubProvider(DatabaseEngine::Sqlite)));
+
+        assert_eq!(
+            reg.supported_engines(),
+            vec![DatabaseEngine::Sqlite, DatabaseEngine::Postgres]
+        );
+        assert!(reg.get(DatabaseEngine::Sqlite).is_ok());
+        assert!(reg.get(DatabaseEngine::Postgres).is_ok());
+        assert!(matches!(
+            reg.get(DatabaseEngine::Oracle),
+            Err(DbError::Unsupported(_))
+        ));
+    }
+}

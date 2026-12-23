@@ -104,3 +104,55 @@ pub fn print_table(headers: &[String], rows: &[Vec<String>]) {
     }
     let _ = out.flush();
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dbmng_database::ColumnMeta;
+
+    #[test]
+    fn output_format_parse_accepts_known_names_and_rejects_unknown() {
+        assert_eq!(OutputFormat::parse("table"), Ok(OutputFormat::Table));
+        assert_eq!(OutputFormat::parse("CSV"), Ok(OutputFormat::Csv));
+        assert_eq!(OutputFormat::parse("  json "), Ok(OutputFormat::Json));
+        assert_eq!(OutputFormat::parse("jsonl"), Ok(OutputFormat::Jsonl));
+        assert_eq!(OutputFormat::parse("ndjson"), Ok(OutputFormat::Jsonl));
+        assert!(OutputFormat::parse("yaml").is_err());
+    }
+
+    #[test]
+    fn cli_and_csv_value_formatters_handle_null_and_formulas() {
+        assert_eq!(format_cli_value(&DbValue::Null), "NULL");
+        assert_eq!(format_cli_value(&DbValue::Int64(42)), "42");
+        assert_eq!(format_cli_value(&DbValue::Text("hello".into())), "hello");
+
+        assert_eq!(format_csv_header("=SUM(A1)"), "'=SUM(A1)");
+        assert_eq!(format_csv_header("name"), "name");
+        assert_eq!(
+            format_csv_value(&DbValue::Text("+cmd|' /C calc'!A0".into())),
+            "'+cmd|' /C calc'!A0"
+        );
+        assert_eq!(format_csv_value(&DbValue::Null), "");
+    }
+
+    #[test]
+    fn row_to_json_maps_columns_and_pads_missing_cells_with_null() {
+        let cols = vec![
+            ColumnMeta {
+                name: "id".into(),
+                native_type: "INTEGER".into(),
+                nullable: Some(false),
+                ordinal: 0,
+            },
+            ColumnMeta {
+                name: "name".into(),
+                native_type: "TEXT".into(),
+                nullable: Some(true),
+                ordinal: 1,
+            },
+        ];
+        let row = vec![DbValue::Int64(7)];
+        let json = row_to_json(&cols, &row);
+        assert_eq!(json, serde_json::json!({ "id": 7, "name": null }));
+    }
+}

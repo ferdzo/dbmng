@@ -8,3 +8,6 @@ license.workspace = true
 dbmng-database.workspace = true
 dbmng-mysql.workspace = true
 async-trait.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

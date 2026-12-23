@@ -163,3 +163,79 @@ pub fn build_rustls_connector(tls: &TlsConfig) -> DbResult<MakeRustlsConnect> {
 
     Ok(MakeRustlsConnect::new(client_config))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_rustls_connector_handles_modes_and_invalid_paths() {
+        let disable = TlsConfig {
+            mode: TlsMode::Disable,
+            ..Default::default()
+        };
+        assert!(matches!(
+            build_rustls_connector(&disable),
+            Err(DbError::TlsError(_))
+        ));
+
+        for mode in [
+            TlsMode::Prefer,
+            TlsMode::Require,
+            TlsMode::VerifyCa,
+            TlsMode::VerifyFull,
+        ] {
+            let tls = TlsConfig {
+                mode,
+                ..Default::default()
+            };
+            assert!(
+                build_rustls_connector(&tls).is_ok(),
+                "expected connector for {mode:?}"
+            );
+        }
+
+        let cert_only = TlsConfig {
+            mode: TlsMode::VerifyFull,
+            client_cert_path: Some("/nonexistent/client.pem".into()),
+            client_key_path: None,
+            ..Default::default()
+        };
+        assert!(matches!(
+            build_rustls_connector(&cert_only),
+            Err(DbError::TlsError(_))
+        ));
+
+        let key_only = TlsConfig {
+            mode: TlsMode::VerifyFull,
+            client_cert_path: None,
+            client_key_path: Some("/nonexistent/client.key".into()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            build_rustls_connector(&key_only),
+            Err(DbError::TlsError(_))
+        ));
+
+        let missing_ca = TlsConfig {
+            mode: TlsMode::VerifyFull,
+            ca_cert_path: Some("/nonexistent/ca.pem".into()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            build_rustls_connector(&missing_ca),
+            Err(DbError::TlsError(_))
+        ));
+
+        let missing_client_cert = TlsConfig {
+            mode: TlsMode::VerifyFull,
+            client_cert_path: Some("/nonexistent/client.pem".into()),
+            client_key_path: Some("/nonexistent/client.key".into()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            build_rustls_connector(&missing_client_cert),
+            Err(DbError::TlsError(_))
+        ));
+    }
+}

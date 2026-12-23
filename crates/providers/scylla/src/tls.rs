@@ -179,3 +179,49 @@ impl ServerCertVerifier for NoCertificateVerification {
         ]
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_tls_context_handles_modes_and_invalid_paths() {
+        let disable = TlsConfig {
+            mode: TlsMode::Disable,
+            ..Default::default()
+        };
+        assert!(build_tls_context(&disable).unwrap().is_none());
+
+        for mode in [TlsMode::Prefer, TlsMode::Require, TlsMode::VerifyFull] {
+            let tls = TlsConfig {
+                mode,
+                ..Default::default()
+            };
+            assert!(
+                build_tls_context(&tls).unwrap().is_some(),
+                "expected TlsContext for {mode:?}"
+            );
+        }
+
+        let half_mtls = TlsConfig {
+            mode: TlsMode::VerifyFull,
+            client_cert_path: Some("/nonexistent/client.pem".into()),
+            client_key_path: None,
+            ..Default::default()
+        };
+        assert!(matches!(
+            build_tls_context(&half_mtls),
+            Err(DbError::TlsError(_))
+        ));
+
+        let missing_ca = TlsConfig {
+            mode: TlsMode::VerifyFull,
+            ca_cert_path: Some("/nonexistent/ca.pem".into()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            build_tls_context(&missing_ca),
+            Err(DbError::ConnectionFailed(_))
+        ));
+    }
+}

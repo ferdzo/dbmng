@@ -44,8 +44,12 @@ impl QueryCanceller for MySqlCanceller {
     }
 }
 
+fn should_clear_catalog_on_error(err: &DbError) -> bool {
+    !matches!(err, DbError::QueryError(_))
+}
+
 fn clear_catalog_on_error(guard: &mut Option<Conn>, err: &DbError) {
-    if !matches!(err, DbError::QueryError(_)) {
+    if should_clear_catalog_on_error(err) {
         *guard = None;
     }
 }
@@ -467,5 +471,82 @@ impl DatabaseProvider for MySqlProvider {
             connection_id,
             tx_state: Arc::new(RwLock::new(TransactionState::Idle)),
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_opts_maps_fields_and_tls_modes() {
+        let make_cfg = |mode: TlsMode, db: Option<&str>, ca: Option<&str>| {
+            let mut cfg = ConnectionConfig::new(
+                "MySQL Test",
+                DatabaseEngine::MySql,
+                "db.internal",
+                3307,
+                "alice",
+                db.map(str::to_string),
+            );
+            cfg.tls.mode = mode;
+            cfg.tls.ca_cert_path = ca.map(str::to_string);
+            cfg
+        };
+        let creds = ConnectionCredentials {
+            password: Some("s3cr3t".into()),
+            ..Default::default()
+        };
+
+        let disable =
+            MySqlProvider::build_opts(&make_cfg(TlsMode::Disable, Some("app"), None), &creds);
+        assert_eq!(disable.ip_or_hostname(), "db.internal");
+        assert_eq!(disable.tcp_port(), 3307);
+        assert_eq!(disable.user(), Some("alice"));
+        assert_eq!(disable.pass(), Some("s3cr3t"));
+        assert_eq!(disable.db_name(), Some("app"));
+        assert!(disable.ssl_opts().is_none());
+
+        let empty_db =
+            MySqlProvider::build_opts(&make_cfg(TlsMode::Disable, Some(""), None), &creds);
+        assert_eq!(empty_db.db_name(), None);
+
+        for mode in [TlsMode::Prefer, TlsMode::Require] {
+            let opts = MySqlProvider::build_opts(&make_cfg(mode, None, None), &creds);
+            let ssl = opts.ssl_opts().expect("ssl_opts expected");
+            assert!(ssl.accept_invalid_certs());
+            assert!(ssl.skip_domain_validation());
+        }
+
+        let verify_ca = MySqlProvider::build_opts(
+            &make_cfg(TlsMode::VerifyCa, None, Some("/etc/ssl/ca.pem")),
+            &creds,
+        );
+        let ssl_ca = verify_ca.ssl_opts().expect("ssl_opts expected");
+        assert!(!ssl_ca.accept_invalid_certs());
+        assert!(ssl_ca.skip_domain_validation());
+        assert_eq!(ssl_ca.root_certs().len(), 1);
+
+        let verify_full = MySqlProvider::build_opts(
+            &make_cfg(TlsMode::VerifyFull, None, Some("/etc/ssl/ca.pem")),
+            &creds,
+        );
+        let ssl_full = verify_full.ssl_opts().expect("ssl_opts expected");
+        assert!(!ssl_full.accept_invalid_certs());
+        assert!(!ssl_full.skip_domain_validation());
+        assert_eq!(ssl_full.root_certs().len(), 1);
+    }
+
+    #[test]
+    fn clear_catalog_on_error_only_drops_on_non_query_errors() {
+        assert!(should_clear_catalog_on_error(&DbError::ConnectionLost(
+            "dropped".into()
+        )));
+        assert!(should_clear_catalog_on_error(&DbError::Timeout(
+            "timed out".into()
+        )));
+        assert!(!should_clear_catalog_on_error(&DbError::query_message(
+            "bad SQL"
+        )));
     }
 }
