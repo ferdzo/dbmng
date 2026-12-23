@@ -547,4 +547,60 @@ mod tests {
         assert_eq!(out, "a🚀…");
         assert!(!out.contains('\u{FFFD}'));
     }
+
+    #[test]
+    fn format_inline_cell_handles_null_newlines_truncation_json_and_bytes() {
+        use super::format_inline_cell;
+        use dbmng_database::DbValue;
+
+        assert_eq!(format_inline_cell(&DbValue::Null, 20), "NULL");
+        assert_eq!(
+            format_inline_cell(&DbValue::Text("a\r\nb\nc".into()), 20),
+            "a ↵ b ↵ c"
+        );
+        assert_eq!(
+            format_inline_cell(&DbValue::Text("abcdefghij".into()), 5),
+            "abcde…"
+        );
+        assert_eq!(
+            format_inline_cell(&DbValue::Json(serde_json::json!({"k": 1})), 20),
+            "{\"k\":1}"
+        );
+        assert_eq!(
+            format_inline_cell(
+                &DbValue::Json(serde_json::json!({"long_key": "long_value"})),
+                8
+            ),
+            "{\"long_k…"
+        );
+        assert_eq!(
+            format_inline_cell(&DbValue::Bytes(vec![0xDE, 0xAD, 0xBE, 0xEF]), 40),
+            "0xDEADBEEF"
+        );
+        let big = vec![0xAAu8; 40];
+        let rendered = format_inline_cell(&DbValue::Bytes(big), 120);
+        assert!(rendered.starts_with("0x"));
+        assert!(rendered.ends_with("… (40 B)"), "got: {rendered}");
+        assert_eq!(format_inline_cell(&DbValue::Int64(42), 20), "42");
+        assert_eq!(format_inline_cell(&DbValue::Bool(true), 20), "true");
+    }
+
+    #[test]
+    fn try_pretty_json_formats_json_values_and_rejects_plain_text() {
+        use super::try_pretty_json;
+        use dbmng_database::DbValue;
+
+        let pretty_val = try_pretty_json(&DbValue::Json(serde_json::json!({"a": 1}))).unwrap();
+        assert!(pretty_val.contains("\n  \"a\": 1\n"));
+
+        let pretty_obj = try_pretty_json(&DbValue::Text(" {\"b\": 2} ".into())).unwrap();
+        assert!(pretty_obj.contains("\"b\": 2"));
+
+        let pretty_arr = try_pretty_json(&DbValue::Text("[1,2]".into())).unwrap();
+        assert!(pretty_arr.contains("[\n  1,\n  2\n]"));
+
+        assert!(try_pretty_json(&DbValue::Text("{invalid}".into())).is_none());
+        assert!(try_pretty_json(&DbValue::Text("hello world".into())).is_none());
+        assert!(try_pretty_json(&DbValue::Int64(123)).is_none());
+    }
 }

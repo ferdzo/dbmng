@@ -557,13 +557,12 @@ impl DatabaseSession for RedisSession {
     }
 }
 
-/// Open an isolated `MultiplexedConnection` pinned to `db_index` using structured
-/// `ConnectionInfo` (no URL-string injection) and honoring `TlsMode` + custom certs.
-async fn open_db_connection(
+/// Build structured `redis::ConnectionInfo` (no URL-string injection) honoring `TlsMode`.
+fn build_connection_info(
     config: &ConnectionConfig,
     creds: &ConnectionCredentials,
     db_index: u16,
-) -> DbResult<MultiplexedConnection> {
+) -> (String, u16, ConnectionInfo) {
     let host = if config.host.trim().is_empty() {
         "127.0.0.1".to_string()
     } else {
@@ -598,6 +597,17 @@ async fn open_db_connection(
             protocol: ProtocolVersion::RESP2,
         },
     };
+    (host, port, info)
+}
+
+/// Open an isolated `MultiplexedConnection` pinned to `db_index` using structured
+/// `ConnectionInfo` (no URL-string injection) and honoring `TlsMode` + custom certs.
+async fn open_db_connection(
+    config: &ConnectionConfig,
+    creds: &ConnectionCredentials,
+    db_index: u16,
+) -> DbResult<MultiplexedConnection> {
+    let (host, port, info) = build_connection_info(config, creds, db_index);
 
     let has_custom_certs = config.tls.ca_cert_path.is_some()
         || (config.tls.client_cert_path.is_some() && config.tls.client_key_path.is_some());
@@ -834,5 +844,76 @@ mod tests {
 
         assert!(normalize_redis_command("# only comments\n  \n", DatabaseEngine::Redis).is_err());
         assert!(normalize_redis_command("GET a\nFLUSHALL", DatabaseEngine::Redis).is_err());
+    }
+
+    #[test]
+    fn parse_db_index_handles_prefixes_and_invalid_values() {
+        assert_eq!(parse_db_index(None), 0);
+        assert_eq!(parse_db_index(Some("")), 0);
+        assert_eq!(parse_db_index(Some("  ")), 0);
+        assert_eq!(parse_db_index(Some("2")), 2);
+        assert_eq!(parse_db_index(Some("db5")), 5);
+        assert_eq!(parse_db_index(Some("DB11")), 11);
+        assert_eq!(parse_db_index(Some("bad")), 0);
+    }
+
+    #[test]
+    fn build_connection_info_maps_defaults_auth_and_tls() {
+        let mut cfg = ConnectionConfig::new("Redis", DatabaseEngine::Redis, "", 0, "  ", None);
+        let creds = ConnectionCredentials {
+            password: Some(String::new()),
+            ..Default::default()
+        };
+
+        let (host, port, info) = build_connection_info(&cfg, &creds, 3);
+        assert_eq!(host, "127.0.0.1");
+        assert_eq!(port, 6379);
+        assert_eq!(info.redis.db, 3);
+        assert_eq!(info.redis.username, None);
+        assert_eq!(info.redis.password, None);
+        assert!(matches!(
+            info.addr,
+            ConnectionAddr::Tcp(ref h, 6379) if h == "127.0.0.1"
+        ));
+
+        cfg.host = " redis.internal ".into();
+        cfg.port = 6380;
+        cfg.username = " app ".into();
+        cfg.tls.mode = TlsMode::Require;
+        let creds_auth = ConnectionCredentials {
+            password: Some("secret".into()),
+            ..Default::default()
+        };
+        let (_, _, tls_insecure) = build_connection_info(&cfg, &creds_auth, 1);
+        assert_eq!(tls_insecure.redis.username.as_deref(), Some("app"));
+        assert_eq!(tls_insecure.redis.password.as_deref(), Some("secret"));
+        assert!(matches!(
+            tls_insecure.addr,
+            ConnectionAddr::TcpTls {
+                ref host,
+                port: 6380,
+                insecure: true,
+                ..
+            } if host == "redis.internal"
+        ));
+
+        cfg.tls.mode = TlsMode::VerifyFull;
+        let (_, _, tls_verified) = build_connection_info(&cfg, &creds_auth, 1);
+        assert!(matches!(
+            tls_verified.addr,
+            ConnectionAddr::TcpTls {
+                insecure: false,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn escape_redis_glob_escapes_metacharacters() {
+        assert_eq!(
+            escape_redis_glob("user:*?[a]b\\c"),
+            "user:\\*\\?\\[a\\]b\\\\c"
+        );
+        assert_eq!(escape_redis_glob("plain:key"), "plain:key");
     }
 }

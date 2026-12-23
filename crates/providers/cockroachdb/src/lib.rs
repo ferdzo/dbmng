@@ -75,6 +75,10 @@ impl DatabaseProvider for CockroachDbProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dbmng_database::TlsMode;
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
 
     #[test]
     fn cockroachdb_descriptor_and_capabilities() {
@@ -87,5 +91,78 @@ mod tests {
         assert!(!desc.is_file_based);
         assert!(desc.capabilities.supports_transactions);
         assert_eq!(desc.capabilities.identifier_quote, '"');
+    }
+
+    #[test]
+    fn normalize_config_defaults_empty_database_to_defaultdb() {
+        for db in [None, Some(""), Some("   ")] {
+            let cfg = ConnectionConfig::new(
+                "CRDB",
+                DatabaseEngine::CockroachDb,
+                "127.0.0.1",
+                26257,
+                "root",
+                db.map(str::to_string),
+            );
+            assert_eq!(
+                CockroachDbProvider::normalize_config(&cfg)
+                    .database
+                    .as_deref(),
+                Some("defaultdb")
+            );
+        }
+
+        let explicit = ConnectionConfig::new(
+            "CRDB",
+            DatabaseEngine::CockroachDb,
+            "127.0.0.1",
+            26257,
+            "root",
+            Some("analytics".into()),
+        );
+        assert_eq!(
+            CockroachDbProvider::normalize_config(&explicit)
+                .database
+                .as_deref(),
+            Some("analytics")
+        );
+    }
+
+    #[tokio::test]
+    async fn tls_require_rejects_server_declining_ssl() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut req = [0u8; 8];
+            sock.read_exact(&mut req).await.unwrap();
+            assert_eq!(req, [0, 0, 0, 8, 0x04, 0xd2, 0x16, 0x2f]);
+            sock.write_all(b"N").await.unwrap();
+            let mut extra = [0u8; 1];
+            let n = tokio::time::timeout(Duration::from_millis(250), sock.read(&mut extra))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or(0);
+            assert_eq!(n, 0, "must not fall back to plaintext after TLS refusal");
+        });
+
+        let mut cfg = ConnectionConfig::new(
+            "TLS Mock CRDB",
+            DatabaseEngine::CockroachDb,
+            "127.0.0.1",
+            addr.port(),
+            "root",
+            None,
+        );
+        cfg.tls.mode = TlsMode::Require;
+        cfg.connect_timeout_secs = 2;
+
+        let res = CockroachDbProvider::new()
+            .connect(&cfg, &ConnectionCredentials::default())
+            .await;
+        assert!(res.is_err());
+        server.await.unwrap();
     }
 }

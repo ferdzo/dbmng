@@ -59,6 +59,7 @@ impl DatabaseProvider for TiDbProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::net::TcpListener;
 
     #[test]
     fn tidb_descriptor_and_capabilities() {
@@ -69,7 +70,39 @@ mod tests {
         assert_eq!(desc.default_port, 4000);
         assert_eq!(desc.default_username, "root");
         assert!(!desc.is_file_based);
+        assert!(!desc.capabilities.supports_returning);
         assert!(desc.capabilities.supports_transactions);
         assert_eq!(desc.capabilities.identifier_quote, '`');
+    }
+
+    #[tokio::test]
+    async fn connect_and_test_return_error_on_closed_port() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        let mut cfg = ConnectionConfig::new(
+            "Closed TiDB",
+            DatabaseEngine::TiDb,
+            "127.0.0.1",
+            port,
+            "root",
+            None,
+        );
+        cfg.connect_timeout_secs = 2;
+
+        let provider = TiDbProvider::new();
+        assert!(
+            provider
+                .test_connection(&cfg, &ConnectionCredentials::default())
+                .await
+                .is_err()
+        );
+        assert!(
+            provider
+                .connect(&cfg, &ConnectionCredentials::default())
+                .await
+                .is_err()
+        );
     }
 }
