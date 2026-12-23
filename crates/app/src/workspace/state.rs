@@ -204,37 +204,51 @@ pub(super) struct ActiveStatementDecorator {
 
 impl LineDecorationProvider for ActiveStatementDecorator {
     fn line_decorations(&self, rows: std::ops::Range<usize>, cx: &App) -> Vec<LineDecoration> {
-        let Ok(Some((sql, cursor))) = self.editor.read_with(cx, |e, _| {
+        let engine = self.completion_state.engine();
+        let Ok(Some((start_row, end_row, has_error))) = self.editor.read_with(cx, |e, _| {
             // Zero-allocation fast path: never materialize a multi-hundred-KB Rope on every frame.
             if e.text().len() > LARGE_SQL_THRESHOLD {
                 return None;
             }
-            Some((e.value().to_string(), e.cursor()))
+            let sql = e.value().to_string();
+            if sql.trim().is_empty() {
+                return None;
+            }
+            let cursor = e.cursor();
+            let stmt = statement_at_cursor(&sql, cursor, engine)?;
+            let bytes = sql.as_bytes();
+            let start_byte = stmt.range.start.min(bytes.len());
+            let end_byte = stmt.range.end.min(bytes.len());
+            let trimmed_end = if end_byte > start_byte && bytes[end_byte - 1] == b'\n' {
+                end_byte - 1
+            } else {
+                end_byte
+            };
+            let start_row = bytes[..start_byte].iter().filter(|&&b| b == b'\n').count();
+            let end_row = bytes[..trimmed_end].iter().filter(|&&b| b == b'\n').count();
+            let has_error = e.diagnostics().is_some_and(|ds| {
+                ds.range(start_byte..end_byte.max(start_byte + 1))
+                    .next()
+                    .is_some()
+            });
+            Some((start_row, end_row, has_error))
         }) else {
             return Vec::new();
         };
-        if sql.trim().is_empty() {
-            return Vec::new();
-        }
-        let engine = self.completion_state.engine();
-        let Some(stmt) = statement_at_cursor(&sql, cursor, engine) else {
-            return Vec::new();
-        };
 
-        let bytes = sql.as_bytes();
-        let start_byte = stmt.range.start.min(bytes.len());
-        let end_byte = stmt.range.end.min(bytes.len());
-        let trimmed_end = if end_byte > start_byte && bytes[end_byte - 1] == b'\n' {
-            end_byte - 1
+        let (bg, icon, icon_color) = if has_error {
+            (
+                cx.theme().danger.opacity(0.10),
+                IconName::CircleAlert,
+                cx.theme().danger,
+            )
         } else {
-            end_byte
+            (
+                cx.theme().selection.opacity(0.32),
+                IconName::Play,
+                cx.theme().success,
+            )
         };
-
-        let start_row = bytes[..start_byte].iter().filter(|&&b| b == b'\n').count();
-        let end_row = bytes[..trimmed_end].iter().filter(|&&b| b == b'\n').count();
-
-        let bg = cx.theme().selection.opacity(0.32);
-        let play_color = cx.theme().success;
         let vis_start = rows.start.max(start_row);
         let vis_end = rows.end.min(end_row + 1);
         if vis_start >= vis_end {
@@ -245,7 +259,7 @@ impl LineDecorationProvider for ActiveStatementDecorator {
             .map(|row| {
                 let mut deco = LineDecoration::new(row).with_background(bg);
                 if row == start_row {
-                    deco = deco.with_gutter_icon(IconName::Play.path(), play_color);
+                    deco = deco.with_gutter_icon(icon.path(), icon_color);
                 }
                 deco
             })

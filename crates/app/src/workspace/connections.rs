@@ -229,6 +229,7 @@ impl DbmngWorkspace {
             tab.connection_id = Some(conn_id);
         }
         self.sync_completion_state();
+        self.refresh_active_tab_diagnostics(cx);
         self.persist_workspace_state(cx);
         if let Some(cfg) = self.connections.iter().find(|c| c.id == conn_id) {
             let state_hint = if self.live_connections.contains_key(&conn_id) {

@@ -202,9 +202,15 @@ impl DbmngWorkspace {
             _ => (format!("{database} keys"), "SCAN 0 COUNT 100".to_string()),
         };
         self.add_tab(title, cmd.clone(), window, cx);
+        let mut diag_sync = None;
         if let Some(tab) = self.tabs.last_mut() {
             tab.connection_id = Some(conn_id);
-            tab.diagnostics = diagnose(&cmd, engine);
+            let diags = diagnose(&cmd, engine);
+            diag_sync = Some((tab.editor.clone(), diags.clone()));
+            tab.diagnostics = diags;
+        }
+        if let Some((editor, diags)) = diag_sync {
+            super::tabs::sync_editor_diagnostics(&editor, &diags, cx);
         }
         self.sync_completion_state();
         if self.needs_tab_db_switch(conn_id, &database) {
@@ -264,9 +270,15 @@ impl DbmngWorkspace {
             )
         };
         self.add_tab(table, sql.clone(), window, cx);
+        let mut diag_sync = None;
         if let Some(tab) = self.tabs.last_mut() {
             tab.connection_id = Some(conn_id);
-            tab.diagnostics = diagnose(&sql, engine);
+            let diags = diagnose(&sql, engine);
+            diag_sync = Some((tab.editor.clone(), diags.clone()));
+            tab.diagnostics = diags;
+        }
+        if let Some((editor, diags)) = diag_sync {
+            super::tabs::sync_editor_diagnostics(&editor, &diags, cx);
         }
         self.sync_completion_state();
         if self.needs_tab_db_switch(conn_id, &database) {

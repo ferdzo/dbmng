@@ -189,13 +189,51 @@ impl DbmngWorkspace {
             .status_message
             .clone()
             .unwrap_or_else(|| "Ready".to_string());
-        let cursor_pos = self
-            .tabs
-            .get(self.active_tab_idx)
-            .map(|t| t.editor.read(cx).cursor_position());
+        let active_tab = self.tabs.get(self.active_tab_idx);
+        let cursor_pos = active_tab.map(|t| t.editor.read(cx).cursor_position());
         let cursor_text = cursor_pos
             .map(|pos| format!("Ln {}, Col {}", pos.line + 1, pos.character + 1))
             .unwrap_or_default();
+        let (error_count, first_error_summary) = if let Some(tab) = active_tab {
+            let diag_count = tab.diagnostics.len();
+            let exec_error_msg = tab
+                .table
+                .read(cx)
+                .delegate()
+                .buffer
+                .error
+                .as_ref()
+                .map(|e| e.to_string());
+            let count = diag_count + usize::from(exec_error_msg.is_some());
+            let summary = exec_error_msg.or_else(|| {
+                tab.diagnostics
+                    .first()
+                    .map(|d| format!("Ln {}, Col {}: {}", d.line, d.column, d.message))
+            });
+            (count, summary)
+        } else {
+            (0, None)
+        };
+        let error_label = if error_count == 1 {
+            "1 Error".to_string()
+        } else {
+            format!("{error_count} Errors")
+        };
+        let error_tooltip: SharedString = match first_error_summary.as_deref() {
+            Some(summary) => format!("{summary} — Click to open Messages").into(),
+            None => "Click to open Messages".into(),
+        };
+        let show_error_in_status = error_count > 0
+            && first_error_summary.is_some()
+            && self
+                .status_message
+                .as_deref()
+                .is_none_or(|s| s == "Ready");
+        let right_status = if show_error_in_status {
+            first_error_summary.unwrap_or(status)
+        } else {
+            status
+        };
 
         div()
             .h(px(24.0))
@@ -208,11 +246,11 @@ impl DbmngWorkspace {
             .justify_between()
             .gap_4()
             .text_size(px(11.0))
-            // Primary left: connection state + active connection name
+            // Primary left: connection state + active connection name + clickable error counter
             .child(
                 div()
                     .flex_shrink_0()
-                    .max_w(px(280.0))
+                    .max_w(px(380.0))
                     .overflow_hidden()
                     .flex()
                     .items_center()
@@ -254,6 +292,51 @@ impl DbmngWorkspace {
                                 .text_color(p.fg_muted)
                                 .child("Not connected"),
                         )
+                    })
+                    .when(error_count > 0, |el| {
+                        el.child(
+                            div()
+                                .id("status-error-counter")
+                                .flex_shrink_0()
+                                .h(px(18.0))
+                                .px(px(6.0))
+                                .rounded(px(2.0))
+                                .bg(p.error.opacity(0.14))
+                                .border_1()
+                                .border_color(p.error.opacity(0.35))
+                                .hover(|s| s.bg(p.error.opacity(0.22)))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .text_color(p.error)
+                                .font_weight(FontWeight::MEDIUM)
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(error_tooltip.clone()).build(window, cx)
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let on_messages = this
+                                        .tabs
+                                        .get(this.active_tab_idx)
+                                        .is_some_and(|t| t.results_tab == ResultsViewTab::Messages);
+                                    if this.results_open && on_messages {
+                                        this.results_open = false;
+                                    } else {
+                                        this.results_open = true;
+                                        if let Some(tab) = this.tabs.get_mut(this.active_tab_idx) {
+                                            tab.results_tab = ResultsViewTab::Messages;
+                                        }
+                                    }
+                                    this.persist_workspace_state(cx);
+                                    cx.notify();
+                                }))
+                                .child(
+                                    Icon::new(IconName::CircleAlert)
+                                        .size(px(11.5))
+                                        .text_color(p.error),
+                                )
+                                .child(error_label),
+                        )
                     }),
             )
             // Primary right: execution status (truncates cleanly) + active TX badge + cursor
@@ -273,8 +356,12 @@ impl DbmngWorkspace {
                             .overflow_hidden()
                             .truncate()
                             .text_right()
-                            .text_color(p.fg_secondary)
-                            .child(status),
+                            .text_color(if show_error_in_status {
+                                p.error
+                            } else {
+                                p.fg_secondary
+                            })
+                            .child(right_status),
                     )
                     .when(
                         is_connected && tx_state != TransactionState::Idle,
