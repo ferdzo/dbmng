@@ -11,6 +11,7 @@ mod theme;
 mod workspace;
 
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use dbmng_core::DbmngCore;
@@ -47,13 +48,25 @@ fn main() -> ExitCode {
         )
         .init();
 
-    let core = Arc::new(DbmngCore::open_default().expect("Failed to initialize dbmng core"));
+    let core = match DbmngCore::open_default() {
+        Ok(core) => Arc::new(core),
+        Err(err) => {
+            eprintln!("error: failed to initialize dbmng core: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
     let store = Arc::clone(core.store());
     let credentials = Arc::clone(core.credentials());
-    let runtime = Arc::new(
-        AppRuntime::new(Arc::clone(&core)).expect("Failed to initialize Tokio runtime"),
-    );
+    let runtime = match AppRuntime::new(Arc::clone(&core)) {
+        Ok(runtime) => Arc::new(runtime),
+        Err(err) => {
+            eprintln!("error: failed to initialize Tokio runtime: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
     let runtime_for_shutdown = Arc::clone(&runtime);
+    let window_failed = Arc::new(AtomicBool::new(false));
+    let window_failed_cb = Arc::clone(&window_failed);
 
     gpui_kit::application()
         .with_assets(DbmngAssets)
@@ -86,12 +99,19 @@ fn main() -> ExitCode {
             let st = Arc::clone(&store);
             let cr = Arc::clone(&credentials);
 
-            gpui_kit::open_window(options, cx, move |window, cx| {
+            if let Err(err) = gpui_kit::open_window(options, cx, move |window, cx| {
                 cx.new(|cx| DbmngWorkspace::new(rt, st, cr, window, cx))
-            })
-            .expect("Failed to open dbmng window");
+            }) {
+                eprintln!("error: failed to open dbmng window: {err}");
+                window_failed_cb.store(true, Ordering::SeqCst);
+                cx.quit();
+            }
         });
 
     runtime_for_shutdown.shutdown();
-    ExitCode::SUCCESS
+    if window_failed.load(Ordering::SeqCst) {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
 }

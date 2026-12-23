@@ -139,14 +139,40 @@ impl DbmngWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let mut load_warnings: Vec<&'static str> = Vec::new();
         let (connections, preferences, ws_state, saved_queries, query_history) = {
             let guard = store.lock_ignore_poison();
-            let conns = guard.list_connections().unwrap_or_default();
-            let prefs = guard.load_preferences().unwrap_or_default();
-            let ws = guard.load_workspace_state().unwrap_or_default();
-            let saved = guard.list_saved_queries().unwrap_or_default();
-            let hist = guard.list_history(100).unwrap_or_default();
+            let conns = guard.list_connections().unwrap_or_else(|e| {
+                tracing::warn!("failed to load connections: {e}");
+                load_warnings.push("connections");
+                Vec::new()
+            });
+            let prefs = guard.load_preferences().unwrap_or_else(|e| {
+                tracing::warn!("failed to load preferences: {e}");
+                load_warnings.push("preferences");
+                Default::default()
+            });
+            let ws = guard.load_workspace_state().unwrap_or_else(|e| {
+                tracing::warn!("failed to load workspace state: {e}");
+                load_warnings.push("workspace state");
+                Default::default()
+            });
+            let saved = guard.list_saved_queries().unwrap_or_else(|e| {
+                tracing::warn!("failed to load saved queries: {e}");
+                load_warnings.push("saved queries");
+                Vec::new()
+            });
+            let hist = guard.list_history(100).unwrap_or_else(|e| {
+                tracing::warn!("failed to load query history: {e}");
+                load_warnings.push("query history");
+                Vec::new()
+            });
             (conns, prefs, ws, saved, hist)
+        };
+        let initial_status = if load_warnings.is_empty() {
+            "Ready".to_string()
+        } else {
+            format!("Failed to load: {}", load_warnings.join(", "))
         };
 
         let palette = apply_graphite_theme(preferences.theme, Some(window), cx);
@@ -260,7 +286,7 @@ impl DbmngWorkspace {
             pending_var_prompt: None,
             var_prompt_inputs: Vec::new(),
             last_variable_values: HashMap::new(),
-            status_message: Some("Ready".into()),
+            status_message: Some(initial_status),
             focus_handle,
             _subscriptions: vec![sub_sidebar_filter, sub_palette_input, sub_save_name],
             _modal_sub: None,

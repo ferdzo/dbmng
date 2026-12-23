@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
 Name=dbmng
-Comment=Fast, native desktop SQL IDE for PostgreSQL, MySQL, MariaDB, and SQLite
+Comment=Fast, native desktop SQL IDE for PostgreSQL, MySQL, MariaDB, SQLite, CockroachDB, TiDB, ClickHouse, SQL Server, Redis, Valkey, MongoDB, Oracle, ScyllaDB, and Cassandra
 Exec=dbmng
 Terminal=false
 Categories=Development;Database;IDE;
-Keywords=sql;database;postgres;postgresql;mysql;mariadb;sqlite;
+Keywords=sql;database;postgres;postgresql;mysql;mariadb;sqlite;cockroachdb;tidb;clickhouse;mssql;sqlserver;redis;valkey;mongodb;oracle;scylladb;cassandra;
 StartupNotify=true
 StartupWMClass=dbmng

@@ -5,7 +5,7 @@ This document records the library evaluation and key engineering decisions made 
 ## 1. UI Framework: `gpui-kit` 0.12.0 (GPUI + GPUI Component)
 
 - **Investigation**: Upstream `gpui` on crates.io (`0.2.2`) lags Zed's rapid development, and pulling `gpui` directly from Zed's git repository causes frequent breaking changes and version drift with component libraries. Longbridge's `gpui-kit` (`0.12.0`, formerly `gpui-component`) bundles a version-aligned `gpui`, `gpui-base`, `gpui-component`, default Lucide assets, and optional `tree-sitter-sql` support in a single cohesive dependency.
-- **Decision**: Use `gpui-kit = "0.12.0"` with `["component", "assets", "x11", "tree-sitter-sql"]` (Wayland is supported natively on Linux alongside X11).
+- **Decision**: Use `gpui-kit = "0.12.0"` with `default-features = false` and `features = ["gpui-pre", "component", "assets", "tree-sitter-sql"]` (Wayland is native on Linux; `"x11"` can be enabled when `libxkbcommon-x11-devel` is installed).
 - **Tradeoff**: Ties the UI crate to `gpui-kit`'s GPUI snapshot rather than Zed HEAD, which is desirable for stability and reproducible builds.
 
 ## 2. Async Runtime & UI Thread Bridge: `tokio` 1.45
