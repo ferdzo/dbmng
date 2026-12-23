@@ -146,8 +146,7 @@ impl CatalogProvider for ScyllaSession {
 
         let mut raw_cols: Vec<(String, String, String, i32, String)> = Vec::new();
         if let Ok(rows_res) = res.into_rows_result()
-            && let Ok(rows) =
-                rows_res.rows::<(String, String, String, i32, Option<String>)>()
+            && let Ok(rows) = rows_res.rows::<(String, String, String, i32, Option<String>)>()
         {
             for (name, ty, kind, pos, order) in rows.flatten() {
                 raw_cols.push((name, ty, kind, pos, order.unwrap_or_default()));
@@ -183,7 +182,11 @@ impl CatalogProvider for ScyllaSession {
                 "partition_key" => Some("partition key".to_string()),
                 "clustering" => Some(format!(
                     "clustering key ({})",
-                    if order.is_empty() { "asc" } else { order.as_str() }
+                    if order.is_empty() {
+                        "asc"
+                    } else {
+                        order.as_str()
+                    }
                 )),
                 "static" => Some("static".to_string()),
                 _ => None,

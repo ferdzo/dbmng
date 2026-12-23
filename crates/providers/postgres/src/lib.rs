@@ -17,7 +17,7 @@ use dbmng_database::{
     TableDetails, TableInfo, TlsMode, TransactionState,
 };
 use futures::StreamExt;
-use tokio::sync::{mpsc, RwLock};
+use tokio::sync::{RwLock, mpsc};
 use tokio_postgres::config::SslMode;
 use tokio_postgres::{CancelToken, Client, Config, NoTls};
 use tracing::{debug, warn};
@@ -37,10 +37,7 @@ struct PostgresCanceller {
 impl QueryCanceller for PostgresCanceller {
     async fn cancel(&self) -> DbResult<()> {
         if !self.use_tls {
-            self.token
-                .cancel_query(NoTls)
-                .await
-                .map_err(map_pg_error)
+            self.token.cancel_query(NoTls).await.map_err(map_pg_error)
         } else {
             let connector = build_rustls_connector(&self.tls)?;
             self.token
@@ -234,9 +231,14 @@ impl DatabaseSession for PostgresSession {
                                                     &mut batch,
                                                     Vec::with_capacity(batch_size),
                                                 );
-                                                if tx.send(QueryEvent::RowsBatch(to_send)).await.is_err()
+                                                if tx
+                                                    .send(QueryEvent::RowsBatch(to_send))
+                                                    .await
+                                                    .is_err()
                                                 {
-                                                    debug!("Query receiver dropped; stopping stream");
+                                                    debug!(
+                                                        "Query receiver dropped; stopping stream"
+                                                    );
                                                     return;
                                                 }
                                             }
@@ -597,7 +599,9 @@ mod tests {
 
     #[test]
     fn tls_prefer_fallback_only_on_tls_errors() {
-        assert!(is_tls_fallback_message("error performing TLS handshake: server does not support TLS"));
+        assert!(is_tls_fallback_message(
+            "error performing TLS handshake: server does not support TLS"
+        ));
         assert!(is_tls_fallback_message("SSL connection failed"));
         assert!(!is_tls_fallback_message("connection timed out"));
         assert!(!is_tls_fallback_message("password authentication failed"));
@@ -622,7 +626,10 @@ mod tests {
                 .ok()
                 .and_then(Result::ok)
                 .unwrap_or(0);
-            assert_eq!(n, 0, "client must not fall back to plaintext after TLS refusal");
+            assert_eq!(
+                n, 0,
+                "client must not fall back to plaintext after TLS refusal"
+            );
         });
 
         let mut cfg = ConnectionConfig::new(
@@ -639,7 +646,10 @@ mod tests {
         let res = PostgresProvider::new()
             .connect(&cfg, &ConnectionCredentials::default())
             .await;
-        assert!(res.is_err(), "TlsMode::Require must fail when server replies 'N'");
+        assert!(
+            res.is_err(),
+            "TlsMode::Require must fail when server replies 'N'"
+        );
         server.await.unwrap();
     }
 }

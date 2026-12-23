@@ -255,13 +255,7 @@ impl ConnectionModal {
             ssh_host_input: make_input(ssh_host, "bastion.example.com", false, window, cx),
             ssh_port_input: make_input(ssh_port, "22", false, window, cx),
             ssh_user_input: make_input(ssh_user, "ubuntu", false, window, cx),
-            ssh_key_path_input: make_input(
-                ssh_key_path,
-                "~/.ssh/id_ed25519",
-                false,
-                window,
-                cx,
-            ),
+            ssh_key_path_input: make_input(ssh_key_path, "~/.ssh/id_ed25519", false, window, cx),
             ssh_secret_input: make_input(
                 existing_ssh_secret,
                 "Passphrase or SSH password",
@@ -290,5 +284,4 @@ impl ConnectionModal {
     pub(super) fn descriptor(&self) -> Option<ProviderDescriptor> {
         self.runtime.registry.descriptor(self.engine)
     }
-
 }

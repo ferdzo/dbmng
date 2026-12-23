@@ -1,37 +1,37 @@
-mod catalog_inspect;
-mod connection_switch;
-mod catalog_actions;
-mod connection_actions;
-mod execution_script;
-mod palette_render;
-mod render_editor_toolbar;
-mod render_inspector_keys;
-mod render_modals_exec;
-mod render_results_header;
-mod render_titlebar;
-mod tabs_files;
 mod catalog;
+mod catalog_actions;
+mod catalog_inspect;
+mod connection_actions;
+mod connection_switch;
 mod connections;
 mod execution;
+mod execution_script;
 mod keys;
 mod palette;
+mod palette_render;
 mod render_chrome;
 mod render_editor;
 mod render_editor_bars;
+mod render_editor_toolbar;
 mod render_inspector;
+mod render_inspector_keys;
 mod render_inspector_tabs;
 mod render_menus;
 mod render_messages;
 mod render_modals;
+mod render_modals_exec;
 mod render_results;
+mod render_results_header;
 mod render_root;
 mod render_sidebar;
+mod render_titlebar;
 mod render_tree;
 mod render_tree_dbs;
 mod render_tree_tables;
 mod results;
 mod state;
 mod tabs;
+mod tabs_files;
 mod value_viewer;
 
 pub use keys::{bind_workspace_keys, register_app_menus};
@@ -41,16 +41,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use dbmng_database::{
-    ConnectionConfig, DatabaseEngine, MutexExt,
-};
+use dbmng_database::{ConnectionConfig, DatabaseEngine, MutexExt};
 use dbmng_sql_engine::DestructiveWarning;
-use dbmng_storage::{
-    AppPreferences, CredentialStore, LocalStore, QueryHistoryEntry, SavedQuery,
-};
-use gpui_kit::component::input::{
-    EditorState, InputEvent, InputState,
-};
+use dbmng_storage::{AppPreferences, CredentialStore, LocalStore, QueryHistoryEntry, SavedQuery};
+use gpui_kit::component::input::{EditorState, InputEvent, InputState};
 use gpui_kit::*;
 use uuid::Uuid;
 
@@ -58,8 +52,7 @@ use crate::completion::CompletionState;
 use crate::connection_modal::ConnectionModal;
 use crate::er_diagram::ErDiagramView;
 use crate::runtime::AppRuntime;
-use crate::theme::{apply_graphite_theme, GraphitePalette};
-
+use crate::theme::{GraphitePalette, apply_graphite_theme};
 
 pub struct DbmngWorkspace {
     runtime: Arc<AppRuntime>,
@@ -130,7 +123,6 @@ pub struct DbmngWorkspace {
     _er_sub: Option<Subscription>,
 }
 
-
 impl DbmngWorkspace {
     pub fn new(
         runtime: Arc<AppRuntime>,
@@ -189,40 +181,40 @@ impl DbmngWorkspace {
         let palette_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Search tables, connections, commands...")
         });
-        let sub_palette_input =
-            cx.subscribe_in(&palette_input, window, |this, input, event, window, cx| {
-                match event {
-                    InputEvent::Change => {
-                        this.palette_query = input.read(cx).value().to_string();
-                        this.palette_selected_idx = 0;
+        let sub_palette_input = cx.subscribe_in(
+            &palette_input,
+            window,
+            |this, input, event, window, cx| match event {
+                InputEvent::Change => {
+                    this.palette_query = input.read(cx).value().to_string();
+                    this.palette_selected_idx = 0;
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    let entries = this.palette_entries();
+                    let selected = if entries.is_empty() {
+                        None
+                    } else {
+                        entries.get(this.palette_selected_idx.min(entries.len() - 1))
+                    };
+                    if let Some(entry) = selected {
+                        let action = entry.action.clone();
+                        this.run_palette_action(action, window, cx);
+                    } else {
+                        this.palette_open = false;
+                        this.restore_workspace_focus(window, cx);
                         cx.notify();
                     }
-                    InputEvent::PressEnter { .. } => {
-                        let entries = this.palette_entries();
-                        let selected = if entries.is_empty() {
-                            None
-                        } else {
-                            entries.get(this.palette_selected_idx.min(entries.len() - 1))
-                        };
-                        if let Some(entry) = selected {
-                            let action = entry.action.clone();
-                            this.run_palette_action(action, window, cx);
-                        } else {
-                            this.palette_open = false;
-                            this.restore_workspace_focus(window, cx);
-                            cx.notify();
-                        }
-                    }
-                    _ => {}
                 }
-            });
+                _ => {}
+            },
+        );
 
-        let save_name_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Query name..."));
+        let save_name_input = cx.new(|cx| InputState::new(window, cx).placeholder("Query name..."));
         let value_viewer_editor = cx.new(|cx| {
-            EditorState::new(window, cx)
-                .soft_wrap(true)
-                .default_value("Select or double-click any cell in the result grid to inspect its full value.")
+            EditorState::new(window, cx).soft_wrap(true).default_value(
+                "Select or double-click any cell in the result grid to inspect its full value.",
+            )
         });
         let sub_save_name = cx.subscribe(&save_name_input, |this, _, event, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
@@ -345,5 +337,4 @@ impl DbmngWorkspace {
         window.focus(&workspace.focus_handle, cx);
         workspace
     }
-
 }

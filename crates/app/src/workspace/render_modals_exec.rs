@@ -1,12 +1,11 @@
 use std::collections::HashMap;
 
 use dbmng_sql_engine::substitute_variables;
+use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::Sizable;
 use gpui_kit::*;
-
 
 use super::DbmngWorkspace;
 
@@ -282,6 +281,4 @@ impl DbmngWorkspace {
             )
             .into_any_element()
     }
-
-
 }

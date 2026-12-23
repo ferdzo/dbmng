@@ -37,7 +37,10 @@ async fn mysql_connection_lifecycle_and_errors() {
 
     // Bad password
     let bad_creds = ConnectionCredentials::with_password("wrong_password");
-    let err = provider.test_connection(&cfg, &bad_creds).await.unwrap_err();
+    let err = provider
+        .test_connection(&cfg, &bad_creds)
+        .await
+        .unwrap_err();
     assert!(
         matches!(err, DbError::AuthenticationFailed(_)),
         "expected AuthenticationFailed, got {err:?}"
@@ -46,9 +49,15 @@ async fn mysql_connection_lifecycle_and_errors() {
     // Bad port
     let mut bad_cfg = cfg.clone();
     bad_cfg.port = 19998;
-    let err = provider.test_connection(&bad_cfg, &creds).await.unwrap_err();
+    let err = provider
+        .test_connection(&bad_cfg, &creds)
+        .await
+        .unwrap_err();
     assert!(
-        matches!(err, DbError::ConnectionFailed(_) | DbError::ConnectionLost(_)),
+        matches!(
+            err,
+            DbError::ConnectionFailed(_) | DbError::ConnectionLost(_)
+        ),
         "expected connection error, got {err:?}"
     );
 }
@@ -68,34 +77,49 @@ async fn mysql_catalog_introspection() {
     assert_eq!(namespaces[0].name, "dbmng_dev");
 
     let tables = session.list_tables("dbmng_dev", "dbmng_dev").await.unwrap();
-    assert!(tables
-        .iter()
-        .any(|t| t.name == "users" && t.kind == TableKind::Table));
-    assert!(tables
-        .iter()
-        .any(|t| t.name == "active_user_orders" && t.kind == TableKind::View));
+    assert!(
+        tables
+            .iter()
+            .any(|t| t.name == "users" && t.kind == TableKind::Table)
+    );
+    assert!(
+        tables
+            .iter()
+            .any(|t| t.name == "active_user_orders" && t.kind == TableKind::View)
+    );
 
     let routines = session
         .list_routines("dbmng_dev", "dbmng_dev")
         .await
         .unwrap();
-    assert!(routines
-        .iter()
-        .any(|r| r.name == "calculate_user_lifetime_value"));
+    assert!(
+        routines
+            .iter()
+            .any(|r| r.name == "calculate_user_lifetime_value")
+    );
 
     let details = session
         .get_table_details("dbmng_dev", "dbmng_dev", "orders")
         .await
         .unwrap();
-    assert!(details.columns.iter().any(|c| c.name == "id" && c.is_primary_key));
-    assert!(details
-        .foreign_keys
-        .iter()
-        .any(|fk| fk.referenced_table == "users"));
-    assert!(details
-        .indexes
-        .iter()
-        .any(|idx| idx.name == "idx_orders_user_status"));
+    assert!(
+        details
+            .columns
+            .iter()
+            .any(|c| c.name == "id" && c.is_primary_key)
+    );
+    assert!(
+        details
+            .foreign_keys
+            .iter()
+            .any(|fk| fk.referenced_table == "users")
+    );
+    assert!(
+        details
+            .indexes
+            .iter()
+            .any(|idx| idx.name == "idx_orders_user_status")
+    );
     let ddl = details.ddl.as_deref().expect("MySQL DDL should be present");
     assert!(ddl.contains("CREATE TABLE `orders`"));
 }
@@ -227,9 +251,10 @@ async fn mysql_transactions_and_cancellation() {
     let mut count = -1i64;
     while let Some(ev) = h.events.recv().await {
         if let QueryEvent::RowsBatch(rows) = ev
-            && let DbValue::Int64(c) = rows[0][0] {
-                count = c;
-            }
+            && let DbValue::Int64(c) = rows[0][0]
+        {
+            count = c;
+        }
     }
     assert_eq!(count, 0);
 

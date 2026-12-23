@@ -1,12 +1,8 @@
-
-use dbmng_database::{
-    NamespaceModel,
-};
+use dbmng_database::NamespaceModel;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-
 
 use super::DbmngWorkspace;
 
@@ -142,7 +138,11 @@ impl DbmngWorkspace {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.open_dedicated_session_for_active_tab(cx);
                             }))
-                            .child(Icon::new(IconName::Database).size(px(12.0)).text_color(p.accent))
+                            .child(
+                                Icon::new(IconName::Database)
+                                    .size(px(12.0))
+                                    .text_color(p.accent),
+                            )
                             .child("Open Independent Session for Tab")
                             .into_any_element()
                     } else {
@@ -343,6 +343,4 @@ impl DbmngWorkspace {
             })
             .into_any_element()
     }
-
-
 }

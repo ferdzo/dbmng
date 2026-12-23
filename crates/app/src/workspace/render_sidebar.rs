@@ -1,23 +1,17 @@
-
-use dbmng_storage::{
-    QueryHistoryEntry, SavedQuery,
-};
+use dbmng_storage::{QueryHistoryEntry, SavedQuery};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{
-    Icon, Sizable,
-};
+use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-
+use super::DbmngWorkspace;
 use super::keys::*;
 use super::state::*;
-use super::DbmngWorkspace;
 
 impl DbmngWorkspace {
     pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -51,34 +45,31 @@ impl DbmngWorkspace {
                             .text_color(p.fg_primary)
                             .child(heading),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(2.0))
-                            .when(self.activity == ActivityView::Explorer, |el| {
-                                el.child(
-                                    Button::new("sb-refresh")
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(IconName::RefreshCw)
-                                        .tooltip("Refresh Catalog")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.refresh_active_catalog(cx);
-                                        })),
-                                )
-                                .child(
-                                    Button::new("sb-add-conn")
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(IconName::Plus)
-                                        .tooltip(format!("New Connection ({})", mod_key("N")))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.open_connection_modal(None, window, cx);
-                                        })),
-                                )
-                            }),
-                    ),
+                    .child(div().flex().items_center().gap(px(2.0)).when(
+                        self.activity == ActivityView::Explorer,
+                        |el| {
+                            el.child(
+                                Button::new("sb-refresh")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::RefreshCw)
+                                    .tooltip("Refresh Catalog")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.refresh_active_catalog(cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("sb-add-conn")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::Plus)
+                                    .tooltip(format!("New Connection ({})", mod_key("N")))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_connection_modal(None, window, cx);
+                                    })),
+                            )
+                        },
+                    )),
             )
             // Flat bottom-bordered filter field
             .child(
@@ -98,10 +89,11 @@ impl DbmngWorkspace {
                             .flex_shrink_0(),
                     )
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&self.sidebar_filter_input).appearance(false).xsmall()),
+                        div().flex_1().min_w_0().child(
+                            Input::new(&self.sidebar_filter_input)
+                                .appearance(false)
+                                .xsmall(),
+                        ),
                     ),
             )
             // Scrollable sidebar body
@@ -242,13 +234,15 @@ impl DbmngWorkspace {
                             });
                         }))
                         .separator()
-                        .item(PopupMenuItem::new("Delete Saved Query").danger().on_click(
-                            move |_, _, cx| {
-                                let _ = v3.update(cx, |ws, cx| {
-                                    ws.delete_saved_query(q_id, cx);
-                                });
-                            },
-                        ))
+                        .item(
+                            PopupMenuItem::new("Delete Saved Query").danger().on_click(
+                                move |_, _, cx| {
+                                    let _ = v3.update(cx, |ws, cx| {
+                                        ws.delete_saved_query(q_id, cx);
+                                    });
+                                },
+                            ),
+                        )
                     })
             }))
             .into_any_element()
@@ -339,9 +333,7 @@ impl DbmngWorkspace {
                     .border_color(p.border_subtle)
                     .cursor_pointer()
                     .hover(|s| s.bg(p.hover))
-                    .tooltip(move |window, cx| {
-                        Tooltip::new(full_sql_tip.clone()).build(window, cx)
-                    })
+                    .tooltip(move |window, cx| Tooltip::new(full_sql_tip.clone()).build(window, cx))
                     .flex()
                     .flex_col()
                     .gap(px(4.0))
@@ -411,6 +403,4 @@ impl DbmngWorkspace {
             }))
             .into_any_element()
     }
-
-
 }

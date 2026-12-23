@@ -8,7 +8,7 @@ use sqlparser::ast::{
 use sqlparser::parser::Parser;
 
 use crate::dialect::sqlparser_dialect;
-use crate::lexer::{tokenize, TokenKind};
+use crate::lexer::{TokenKind, tokenize};
 
 const READ_ONLY_PRAGMAS: &[&str] = &[
     "table_info",
@@ -586,8 +586,8 @@ fn check_fallback_tokens(sql: &str, engine: DatabaseEngine) -> Result<(), String
                 }
                 None => (None, None),
             };
-            let has_call_arg = next_tok
-                .is_some_and(|t| t.kind == TokenKind::Punctuation && t.text(sql) == "(");
+            let has_call_arg =
+                next_tok.is_some_and(|t| t.kind == TokenKind::Punctuation && t.text(sql) == "(");
             if has_eq || has_call_arg {
                 let allowed = pragma_name
                     .as_deref()
@@ -615,13 +615,61 @@ fn check_read_only_redis(cmd_line: &str) -> Result<(), String> {
     };
     let cmd = first.to_ascii_uppercase();
     const ALLOWED: &[&str] = &[
-        "SELECT", "GET", "MGET", "STRLEN", "GETRANGE", "EXISTS", "TYPE", "TTL", "PTTL",
-        "EXPIRETIME", "PEXPIRETIME", "SCAN", "HGET", "HMGET", "HGETALL", "HKEYS", "HVALS",
-        "HLEN", "HEXISTS", "HSCAN", "LRANGE", "LLEN", "LINDEX", "LPOS", "SMEMBERS", "SCARD",
-        "SISMEMBER", "SMISMEMBER", "SRANDMEMBER", "SSCAN", "ZRANGE", "ZREVRANGE",
-        "ZRANGEBYSCORE", "ZREVRANGEBYSCORE", "ZSCORE", "ZCARD", "ZCOUNT", "ZRANK", "ZREVRANK",
-        "ZSCAN", "XRANGE", "XREVRANGE", "XLEN", "XINFO", "INFO", "DBSIZE", "PING", "ECHO", "TIME",
-        "JSON.GET", "JSON.MGET", "JSON.TYPE", "JSON.OBJKEYS", "JSON.OBJLEN", "JSON.ARRLEN",
+        "SELECT",
+        "GET",
+        "MGET",
+        "STRLEN",
+        "GETRANGE",
+        "EXISTS",
+        "TYPE",
+        "TTL",
+        "PTTL",
+        "EXPIRETIME",
+        "PEXPIRETIME",
+        "SCAN",
+        "HGET",
+        "HMGET",
+        "HGETALL",
+        "HKEYS",
+        "HVALS",
+        "HLEN",
+        "HEXISTS",
+        "HSCAN",
+        "LRANGE",
+        "LLEN",
+        "LINDEX",
+        "LPOS",
+        "SMEMBERS",
+        "SCARD",
+        "SISMEMBER",
+        "SMISMEMBER",
+        "SRANDMEMBER",
+        "SSCAN",
+        "ZRANGE",
+        "ZREVRANGE",
+        "ZRANGEBYSCORE",
+        "ZREVRANGEBYSCORE",
+        "ZSCORE",
+        "ZCARD",
+        "ZCOUNT",
+        "ZRANK",
+        "ZREVRANK",
+        "ZSCAN",
+        "XRANGE",
+        "XREVRANGE",
+        "XLEN",
+        "XINFO",
+        "INFO",
+        "DBSIZE",
+        "PING",
+        "ECHO",
+        "TIME",
+        "JSON.GET",
+        "JSON.MGET",
+        "JSON.TYPE",
+        "JSON.OBJKEYS",
+        "JSON.OBJLEN",
+        "JSON.ARRLEN",
         "JSON.STRLEN",
     ];
     if ALLOWED.contains(&cmd.as_str()) {
@@ -682,12 +730,13 @@ fn check_read_only_mongo(query: &str) -> Result<(), String> {
             .strip_prefix('.')
             .ok_or_else(|| "Expected `.method(...)` after db.getCollection(...)".to_string())?
     } else {
-        let paren_pos = find_top_level_open_paren(rest)
-            .ok_or_else(|| "MongoDB write operation is not allowed in read-only mode".to_string())?;
+        let paren_pos = find_top_level_open_paren(rest).ok_or_else(|| {
+            "MongoDB write operation is not allowed in read-only mode".to_string()
+        })?;
         let prefix = &rest[..paren_pos];
-        let dot_pos = prefix
-            .rfind('.')
-            .ok_or_else(|| "MongoDB write operation is not allowed in read-only mode".to_string())?;
+        let dot_pos = prefix.rfind('.').ok_or_else(|| {
+            "MongoDB write operation is not allowed in read-only mode".to_string()
+        })?;
         let coll = prefix[..dot_pos].trim();
         if coll.is_empty() {
             return Err("Missing collection name in MongoDB query".to_string());
@@ -725,7 +774,7 @@ fn check_read_only_mongo(query: &str) -> Result<(), String> {
                     .map_err(|e| format!("Invalid aggregate() option JSON: {e}"))?;
                 if contains_forbidden_mongo_stage(&extra_val) {
                     return Err(
-                        "MongoDB $out/$merge stage is not allowed in read-only mode".to_string(),
+                        "MongoDB $out/$merge stage is not allowed in read-only mode".to_string()
                     );
                 }
             }
@@ -796,7 +845,9 @@ fn strip_single_trailing_semicolon(s: &str) -> Result<&str, String> {
     if let Some(pos) = semi_pos {
         let after = s[pos + 1..].trim();
         if !after.is_empty() {
-            return Err("Multiple MongoDB statements are not allowed in read-only mode".to_string());
+            return Err(
+                "Multiple MongoDB statements are not allowed in read-only mode".to_string(),
+            );
         }
         Ok(s[..pos].trim())
     } else {
@@ -992,12 +1043,16 @@ mod tests {
     #[test]
     fn allows_read_only_queries() {
         assert!(check_read_only_sql("SELECT 1", DatabaseEngine::Postgres).is_ok());
-        assert!(check_read_only_sql(
-            "WITH cte AS (SELECT id FROM users) SELECT * FROM cte LIMIT 10",
-            DatabaseEngine::Postgres
-        )
-        .is_ok());
-        assert!(check_read_only_sql("EXPLAIN SELECT * FROM orders", DatabaseEngine::Postgres).is_ok());
+        assert!(
+            check_read_only_sql(
+                "WITH cte AS (SELECT id FROM users) SELECT * FROM cte LIMIT 10",
+                DatabaseEngine::Postgres
+            )
+            .is_ok()
+        );
+        assert!(
+            check_read_only_sql("EXPLAIN SELECT * FROM orders", DatabaseEngine::Postgres).is_ok()
+        );
         assert!(check_read_only_sql("SHOW TABLES", DatabaseEngine::MySql).is_ok());
         assert!(check_read_only_sql("PRAGMA table_info('users')", DatabaseEngine::Sqlite).is_ok());
     }
@@ -1008,12 +1063,16 @@ mod tests {
         assert!(check_read_only_sql("UPDATE t SET a = 1", DatabaseEngine::Postgres).is_err());
         assert!(check_read_only_sql("DELETE FROM t", DatabaseEngine::Postgres).is_err());
         assert!(check_read_only_sql("DROP TABLE t", DatabaseEngine::Postgres).is_err());
-        assert!(check_read_only_sql(
-            "WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d",
-            DatabaseEngine::Postgres
-        )
-        .is_err());
-        assert!(check_read_only_sql("SELECT * INTO backup FROM t", DatabaseEngine::Postgres).is_err());
+        assert!(
+            check_read_only_sql(
+                "WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d",
+                DatabaseEngine::Postgres
+            )
+            .is_err()
+        );
+        assert!(
+            check_read_only_sql("SELECT * INTO backup FROM t", DatabaseEngine::Postgres).is_err()
+        );
         assert!(check_read_only_sql("PRAGMA journal_mode = WAL", DatabaseEngine::Sqlite).is_err());
     }
 
@@ -1022,7 +1081,9 @@ mod tests {
         assert!(check_read_only_sql("GET user:1", DatabaseEngine::Redis).is_ok());
         assert!(check_read_only_sql("SELECT 3", DatabaseEngine::Redis).is_ok());
         assert!(check_read_only_sql("HGETALL session:42", DatabaseEngine::Valkey).is_ok());
-        assert!(check_read_only_sql("SCAN 0 MATCH user:* COUNT 100", DatabaseEngine::Redis).is_ok());
+        assert!(
+            check_read_only_sql("SCAN 0 MATCH user:* COUNT 100", DatabaseEngine::Redis).is_ok()
+        );
         assert!(check_read_only_sql("SET user:1 foo", DatabaseEngine::Redis).is_err());
         assert!(check_read_only_sql("DEL user:1", DatabaseEngine::Valkey).is_err());
         assert!(check_read_only_sql("FLUSHALL", DatabaseEngine::Redis).is_err());
@@ -1034,125 +1095,200 @@ mod tests {
     #[test]
     fn blocks_mongo_read_only_bypasses() {
         // Allowed reads
-        assert!(check_read_only_sql(
-            r#"{"find": "users", "filter": {"active": true}}"#,
-            DatabaseEngine::MongoDb
-        )
-        .is_ok());
-        assert!(check_read_only_sql(
-            r#"db.system.profile.find({"ns": "app.users"}).sort({"ts": -1}).limit(10)"#,
-            DatabaseEngine::MongoDb
-        )
-        .is_ok());
-        assert!(check_read_only_sql(
-            r#"db.getCollection("orders").aggregate([{"$match": {"status": "paid"}}])"#,
-            DatabaseEngine::MongoDb
-        )
-        .is_ok());
-        assert!(check_read_only_sql(
-            r#"{"explain": {"find": "users", "filter": {}}}"#,
-            DatabaseEngine::MongoDb
-        )
-        .is_ok());
+        assert!(
+            check_read_only_sql(
+                r#"{"find": "users", "filter": {"active": true}}"#,
+                DatabaseEngine::MongoDb
+            )
+            .is_ok()
+        );
+        assert!(
+            check_read_only_sql(
+                r#"db.system.profile.find({"ns": "app.users"}).sort({"ts": -1}).limit(10)"#,
+                DatabaseEngine::MongoDb
+            )
+            .is_ok()
+        );
+        assert!(
+            check_read_only_sql(
+                r#"db.getCollection("orders").aggregate([{"$match": {"status": "paid"}}])"#,
+                DatabaseEngine::MongoDb
+            )
+            .is_ok()
+        );
+        assert!(
+            check_read_only_sql(
+                r#"{"explain": {"find": "users", "filter": {}}}"#,
+                DatabaseEngine::MongoDb
+            )
+            .is_ok()
+        );
 
         // Blocked bypasses
-        assert!(check_read_only_sql(
-            r#"{"delete": "users", "comment": "find"}"#,
-            DatabaseEngine::MongoDb
-        )
-        .is_err());
-        assert!(check_read_only_sql(
-            r#"db.users.deleteMany({"x": ".find("})"#,
-            DatabaseEngine::MongoDb
-        )
-        .is_err());
-        assert!(check_read_only_sql(
-            r#"{"aggregate": "users", "pipeline": [{"\u0024out": "dump"}]}"#,
-            DatabaseEngine::MongoDb
-        )
-        .is_err());
-        assert!(check_read_only_sql(
-            r#"db.users.aggregate([{"\u0024merge": {"into": "dump"}}])"#,
-            DatabaseEngine::MongoDb
-        )
-        .is_err());
-        assert!(check_read_only_sql(
-            r#"{"explain": {"delete": "users", "deletes": []}}"#,
-            DatabaseEngine::MongoDb
-        )
-        .is_err());
-        assert!(check_read_only_sql(
-            r#"{"explain": "not-an-object"}"#,
-            DatabaseEngine::MongoDb
-        )
-        .is_err());
-        assert!(check_read_only_sql(
-            r#"db.users.find({}).remove()"#,
-            DatabaseEngine::MongoDb
-        )
-        .is_err());
-        assert!(check_read_only_sql(
-            r#"db.users.find({}); db.users.drop()"#,
-            DatabaseEngine::MongoDb
-        )
-        .is_err());
-        assert!(check_read_only_sql(
-            r#"db.users.aggregate(not_json)"#,
-            DatabaseEngine::MongoDb
-        )
-        .is_err());
+        assert!(
+            check_read_only_sql(
+                r#"{"delete": "users", "comment": "find"}"#,
+                DatabaseEngine::MongoDb
+            )
+            .is_err()
+        );
+        assert!(
+            check_read_only_sql(
+                r#"db.users.deleteMany({"x": ".find("})"#,
+                DatabaseEngine::MongoDb
+            )
+            .is_err()
+        );
+        assert!(
+            check_read_only_sql(
+                r#"{"aggregate": "users", "pipeline": [{"\u0024out": "dump"}]}"#,
+                DatabaseEngine::MongoDb
+            )
+            .is_err()
+        );
+        assert!(
+            check_read_only_sql(
+                r#"db.users.aggregate([{"\u0024merge": {"into": "dump"}}])"#,
+                DatabaseEngine::MongoDb
+            )
+            .is_err()
+        );
+        assert!(
+            check_read_only_sql(
+                r#"{"explain": {"delete": "users", "deletes": []}}"#,
+                DatabaseEngine::MongoDb
+            )
+            .is_err()
+        );
+        assert!(
+            check_read_only_sql(r#"{"explain": "not-an-object"}"#, DatabaseEngine::MongoDb)
+                .is_err()
+        );
+        assert!(
+            check_read_only_sql(r#"db.users.find({}).remove()"#, DatabaseEngine::MongoDb).is_err()
+        );
+        assert!(
+            check_read_only_sql(
+                r#"db.users.find({}); db.users.drop()"#,
+                DatabaseEngine::MongoDb
+            )
+            .is_err()
+        );
+        assert!(
+            check_read_only_sql(r#"db.users.aggregate(not_json)"#, DatabaseEngine::MongoDb)
+                .is_err()
+        );
     }
 
     #[test]
     fn hardens_sqlite_pragmas() {
         assert!(check_read_only_sql("PRAGMA table_info(users)", DatabaseEngine::Sqlite).is_ok());
-        assert!(check_read_only_sql("PRAGMA main.table_info('users')", DatabaseEngine::Sqlite).is_ok());
+        assert!(
+            check_read_only_sql("PRAGMA main.table_info('users')", DatabaseEngine::Sqlite).is_ok()
+        );
         assert!(check_read_only_sql("PRAGMA journal_mode", DatabaseEngine::Sqlite).is_ok());
         assert!(check_read_only_sql("PRAGMA writable_schema(1)", DatabaseEngine::Sqlite).is_err());
         assert!(check_read_only_sql("PRAGMA journal_mode(WAL)", DatabaseEngine::Sqlite).is_err());
-        assert!(check_read_only_sql("PRAGMA wal_checkpoint(TRUNCATE)", DatabaseEngine::Sqlite).is_err());
+        assert!(
+            check_read_only_sql("PRAGMA wal_checkpoint(TRUNCATE)", DatabaseEngine::Sqlite).is_err()
+        );
         assert!(check_read_only_sql("PRAGMA foreign_keys(OFF)", DatabaseEngine::Sqlite).is_err());
-        assert!(check_read_only_sql("PRAGMA incremental_vacuum(10)", DatabaseEngine::Sqlite).is_err());
-        assert!(check_read_only_sql("PRAGMA main.writable_schema(1)", DatabaseEngine::Sqlite).is_err());
+        assert!(
+            check_read_only_sql("PRAGMA incremental_vacuum(10)", DatabaseEngine::Sqlite).is_err()
+        );
+        assert!(
+            check_read_only_sql("PRAGMA main.writable_schema(1)", DatabaseEngine::Sqlite).is_err()
+        );
     }
 
     #[test]
     fn blocks_executable_comments_multistmt_locks_subquery_ctes_and_admin_funcs() {
         assert!(check_read_only_sql("/*!50000 DROP TABLE x */", DatabaseEngine::MySql).is_err());
         assert!(check_read_only_sql("SELECT 1 /*!50000 , 2 */", DatabaseEngine::MySql).is_err());
-        assert!(check_read_only_sql("SELECT '/*!50000 DROP TABLE x */'", DatabaseEngine::MySql).is_ok());
+        assert!(
+            check_read_only_sql("SELECT '/*!50000 DROP TABLE x */'", DatabaseEngine::MySql).is_ok()
+        );
 
         // Multi-statement unsplit fallback
-        assert!(check_fallback_tokens("SHOW TABLES; DROP TABLE users", DatabaseEngine::ClickHouse).is_err());
+        assert!(
+            check_fallback_tokens("SHOW TABLES; DROP TABLE users", DatabaseEngine::ClickHouse)
+                .is_err()
+        );
         assert!(check_fallback_tokens("SHOW TABLES;", DatabaseEngine::ClickHouse).is_ok());
 
         // Locking clauses
-        assert!(check_read_only_sql("SELECT * FROM users FOR UPDATE", DatabaseEngine::Postgres).is_err());
-        assert!(check_read_only_sql("SELECT * FROM users FOR SHARE", DatabaseEngine::Postgres).is_err());
+        assert!(
+            check_read_only_sql("SELECT * FROM users FOR UPDATE", DatabaseEngine::Postgres)
+                .is_err()
+        );
+        assert!(
+            check_read_only_sql("SELECT * FROM users FOR SHARE", DatabaseEngine::Postgres).is_err()
+        );
 
         // Mutating CTE inside subquery
-        assert!(check_read_only_sql(
-            "SELECT * FROM (WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d) sub",
-            DatabaseEngine::Postgres
-        )
-        .is_err());
-        assert!(check_read_only_sql(
-            "SELECT (WITH d AS (DELETE FROM t RETURNING id) SELECT id FROM d)",
-            DatabaseEngine::Postgres
-        )
-        .is_err());
+        assert!(
+            check_read_only_sql(
+                "SELECT * FROM (WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d) sub",
+                DatabaseEngine::Postgres
+            )
+            .is_err()
+        );
+        assert!(
+            check_read_only_sql(
+                "SELECT (WITH d AS (DELETE FROM t RETURNING id) SELECT id FROM d)",
+                DatabaseEngine::Postgres
+            )
+            .is_err()
+        );
 
         // Side-effecting admin functions
-        assert!(check_read_only_sql("SELECT pg_terminate_backend(123)", DatabaseEngine::Postgres).is_err());
-        assert!(check_read_only_sql("SELECT pg_catalog.set_config('a', 'b', false)", DatabaseEngine::Postgres).is_err());
-        assert!(check_read_only_sql("SELECT load_extension('evil.so')", DatabaseEngine::Sqlite).is_err());
-        assert!(check_read_only_sql("SELECT nextval('users_id_seq')", DatabaseEngine::Postgres).is_err());
-        assert!(check_read_only_sql("SELECT * FROM pg_terminate_backend(123)", DatabaseEngine::Postgres).is_err());
-        assert!(check_read_only_sql("SELECT pg_read_file('/etc/passwd')", DatabaseEngine::Postgres).is_err());
-        assert!(check_read_only_sql("SELECT dblink_exec('conn', 'DELETE FROM t')", DatabaseEngine::Postgres).is_err());
+        assert!(
+            check_read_only_sql("SELECT pg_terminate_backend(123)", DatabaseEngine::Postgres)
+                .is_err()
+        );
+        assert!(
+            check_read_only_sql(
+                "SELECT pg_catalog.set_config('a', 'b', false)",
+                DatabaseEngine::Postgres
+            )
+            .is_err()
+        );
+        assert!(
+            check_read_only_sql("SELECT load_extension('evil.so')", DatabaseEngine::Sqlite)
+                .is_err()
+        );
+        assert!(
+            check_read_only_sql("SELECT nextval('users_id_seq')", DatabaseEngine::Postgres)
+                .is_err()
+        );
+        assert!(
+            check_read_only_sql(
+                "SELECT * FROM pg_terminate_backend(123)",
+                DatabaseEngine::Postgres
+            )
+            .is_err()
+        );
+        assert!(
+            check_read_only_sql(
+                "SELECT pg_read_file('/etc/passwd')",
+                DatabaseEngine::Postgres
+            )
+            .is_err()
+        );
+        assert!(
+            check_read_only_sql(
+                "SELECT dblink_exec('conn', 'DELETE FROM t')",
+                DatabaseEngine::Postgres
+            )
+            .is_err()
+        );
         assert!(check_read_only_sql("SELECT lo_create(0)", DatabaseEngine::Postgres).is_err());
-        assert!(check_read_only_sql("SELECT pg_advisory_lock(42)", DatabaseEngine::Postgres).is_err());
-        assert!(check_read_only_sql("SELECT LOAD_FILE('/etc/passwd')", DatabaseEngine::MySql).is_err());
+        assert!(
+            check_read_only_sql("SELECT pg_advisory_lock(42)", DatabaseEngine::Postgres).is_err()
+        );
+        assert!(
+            check_read_only_sql("SELECT LOAD_FILE('/etc/passwd')", DatabaseEngine::MySql).is_err()
+        );
         assert!(check_read_only_sql("SELECT GET_LOCK('k', 1)", DatabaseEngine::MySql).is_err());
     }
 }

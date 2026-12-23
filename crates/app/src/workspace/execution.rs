@@ -1,22 +1,17 @@
 use std::sync::Arc;
 
 use dbmng_core::{ExecutionEvent, ExecutionOptions};
-use dbmng_database::{
-    
-    DbError, QueryEvent, QueryOptions,
-};
+use dbmng_database::{DbError, QueryEvent, QueryOptions};
 use dbmng_result_engine::ExecutionStatus;
 use dbmng_sql_engine::{
-    build_explain_sql, detect_destructive_statements,
-    extract_variables, format_sql,
+    build_explain_sql, detect_destructive_statements, extract_variables, format_sql,
     split_statements, statement_at_cursor,
 };
 use gpui_kit::*;
 use uuid::Uuid;
 
-
-use super::state::*;
 use super::DbmngWorkspace;
+use super::state::*;
 
 impl DbmngWorkspace {
     pub(super) fn stream_execute_sql_file(&mut self, tab_idx: usize, cx: &mut Context<Self>) {
@@ -121,19 +116,18 @@ impl DbmngWorkspace {
                                     break;
                                 }
                             }
-                            ExecutionEvent::ScriptCompleted { .. }
-                                if final_msg.is_none() => {
-                                    final_msg = Some(format!(
-                                        "Streamed {} successfully ({executed} statements · {:.1} MB)",
-                                        path.display(),
-                                        total_bytes as f64 / (1024.0 * 1024.0)
-                                    ));
-                                    terminal_event = Some(QueryEvent::Complete {
-                                        rows_affected: Some(executed as u64),
-                                        total_rows_streamed: 0,
-                                        duration_ms: started.elapsed().as_millis() as u64,
-                                    });
-                                }
+                            ExecutionEvent::ScriptCompleted { .. } if final_msg.is_none() => {
+                                final_msg = Some(format!(
+                                    "Streamed {} successfully ({executed} statements · {:.1} MB)",
+                                    path.display(),
+                                    total_bytes as f64 / (1024.0 * 1024.0)
+                                ));
+                                terminal_event = Some(QueryEvent::Complete {
+                                    rows_affected: Some(executed as u64),
+                                    total_rows_streamed: 0,
+                                    duration_ms: started.elapsed().as_millis() as u64,
+                                });
+                            }
                             _ => {}
                         }
                     }
@@ -178,7 +172,6 @@ impl DbmngWorkspace {
         })
         .detach();
     }
-
 
     pub(super) fn select_current_statement(&mut self, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(self.active_tab_idx) else {
@@ -232,8 +225,7 @@ impl DbmngWorkspace {
             if formatted_slice == full_sql[sel_range.clone()] {
                 return;
             }
-            let mut updated =
-                String::with_capacity(full_sql.len() + formatted_slice.len());
+            let mut updated = String::with_capacity(full_sql.len() + formatted_slice.len());
             updated.push_str(&full_sql[..sel_range.start]);
             updated.push_str(&formatted_slice);
             updated.push_str(&full_sql[sel_range.end..]);
@@ -255,7 +247,6 @@ impl DbmngWorkspace {
         }
         cx.notify();
     }
-
 
     pub(super) fn run_statement_at_cursor(&mut self, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(self.active_tab_idx) else {
@@ -416,5 +407,4 @@ impl DbmngWorkspace {
         }
         self.execute_script_confirmed(tab_id, statements, cx);
     }
-
 }

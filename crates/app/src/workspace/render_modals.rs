@@ -1,9 +1,7 @@
-
+use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
-use gpui_kit::component::Sizable;
 use gpui_kit::*;
-
 
 use super::DbmngWorkspace;
 
@@ -109,8 +107,11 @@ impl DbmngWorkspace {
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(p.fg_inverse)
                                             .on_click(cx.listener(move |this, _, window, cx| {
-                                                let name =
-                                                    this.save_name_input.read(cx).value().to_string();
+                                                let name = this
+                                                    .save_name_input
+                                                    .read(cx)
+                                                    .value()
+                                                    .to_string();
                                                 this.commit_save_query(
                                                     tab_id,
                                                     None,
@@ -184,10 +185,9 @@ impl DbmngWorkspace {
                                     .child(format!("Unsaved changes in '{title}'")),
                             )
                             .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .text_color(p.fg_secondary)
-                                    .child("Save this query to Saved Queries before closing the tab?"),
+                                div().text_size(px(12.0)).text_color(p.fg_secondary).child(
+                                    "Save this query to Saved Queries before closing the tab?",
+                                ),
                             ),
                     )
                     .child(
@@ -251,5 +251,4 @@ impl DbmngWorkspace {
             )
             .into_any_element()
     }
-
 }

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use dbmng_database::ConnectionConfig;
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
@@ -230,9 +230,7 @@ impl LocalStore {
             match serde_json::from_str::<ConnectionConfig>(&json) {
                 Ok(cfg) => result.push(cfg),
                 Err(err) => {
-                    tracing::warn!(
-                        "Skipping unrecognized connection profile in dbmng.db: {err}"
-                    );
+                    tracing::warn!("Skipping unrecognized connection profile in dbmng.db: {err}");
                 }
             }
         }
@@ -253,7 +251,10 @@ impl LocalStore {
     }
 
     /// Find saved connections matching `name` (exact match first, then case-insensitive).
-    pub fn find_connections_by_name(&self, name: &str) -> Result<Vec<ConnectionConfig>, StorageError> {
+    pub fn find_connections_by_name(
+        &self,
+        name: &str,
+    ) -> Result<Vec<ConnectionConfig>, StorageError> {
         let all = self.list_connections()?;
         let exact: Vec<ConnectionConfig> = all.iter().filter(|c| c.name == name).cloned().collect();
         if !exact.is_empty() {
@@ -511,7 +512,9 @@ mod tests {
     fn credential_store_fallback_roundtrip() {
         let tmp = std::env::temp_dir().join(format!("dbmng_cred_test_{}.json", Uuid::new_v4()));
         let store = CredentialStore::file_only(tmp.clone());
-        store.set_password("dbmng:conn:test", "super_secret").unwrap();
+        store
+            .set_password("dbmng:conn:test", "super_secret")
+            .unwrap();
         assert_eq!(
             store.get_password("dbmng:conn:test").unwrap(),
             Some("super_secret".into())
@@ -563,7 +566,9 @@ mod tests {
             "pg",
             Some("app".into()),
         );
-        store.save_connections_batch(&[a.clone(), b.clone()]).unwrap();
+        store
+            .save_connections_batch(&[a.clone(), b.clone()])
+            .unwrap();
         let loaded = store.list_connections().unwrap();
         assert_eq!(loaded.len(), 2);
         assert!(loaded.iter().any(|c| c.id == a.id));

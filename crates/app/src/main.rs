@@ -11,8 +11,8 @@ mod theme;
 mod workspace;
 
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use dbmng_core::DbmngCore;
 use gpui_kit::component::TitleBar;
@@ -21,7 +21,7 @@ use tracing_subscriber::EnvFilter;
 
 use crate::assets::DbmngAssets;
 use crate::runtime::AppRuntime;
-use crate::workspace::{bind_workspace_keys, register_app_menus, DbmngWorkspace};
+use crate::workspace::{DbmngWorkspace, bind_workspace_keys, register_app_menus};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();

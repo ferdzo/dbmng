@@ -310,7 +310,11 @@ mod tests {
                 "invalid icon asset path: {}",
                 meta.icon_asset
             );
-            assert!(!meta.aliases.is_empty(), "missing aliases for {:?}", meta.engine);
+            assert!(
+                !meta.aliases.is_empty(),
+                "missing aliases for {:?}",
+                meta.engine
+            );
             assert!(
                 !meta.url_schemes.is_empty(),
                 "missing url_schemes for {:?}",

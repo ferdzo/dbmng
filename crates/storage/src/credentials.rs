@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use dbmng_database::MutexExt;
 use tracing::warn;
@@ -49,7 +49,9 @@ impl CredentialStore {
                         }
                         return Ok(());
                     }
-                    warn!("OS keyring unavailable for set_password; falling back to 0600 local store");
+                    warn!(
+                        "OS keyring unavailable for set_password; falling back to 0600 local store"
+                    );
                 }
                 Err(e) => {
                     warn!("OS keyring init error ({e}); falling back to 0600 local store");

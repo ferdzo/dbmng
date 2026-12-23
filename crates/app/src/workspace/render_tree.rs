@@ -1,14 +1,10 @@
-
-use dbmng_database::{
-    ConnectionConfig, 
-};
+use dbmng_database::ConnectionConfig;
 use dbmng_sql_engine::session_monitor_spec;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::Icon;
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-
 
 use super::DbmngWorkspace;
 
@@ -31,42 +27,35 @@ impl DbmngWorkspace {
                         .text_color(p.fg_primary)
                         .child("No database connections"),
                 )
+                .child(div().text_size(px(11.5)).text_color(p.fg_muted).child(
+                    "Connect to a PostgreSQL or MySQL server to explore schemas and run queries.",
+                ))
                 .child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(p.fg_muted)
-                        .child("Connect to a PostgreSQL or MySQL server to explore schemas and run queries."),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(
-                            div()
-                                .id("empty-new-conn")
-                                .focusable()
-                                .h(px(28.0))
-                                .px(px(10.0))
-                                .rounded(px(2.0))
-                                .bg(p.accent)
-                                .hover(|s| s.bg(p.accent.opacity(0.9)))
-                                .active(|s| s.bg(p.accent.opacity(0.8)))
-                                .focus(|s| s.border_1().border_color(p.fg_primary))
-                                .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .gap(px(5.0))
-                                .text_size(px(12.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.fg_inverse)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_connection_modal(None, window, cx);
-                                }))
-                                .child(Icon::new(IconName::Plus).size(px(13.0)))
-                                .child("New Connection"),
-                        ),
+                    div().flex().flex_col().gap_2().child(
+                        div()
+                            .id("empty-new-conn")
+                            .focusable()
+                            .h(px(28.0))
+                            .px(px(10.0))
+                            .rounded(px(2.0))
+                            .bg(p.accent)
+                            .hover(|s| s.bg(p.accent.opacity(0.9)))
+                            .active(|s| s.bg(p.accent.opacity(0.8)))
+                            .focus(|s| s.border_1().border_color(p.fg_primary))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(5.0))
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.fg_inverse)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_connection_modal(None, window, cx);
+                            }))
+                            .child(Icon::new(IconName::Plus).size(px(13.0)))
+                            .child("New Connection"),
+                    ),
                 )
                 .into_any_element();
         }
@@ -78,10 +67,17 @@ impl DbmngWorkspace {
                 (Some(ga), Some(gb)) => ga
                     .to_ascii_lowercase()
                     .cmp(&gb.to_ascii_lowercase())
-                    .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase())),
+                    .then_with(|| {
+                        a.name
+                            .to_ascii_lowercase()
+                            .cmp(&b.name.to_ascii_lowercase())
+                    }),
                 (Some(_), None) => std::cmp::Ordering::Less,
                 (None, Some(_)) => std::cmp::Ordering::Greater,
-                (None, None) => a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()),
+                (None, None) => a
+                    .name
+                    .to_ascii_lowercase()
+                    .cmp(&b.name.to_ascii_lowercase()),
             });
         }
 
@@ -141,7 +137,13 @@ impl DbmngWorkspace {
                     }
                 } else if !emitted_ungrouped_header && last_group.is_some() {
                     emitted_ungrouped_header = true;
-                    nodes.push(div().h(px(1.0)).bg(p.border_subtle).my_1().into_any_element());
+                    nodes.push(
+                        div()
+                            .h(px(1.0))
+                            .bg(p.border_subtle)
+                            .my_1()
+                            .into_any_element(),
+                    );
                 }
             }
 
@@ -167,13 +169,7 @@ impl DbmngWorkspace {
                     } else {
                         hsla(0.0, 0.0, 0.0, 0.0)
                     })
-                    .hover(|s| {
-                        s.bg(if is_selected {
-                            p.selected
-                        } else {
-                            p.hover
-                        })
-                    })
+                    .hover(|s| s.bg(if is_selected { p.selected } else { p.hover }))
                     .flex()
                     .items_center()
                     .gap(px(6.0))
@@ -274,12 +270,7 @@ impl DbmngWorkspace {
                                     let _ = v2.update(cx, |ws, cx| {
                                         ws.connect_or_activate(conn_id, cx);
                                         let n = ws.tabs.len() + 1;
-                                        ws.add_tab(
-                                            format!("Query {n}"),
-                                            String::new(),
-                                            window,
-                                            cx,
-                                        );
+                                        ws.add_tab(format!("Query {n}"), String::new(), window, cx);
                                     });
                                 },
                             ))

@@ -8,8 +8,8 @@ use gpui_kit::*;
 
 use crate::theme::apply_graphite_theme;
 
-use super::state::*;
 use super::DbmngWorkspace;
+use super::state::*;
 
 impl DbmngWorkspace {
     pub(super) fn select_result_set(&mut self, idx: usize, cx: &mut Context<Self>) {
@@ -32,7 +32,6 @@ impl DbmngWorkspace {
         });
         cx.notify();
     }
-
 
     pub(super) fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.preferences.theme = match self.preferences.theme {
@@ -143,7 +142,6 @@ impl DbmngWorkspace {
         }
     }
 
-
     pub(super) fn export_result(&mut self, format: ExportFormat, cx: &mut Context<Self>) {
         self.export_menu_open = false;
         let Some(tab) = self.tabs.get(self.active_tab_idx) else {
@@ -155,11 +153,7 @@ impl DbmngWorkspace {
             cx.notify();
             return;
         }
-        let table_name = tab
-            .title
-            .trim()
-            .trim_end_matches(".sql")
-            .replace(' ', "_");
+        let table_name = tab.title.trim().trim_end_matches(".sql").replace(' ', "_");
         let engine = self.active_engine();
         let start_dir = dirs::download_dir()
             .or_else(dirs::home_dir)

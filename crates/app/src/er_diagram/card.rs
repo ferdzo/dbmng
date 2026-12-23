@@ -1,4 +1,4 @@
-use dbmng_core::{ErTableNode, ER_HEADER_HEIGHT, ER_MAX_VISIBLE_COLS, ER_ROW_HEIGHT};
+use dbmng_core::{ER_HEADER_HEIGHT, ER_MAX_VISIBLE_COLS, ER_ROW_HEIGHT, ErTableNode};
 use dbmng_database::TableKind;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
@@ -184,5 +184,4 @@ impl ErDiagramView {
                 )
             })
     }
-
 }

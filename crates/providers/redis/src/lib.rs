@@ -20,7 +20,7 @@ use redis::{
     ClientTlsConfig, ConnectionAddr, ConnectionInfo, ProtocolVersion, RedisConnectionInfo,
     TlsCertificates,
 };
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::{Mutex, mpsc};
 
 const NAMESPACE_SCAN_BUDGET: usize = 300;
 const KEYS_PER_PREFIX_LIMIT: usize = 50;
@@ -310,7 +310,10 @@ impl CatalogProvider for RedisSession {
             ),
             "stream" => (
                 Some("XLEN"),
-                format!("XRANGE {} - + COUNT 100", self.engine.quote_identifier(table)),
+                format!(
+                    "XRANGE {} - + COUNT 100",
+                    self.engine.quote_identifier(table)
+                ),
             ),
             _ => (
                 Some("STRLEN"),
@@ -493,7 +496,11 @@ impl DatabaseSession for RedisSession {
                     let _ = tx.send(QueryEvent::Columns(cols)).await;
                     let chunk_size = options.batch_size.max(1);
                     for chunk in rows.chunks(chunk_size) {
-                        if tx.send(QueryEvent::RowsBatch(chunk.to_vec())).await.is_err() {
+                        if tx
+                            .send(QueryEvent::RowsBatch(chunk.to_vec()))
+                            .await
+                            .is_err()
+                        {
                             return;
                         }
                     }
@@ -596,13 +603,13 @@ async fn open_db_connection(
         || (config.tls.client_cert_path.is_some() && config.tls.client_key_path.is_some());
 
     let client = if config.tls.mode != TlsMode::Disable && has_custom_certs {
-        let root_cert = match &config.tls.ca_cert_path {
-            Some(path) => Some(
-                std::fs::read(path)
-                    .map_err(|e| DbError::TlsError(format!("Failed to read CA cert '{path}': {e}")))?,
-            ),
-            None => None,
-        };
+        let root_cert =
+            match &config.tls.ca_cert_path {
+                Some(path) => Some(std::fs::read(path).map_err(|e| {
+                    DbError::TlsError(format!("Failed to read CA cert '{path}': {e}"))
+                })?),
+                None => None,
+            };
         let client_tls = match (&config.tls.client_cert_path, &config.tls.client_key_path) {
             (Some(cert_path), Some(key_path)) => Some(ClientTlsConfig {
                 client_cert: std::fs::read(cert_path).map_err(|e| {
@@ -614,8 +621,14 @@ async fn open_db_connection(
             }),
             _ => None,
         };
-        redis::Client::build_with_tls(info, TlsCertificates { client_tls, root_cert })
-            .map_err(|e| DbError::TlsError(e.to_string()))?
+        redis::Client::build_with_tls(
+            info,
+            TlsCertificates {
+                client_tls,
+                root_cert,
+            },
+        )
+        .map_err(|e| DbError::TlsError(e.to_string()))?
     } else {
         redis::Client::open(info).map_err(|e| DbError::ConnectionFailed(e.to_string()))?
     };
@@ -810,8 +823,11 @@ mod tests {
 
     #[test]
     fn normalizes_comments_and_rejects_multiline_commands() {
-        let cmd = normalize_redis_command("# header comment\n\n-- another\nGET user:1\n", DatabaseEngine::Redis)
-            .unwrap();
+        let cmd = normalize_redis_command(
+            "# header comment\n\n-- another\nGET user:1\n",
+            DatabaseEngine::Redis,
+        )
+        .unwrap();
         assert_eq!(cmd, "GET user:1");
         let args = commands::parse_command_args(&cmd).unwrap();
         assert_eq!(args, vec!["GET", "user:1"]);

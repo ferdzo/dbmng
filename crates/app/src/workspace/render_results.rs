@@ -1,16 +1,12 @@
-
 use dbmng_result_engine::ExecutionStatus;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::table::DataTable;
-use gpui_kit::component::{
-    h_resizable, resizable_panel, Icon, Sizable,
-};
+use gpui_kit::component::{Icon, Sizable, h_resizable, resizable_panel};
 use gpui_kit::*;
 
-
+use super::DbmngWorkspace;
 use super::keys::*;
 use super::state::*;
-use super::DbmngWorkspace;
 
 impl DbmngWorkspace {
     pub(super) fn render_results_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -130,5 +126,4 @@ impl DbmngWorkspace {
             ))
             .into_any_element()
     }
-
 }

@@ -26,41 +26,47 @@ impl Render for ErDiagramView {
         }
 
         // Precompute screen-space edge paths for the canvas paint closure.
-        type EdgeDrawSpec = (Point<Pixels>, Point<Pixels>, Point<Pixels>, Point<Pixels>, bool, bool);
-        let edge_draw_specs: Vec<EdgeDrawSpec> =
-            if let Some(data) = &self.data {
-                let z = self.zoom;
-                let pan = self.pan;
-                data.edges
-                    .iter()
-                    .filter(|e| visible.contains(&e.from_idx) && visible.contains(&e.to_idx))
-                    .filter_map(|e| {
-                        let from = data.tables.get(e.from_idx)?;
-                        let to = data.tables.get(e.to_idx)?;
-                        let (x1, y1, x2, y2) = edge_anchor_points(from, to);
-                        let sx1 = x1 * z + pan.x;
-                        let sy1 = y1 * z + pan.y;
-                        let sx2 = x2 * z + pan.x;
-                        let sy2 = y2 * z + pan.y;
-                        let dx = ((sx2 - sx1).abs() * 0.45).max(32.0 * z);
-                        let cx1 = if sx2 >= sx1 { sx1 + dx } else { sx1 - dx };
-                        let cx2 = if sx2 >= sx1 { sx2 - dx } else { sx2 + dx };
-                        let is_highlighted =
-                            focus_idx.is_some_and(|fi| e.from_idx == fi || e.to_idx == fi);
-                        let is_dimmed = focus_idx.is_some() && !is_highlighted;
-                        Some((
-                            point(px(sx1), px(sy1)),
-                            point(px(cx1), px(sy1)),
-                            point(px(cx2), px(sy2)),
-                            point(px(sx2), px(sy2)),
-                            is_highlighted,
-                            is_dimmed,
-                        ))
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
+        type EdgeDrawSpec = (
+            Point<Pixels>,
+            Point<Pixels>,
+            Point<Pixels>,
+            Point<Pixels>,
+            bool,
+            bool,
+        );
+        let edge_draw_specs: Vec<EdgeDrawSpec> = if let Some(data) = &self.data {
+            let z = self.zoom;
+            let pan = self.pan;
+            data.edges
+                .iter()
+                .filter(|e| visible.contains(&e.from_idx) && visible.contains(&e.to_idx))
+                .filter_map(|e| {
+                    let from = data.tables.get(e.from_idx)?;
+                    let to = data.tables.get(e.to_idx)?;
+                    let (x1, y1, x2, y2) = edge_anchor_points(from, to);
+                    let sx1 = x1 * z + pan.x;
+                    let sy1 = y1 * z + pan.y;
+                    let sx2 = x2 * z + pan.x;
+                    let sy2 = y2 * z + pan.y;
+                    let dx = ((sx2 - sx1).abs() * 0.45).max(32.0 * z);
+                    let cx1 = if sx2 >= sx1 { sx1 + dx } else { sx1 - dx };
+                    let cx2 = if sx2 >= sx1 { sx2 - dx } else { sx2 + dx };
+                    let is_highlighted =
+                        focus_idx.is_some_and(|fi| e.from_idx == fi || e.to_idx == fi);
+                    let is_dimmed = focus_idx.is_some() && !is_highlighted;
+                    Some((
+                        point(px(sx1), px(sy1)),
+                        point(px(cx1), px(sy1)),
+                        point(px(cx2), px(sy2)),
+                        point(px(sx2), px(sy2)),
+                        is_highlighted,
+                        is_dimmed,
+                    ))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         let bounds_cell = Rc::clone(&self.canvas_bounds);
         let edge_base_color = p.border_strong;
@@ -162,10 +168,11 @@ impl Render for ErDiagramView {
                                 let dx = f32::from(ev.position.x - start_mouse.x) / this.zoom;
                                 let dy = f32::from(ev.position.y - start_mouse.y) / this.zoom;
                                 if let Some(data) = &mut this.data
-                                    && let Some(node) = data.tables.get_mut(idx) {
-                                        node.x = start_pos.0 + dx;
-                                        node.y = start_pos.1 + dy;
-                                    }
+                                    && let Some(node) = data.tables.get_mut(idx)
+                                {
+                                    node.x = start_pos.0 + dx;
+                                    node.y = start_pos.1 + dy;
+                                }
                                 cx.notify();
                             }
                         }
@@ -299,6 +306,8 @@ impl Render for ErDiagramView {
                         },
                     ),
             )
-            .when_some(self.render_selection_footer(cx), |el, footer| el.child(footer))
+            .when_some(self.render_selection_footer(cx), |el, footer| {
+                el.child(footer)
+            })
     }
 }

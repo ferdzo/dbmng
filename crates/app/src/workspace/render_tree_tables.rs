@@ -1,20 +1,15 @@
-
-use dbmng_database::{
-    
-    TableKind,
-};
+use dbmng_database::TableKind;
 use dbmng_sql_engine::quote_qualified;
 use gpui_kit::assets::IconName;
+use gpui_kit::component::Icon;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::Icon;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use uuid::Uuid;
 
-
-use super::state::*;
 use super::DbmngWorkspace;
+use super::state::*;
 
 impl DbmngWorkspace {
     #[allow(clippy::too_many_arguments)]
@@ -56,7 +51,8 @@ impl DbmngWorkspace {
             TableKind::Collection => (IconName::Folder, p.accent),
         };
 
-        let group_name: SharedString = format!("tbl-row-{conn_id}-{db_name}-{ns_name}-{t_name}").into();
+        let group_name: SharedString =
+            format!("tbl-row-{conn_id}-{db_name}-{ns_name}-{t_name}").into();
         let db_hover_inspect = db_name.to_string();
         let ns_hover_inspect = ns_name.to_string();
         let t_hover_inspect = t_name.clone();
@@ -212,8 +208,8 @@ impl DbmngWorkspace {
                     let (db7, ns7, t7) = (db_menu.clone(), ns_menu.clone(), t_menu.clone());
                     let qualified = quote_qualified(engine, Some(&ns_menu), &t_menu);
 
-                    menu.item(PopupMenuItem::new("Browse Data").on_click(
-                        move |_, window, cx| {
+                    menu.item(
+                        PopupMenuItem::new("Browse Data").on_click(move |_, window, cx| {
                             let _ = v1.update(cx, |ws, cx| {
                                 ws.browse_table(
                                     conn_id,
@@ -224,10 +220,10 @@ impl DbmngWorkspace {
                                     cx,
                                 );
                             });
-                        },
-                    ))
-                    .item(PopupMenuItem::new("Inspect Structure").on_click(
-                        move |_, window, cx| {
+                        }),
+                    )
+                    .item(
+                        PopupMenuItem::new("Inspect Structure").on_click(move |_, window, cx| {
                             let _ = v6.update(cx, |ws, cx| {
                                 ws.inspect_table(
                                     conn_id,
@@ -240,10 +236,10 @@ impl DbmngWorkspace {
                                     cx,
                                 );
                             });
-                        },
-                    ))
-                    .item(PopupMenuItem::new("View DDL").on_click(
-                        move |_, window, cx| {
+                        }),
+                    )
+                    .item(
+                        PopupMenuItem::new("View DDL").on_click(move |_, window, cx| {
                             let _ = v7.update(cx, |ws, cx| {
                                 ws.inspect_table(
                                     conn_id,
@@ -256,11 +252,11 @@ impl DbmngWorkspace {
                                     cx,
                                 );
                             });
-                        },
-                    ))
+                        }),
+                    )
                     .separator()
-                    .item(PopupMenuItem::new("New SELECT Query").on_click(
-                        move |_, window, cx| {
+                    .item(
+                        PopupMenuItem::new("New SELECT Query").on_click(move |_, window, cx| {
                             let _ = v2.update(cx, |ws, cx| {
                                 ws.open_select_template(
                                     conn_id,
@@ -271,10 +267,10 @@ impl DbmngWorkspace {
                                     cx,
                                 );
                             });
-                        },
-                    ))
-                    .item(PopupMenuItem::new("Count Rows").on_click(
-                        move |_, window, cx| {
+                        }),
+                    )
+                    .item(
+                        PopupMenuItem::new("Count Rows").on_click(move |_, window, cx| {
                             let _ = v3.update(cx, |ws, cx| {
                                 ws.count_table_rows(
                                     conn_id,
@@ -285,8 +281,8 @@ impl DbmngWorkspace {
                                     cx,
                                 );
                             });
-                        },
-                    ))
+                        }),
+                    )
                     .separator()
                     .item(
                         PopupMenuItem::new(if expanded {
@@ -306,68 +302,68 @@ impl DbmngWorkspace {
                             });
                         }),
                     )
-                    .item(PopupMenuItem::new("Copy Qualified Name").on_click(
-                        move |_, _, cx| {
+                    .item(
+                        PopupMenuItem::new("Copy Qualified Name").on_click(move |_, _, cx| {
                             let _ = v5.update(cx, |ws, cx| {
                                 ws.copy_text(qualified.clone(), "table name", cx);
                             });
-                        },
-                    ))
+                        }),
+                    )
                 })
                 .into_any_element(),
         );
 
-        if expanded
-            && let Some(details) = live.catalog.get_table_details(db_name, ns_name, &t_name) {
-                for col in &details.columns {
-                    nodes.push(
-                        div()
-                            .h(px(24.0))
-                            .pl(px(indent + 20.0))
-                            .pr_2()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(5.0))
-                                    .min_w_0()
-                                    .child(
-                                        Icon::new(if col.is_primary_key {
-                                            IconName::KeyRound
-                                        } else {
-                                            IconName::Columns3
-                                        })
-                                        .size(px(12.0))
-                                        .text_color(if col.is_primary_key {
+        if expanded && let Some(details) = live.catalog.get_table_details(db_name, ns_name, &t_name)
+        {
+            for col in &details.columns {
+                nodes.push(
+                    div()
+                        .h(px(24.0))
+                        .pl(px(indent + 20.0))
+                        .pr_2()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
+                                .min_w_0()
+                                .child(
+                                    Icon::new(if col.is_primary_key {
+                                        IconName::KeyRound
+                                    } else {
+                                        IconName::Columns3
+                                    })
+                                    .size(px(12.0))
+                                    .text_color(
+                                        if col.is_primary_key {
                                             p.fg_secondary
                                         } else {
                                             p.fg_muted
-                                        }),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(12.0))
-                                            .text_color(p.fg_primary)
-                                            .truncate()
-                                            .child(col.name.clone()),
+                                        },
                                     ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(p.fg_muted)
-                                    .flex_shrink_0()
-                                    .child(col.data_type.clone()),
-                            )
-                            .into_any_element(),
-                    );
-                }
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(p.fg_primary)
+                                        .truncate()
+                                        .child(col.name.clone()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(p.fg_muted)
+                                .flex_shrink_0()
+                                .child(col.data_type.clone()),
+                        )
+                        .into_any_element(),
+                );
             }
+        }
     }
-
-
 }

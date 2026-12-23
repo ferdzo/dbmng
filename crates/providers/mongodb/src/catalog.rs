@@ -8,13 +8,13 @@ use dbmng_database::{
     RoutineInfo, TableDetails, TableInfo, TableKind,
 };
 use futures::TryStreamExt;
-use mongodb::bson::{doc, Bson, Document};
+use mongodb::IndexModel;
+use mongodb::bson::{Bson, Document, doc};
 use mongodb::options::FindOptions;
 use mongodb::results::CollectionSpecification;
-use mongodb::IndexModel;
 
-use crate::types::bson_type_name;
 use crate::MongoDbSession;
+use crate::types::bson_type_name;
 
 #[async_trait]
 impl CatalogProvider for MongoDbSession {
@@ -137,11 +137,7 @@ impl CatalogProvider for MongoDbSession {
                     .as_ref()
                     .and_then(|o| o.name.clone())
                     .unwrap_or_else(|| "index".to_string());
-                let is_unique = idx
-                    .options
-                    .as_ref()
-                    .and_then(|o| o.unique)
-                    .unwrap_or(false);
+                let is_unique = idx.options.as_ref().and_then(|o| o.unique).unwrap_or(false);
                 let is_primary = name == "_id_";
                 let cols: Vec<String> = idx
                     .keys
@@ -164,11 +160,7 @@ impl CatalogProvider for MongoDbSession {
 
         // 3. Fetch collection specification for createCollection options.
         let mut spec: Option<CollectionSpecification> = None;
-        if let Ok(mut spec_cursor) = db
-            .list_collections()
-            .filter(doc! { "name": table })
-            .await
-        {
+        if let Ok(mut spec_cursor) = db.list_collections().filter(doc! { "name": table }).await {
             spec = spec_cursor.try_next().await.ok().flatten();
         }
 
@@ -227,25 +219,30 @@ fn render_mongodb_ddl(
             create_opts.insert("max".into(), serde_json::json!(max));
         }
         if let Some(ref validator) = opts.validator
-            && let Ok(v) = serde_json::to_value(validator) {
-                create_opts.insert("validator".into(), v);
-            }
+            && let Ok(v) = serde_json::to_value(validator)
+        {
+            create_opts.insert("validator".into(), v);
+        }
         if let Some(ref level) = opts.validation_level
-            && let Ok(v) = serde_json::to_value(level) {
-                create_opts.insert("validationLevel".into(), v);
-            }
+            && let Ok(v) = serde_json::to_value(level)
+        {
+            create_opts.insert("validationLevel".into(), v);
+        }
         if let Some(ref action) = opts.validation_action
-            && let Ok(v) = serde_json::to_value(action) {
-                create_opts.insert("validationAction".into(), v);
-            }
+            && let Ok(v) = serde_json::to_value(action)
+        {
+            create_opts.insert("validationAction".into(), v);
+        }
         if let Some(ref ts) = opts.timeseries
-            && let Ok(v) = serde_json::to_value(ts) {
-                create_opts.insert("timeseries".into(), v);
-            }
+            && let Ok(v) = serde_json::to_value(ts)
+        {
+            create_opts.insert("timeseries".into(), v);
+        }
         if let Some(ref collation) = opts.collation
-            && let Ok(v) = serde_json::to_value(collation) {
-                create_opts.insert("collation".into(), v);
-            }
+            && let Ok(v) = serde_json::to_value(collation)
+        {
+            create_opts.insert("collation".into(), v);
+        }
     }
 
     if create_opts.is_empty() {
@@ -253,9 +250,7 @@ fn render_mongodb_ddl(
     } else {
         let opts_json = serde_json::to_string_pretty(&serde_json::Value::Object(create_opts))
             .unwrap_or_else(|_| "{}".to_string());
-        lines.push(format!(
-            "db.createCollection({quoted_table}, {opts_json});"
-        ));
+        lines.push(format!("db.createCollection({quoted_table}, {opts_json});"));
     }
 
     for idx in indexes {
@@ -263,8 +258,7 @@ fn render_mongodb_ddl(
         if idx_name == Some("_id_") {
             continue;
         }
-        let keys_json =
-            serde_json::to_string(&idx.keys).unwrap_or_else(|_| "{}".to_string());
+        let keys_json = serde_json::to_string(&idx.keys).unwrap_or_else(|_| "{}".to_string());
         let mut idx_opts = serde_json::Map::new();
         if let Some(ref o) = idx.options {
             if let Some(ref n) = o.name {
@@ -283,9 +277,10 @@ fn render_mongodb_ddl(
                 );
             }
             if let Some(ref partial) = o.partial_filter_expression
-                && let Ok(v) = serde_json::to_value(partial) {
-                    idx_opts.insert("partialFilterExpression".into(), v);
-                }
+                && let Ok(v) = serde_json::to_value(partial)
+            {
+                idx_opts.insert("partialFilterExpression".into(), v);
+            }
         }
 
         if idx_opts.is_empty() {
@@ -293,9 +288,8 @@ fn render_mongodb_ddl(
                 "db.getCollection({quoted_table}).createIndex({keys_json});"
             ));
         } else {
-            let opts_json =
-                serde_json::to_string(&serde_json::Value::Object(idx_opts))
-                    .unwrap_or_else(|_| "{}".to_string());
+            let opts_json = serde_json::to_string(&serde_json::Value::Object(idx_opts))
+                .unwrap_or_else(|_| "{}".to_string());
             lines.push(format!(
                 "db.getCollection({quoted_table}).createIndex({keys_json}, {opts_json});"
             ));
@@ -354,14 +348,7 @@ mod tests {
 
     #[test]
     fn escapes_collection_names_and_comment_newlines_in_ddl() {
-        let ddl = render_mongodb_ddl(
-            "app\ndb",
-            "col\"\\name\ninjected",
-            Some(1),
-            1,
-            None,
-            &[],
-        );
+        let ddl = render_mongodb_ddl("app\ndb", "col\"\\name\ninjected", Some(1), 1, None, &[]);
         let first_line = ddl.lines().next().unwrap();
         assert!(!first_line.contains('\n'));
         assert!(first_line.contains("// Collection: app db.col\"\\name injected"));

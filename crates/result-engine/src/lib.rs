@@ -7,8 +7,8 @@
 mod export;
 
 pub use export::{
-    db_value_to_csv_cell, db_value_to_json, db_value_to_sql_literal, escape_csv_cell,
-    neutralize_csv_formula, ExportFormat,
+    ExportFormat, db_value_to_csv_cell, db_value_to_json, db_value_to_sql_literal, escape_csv_cell,
+    neutralize_csv_formula,
 };
 
 use std::cmp::Ordering;
@@ -138,8 +138,8 @@ impl ResultBuffer {
                 true
             }
             QueryEvent::RowsBatch(batch) => {
-                let needle = (!self.filter_text.is_empty())
-                    .then(|| self.filter_text.to_ascii_lowercase());
+                let needle =
+                    (!self.filter_text.is_empty()).then(|| self.filter_text.to_ascii_lowercase());
                 for row in batch {
                     self.total_rows_seen += 1;
                     if self.rows.len() < self.max_buffered_rows {
@@ -424,7 +424,9 @@ pub fn build_table_browse_query(
         sql.push_str(" ORDER BY (SELECT NULL)");
     }
     if matches!(engine, DatabaseEngine::Mssql | DatabaseEngine::Oracle) {
-        sql.push_str(&format!(" OFFSET {offset} ROWS FETCH NEXT {limit} ROWS ONLY"));
+        sql.push_str(&format!(
+            " OFFSET {offset} ROWS FETCH NEXT {limit} ROWS ONLY"
+        ));
     } else {
         sql.push_str(&format!(" LIMIT {limit} OFFSET {offset}"));
     }
@@ -557,7 +559,10 @@ mod tests {
         assert_eq!(buf.visible_row(0).unwrap()[0], DbValue::Float64(-1.0));
         assert_eq!(buf.visible_row(1).unwrap()[0], DbValue::Float64(0.0));
         assert_eq!(buf.visible_row(2).unwrap()[0], DbValue::Float64(2.0));
-        assert_eq!(buf.visible_row(3).unwrap()[0], DbValue::Float64(f64::INFINITY));
+        assert_eq!(
+            buf.visible_row(3).unwrap()[0],
+            DbValue::Float64(f64::INFINITY)
+        );
         assert!(matches!(buf.visible_row(4).unwrap()[0], DbValue::Float64(f) if f.is_nan()));
         assert!(matches!(buf.visible_row(5).unwrap()[0], DbValue::Float64(f) if f.is_nan()));
     }

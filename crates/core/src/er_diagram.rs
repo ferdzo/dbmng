@@ -296,7 +296,10 @@ impl DbmngCore {
         for ns in &namespaces {
             let tbls = self.list_tables(session_id, database, ns, false).await?;
             for t in tbls {
-                if matches!(t.kind, TableKind::Table | TableKind::View | TableKind::MaterializedView) {
+                if matches!(
+                    t.kind,
+                    TableKind::Table | TableKind::View | TableKind::MaterializedView
+                ) {
                     all_tables.push(t);
                 }
             }
@@ -375,7 +378,10 @@ impl DbmngCore {
         let mut name_only_to_idx: HashMap<String, usize> = HashMap::new();
         for (idx, tbl) in all_tables.iter().enumerate() {
             key_to_idx.insert(
-                (tbl.namespace.to_ascii_lowercase(), tbl.name.to_ascii_lowercase()),
+                (
+                    tbl.namespace.to_ascii_lowercase(),
+                    tbl.name.to_ascii_lowercase(),
+                ),
                 idx,
             );
             name_only_to_idx
@@ -550,10 +556,11 @@ fn layout_er_nodes(nodes: &mut [ErTableNode], edges: &[ErEdge]) {
         }
         // Break pure cycles by seeding the most-referenced node.
         if queue.is_empty()
-            && let Some(&root) = comp.iter().max_by_key(|&&u| in_refs[u].len()) {
-                layer_of.insert(root, 0);
-                queue.push_back(root);
-            }
+            && let Some(&root) = comp.iter().max_by_key(|&&u| in_refs[u].len())
+        {
+            layer_of.insert(root, 0);
+            queue.push_back(root);
+        }
 
         let max_depth = comp.len();
         while let Some(u) = queue.pop_front() {
@@ -724,8 +731,14 @@ mod tests {
         }];
 
         layout_er_nodes(&mut nodes, &edges);
-        assert!(nodes[1].x > nodes[0].x, "child table should sit to the right of parent");
-        assert!(nodes[2].y > nodes[0].y + nodes[0].height, "isolated table sits below component");
+        assert!(
+            nodes[1].x > nodes[0].x,
+            "child table should sit to the right of parent"
+        );
+        assert!(
+            nodes[2].y > nodes[0].y + nodes[0].height,
+            "isolated table sits below component"
+        );
     }
 
     #[test]
@@ -821,7 +834,10 @@ mod tests {
             .unwrap();
         while s2.events.recv().await.is_some() {}
 
-        let er = core.build_er_diagram(sid, "main", Some("main"), None).await.unwrap();
+        let er = core
+            .build_er_diagram(sid, "main", Some("main"), None)
+            .await
+            .unwrap();
         assert_eq!(er.tables.len(), 2);
         assert_eq!(er.edges.len(), 1);
         assert_eq!(er.tables[er.edges[0].from_idx].name, "orders");

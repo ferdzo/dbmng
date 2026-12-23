@@ -3,7 +3,7 @@ use std::process::ExitCode;
 
 use serde_json::Value;
 
-use super::format::{print_table, OutputFormat};
+use super::format::{OutputFormat, print_table};
 use super::print_help;
 use super::util::{next_arg, resolve_db_and_schema, with_session};
 
@@ -67,77 +67,82 @@ pub fn run(args: &[String]) -> ExitCode {
     };
 
     let db_arg = database.clone();
-    with_session(&conn_target, db_arg.as_deref(), move |core, session_id| async move {
-        let (db_name, ns_name) =
-            resolve_db_and_schema(&core, session_id, database.as_deref(), schema.as_deref()).await;
+    with_session(
+        &conn_target,
+        db_arg.as_deref(),
+        move |core, session_id| async move {
+            let (db_name, ns_name) =
+                resolve_db_and_schema(&core, session_id, database.as_deref(), schema.as_deref())
+                    .await;
 
-        let tables = match core.list_tables(session_id, &db_name, &ns_name, true).await {
-            Ok(t) => t,
-            Err(e) => {
-                eprintln!("error: {e}");
-                return ExitCode::FAILURE;
-            }
-        };
+            let tables = match core.list_tables(session_id, &db_name, &ns_name, true).await {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
 
-        match format {
-            OutputFormat::Json | OutputFormat::Jsonl => {
-                let items: Vec<Value> = tables
-                    .iter()
-                    .map(|t| {
-                        serde_json::json!({
-                            "database": t.database,
-                            "schema": t.namespace,
-                            "name": t.name,
-                            "kind": format!("{:?}", t.kind),
-                            "estimated_rows": t.estimated_rows,
+            match format {
+                OutputFormat::Json | OutputFormat::Jsonl => {
+                    let items: Vec<Value> = tables
+                        .iter()
+                        .map(|t| {
+                            serde_json::json!({
+                                "database": t.database,
+                                "schema": t.namespace,
+                                "name": t.name,
+                                "kind": format!("{:?}", t.kind),
+                                "estimated_rows": t.estimated_rows,
+                            })
                         })
-                    })
-                    .collect();
-                if format == OutputFormat::Jsonl {
-                    for item in items {
-                        println!("{}", serde_json::to_string(&item).unwrap_or_default());
+                        .collect();
+                    if format == OutputFormat::Jsonl {
+                        for item in items {
+                            println!("{}", serde_json::to_string(&item).unwrap_or_default());
+                        }
+                    } else {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&items).unwrap_or_default()
+                        );
                     }
-                } else {
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&items).unwrap_or_default()
-                    );
+                }
+                OutputFormat::Csv => {
+                    let mut wtr = csv::Writer::from_writer(io::stdout());
+                    let _ = wtr.write_record(["schema", "name", "kind", "estimated_rows"]);
+                    for t in &tables {
+                        let _ = wtr.write_record([
+                            t.namespace.as_str(),
+                            t.name.as_str(),
+                            &format!("{:?}", t.kind),
+                            &t.estimated_rows.map(|r| r.to_string()).unwrap_or_default(),
+                        ]);
+                    }
+                    let _ = wtr.flush();
+                }
+                OutputFormat::Table => {
+                    let headers = ["schema", "name", "kind", "est_rows"]
+                        .map(str::to_string)
+                        .to_vec();
+                    let rows: Vec<Vec<String>> = tables
+                        .iter()
+                        .map(|t| {
+                            vec![
+                                t.namespace.clone(),
+                                t.name.clone(),
+                                format!("{:?}", t.kind),
+                                t.estimated_rows
+                                    .map(|r| r.to_string())
+                                    .unwrap_or_else(|| "—".to_string()),
+                            ]
+                        })
+                        .collect();
+                    print_table(&headers, &rows);
+                    eprintln!("{} object(s) in {db_name}.{ns_name}", tables.len());
                 }
             }
-            OutputFormat::Csv => {
-                let mut wtr = csv::Writer::from_writer(io::stdout());
-                let _ = wtr.write_record(["schema", "name", "kind", "estimated_rows"]);
-                for t in &tables {
-                    let _ = wtr.write_record([
-                        t.namespace.as_str(),
-                        t.name.as_str(),
-                        &format!("{:?}", t.kind),
-                        &t.estimated_rows.map(|r| r.to_string()).unwrap_or_default(),
-                    ]);
-                }
-                let _ = wtr.flush();
-            }
-            OutputFormat::Table => {
-                let headers = ["schema", "name", "kind", "est_rows"]
-                    .map(str::to_string)
-                    .to_vec();
-                let rows: Vec<Vec<String>> = tables
-                    .iter()
-                    .map(|t| {
-                        vec![
-                            t.namespace.clone(),
-                            t.name.clone(),
-                            format!("{:?}", t.kind),
-                            t.estimated_rows
-                                .map(|r| r.to_string())
-                                .unwrap_or_else(|| "—".to_string()),
-                        ]
-                    })
-                    .collect();
-                print_table(&headers, &rows);
-                eprintln!("{} object(s) in {db_name}.{ns_name}", tables.len());
-            }
-        }
-        ExitCode::SUCCESS
-    })
+            ExitCode::SUCCESS
+        },
+    )
 }

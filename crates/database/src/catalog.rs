@@ -169,7 +169,8 @@ impl TableDetails {
             None => q(table),
         };
 
-        let mut body_lines: Vec<String> = Vec::with_capacity(self.columns.len() + self.constraints.len());
+        let mut body_lines: Vec<String> =
+            Vec::with_capacity(self.columns.len() + self.constraints.len());
         for col in &self.columns {
             let mut line = format!("    {} {}", q(&col.name), col.data_type);
             if !col.nullable {
@@ -184,10 +185,11 @@ impl TableDetails {
             body_lines.push(line);
         }
 
-        let has_defined_constraints = self
-            .constraints
-            .iter()
-            .any(|c| c.definition.as_deref().is_some_and(|d| !d.trim().is_empty()));
+        let has_defined_constraints = self.constraints.iter().any(|c| {
+            c.definition
+                .as_deref()
+                .is_some_and(|d| !d.trim().is_empty())
+        });
 
         if has_defined_constraints {
             for con in &self.constraints {
@@ -211,7 +213,12 @@ impl TableDetails {
                 if fk.columns.is_empty() || fk.referenced_columns.is_empty() {
                     continue;
                 }
-                let cols = fk.columns.iter().map(|c| q(c)).collect::<Vec<_>>().join(", ");
+                let cols = fk
+                    .columns
+                    .iter()
+                    .map(|c| q(c))
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 let ref_cols = fk
                     .referenced_columns
                     .iter()
@@ -221,7 +228,11 @@ impl TableDetails {
                 let ref_tbl = if fk.referenced_namespace.trim().is_empty() {
                     q(&fk.referenced_table)
                 } else {
-                    format!("{}.{}", q(&fk.referenced_namespace), q(&fk.referenced_table))
+                    format!(
+                        "{}.{}",
+                        q(&fk.referenced_namespace),
+                        q(&fk.referenced_table)
+                    )
                 };
                 let mut fk_line = format!(
                     "    CONSTRAINT {} FOREIGN KEY ({cols}) REFERENCES {ref_tbl} ({ref_cols})",
@@ -252,11 +263,19 @@ impl TableDetails {
             .collect();
 
         for idx in &self.indexes {
-            if idx.is_primary || idx.columns.is_empty() || constraint_names.contains(idx.name.as_str()) {
+            if idx.is_primary
+                || idx.columns.is_empty()
+                || constraint_names.contains(idx.name.as_str())
+            {
                 continue;
             }
             let unique_kw = if idx.is_unique { "UNIQUE " } else { "" };
-            let cols = idx.columns.iter().map(|c| q(c)).collect::<Vec<_>>().join(", ");
+            let cols = idx
+                .columns
+                .iter()
+                .map(|c| q(c))
+                .collect::<Vec<_>>()
+                .join(", ");
             ddl.push_str(&format!(
                 "\n\nCREATE {unique_kw}INDEX {} ON {q_rel} ({cols});",
                 q(&idx.name)
@@ -410,7 +429,9 @@ impl CatalogCache {
         for (key, details) in &self.table_details {
             let table_match = key.table.eq_ignore_ascii_case(table);
             let ns_match = match namespace {
-                Some(ns) => key.namespace.eq_ignore_ascii_case(ns) || key.database.eq_ignore_ascii_case(ns),
+                Some(ns) => {
+                    key.namespace.eq_ignore_ascii_case(ns) || key.database.eq_ignore_ascii_case(ns)
+                }
                 None => true,
             };
             if table_match && ns_match {
@@ -426,7 +447,9 @@ impl CatalogCache {
         for (key, details) in &self.table_details {
             let table_match = key.table.eq_ignore_ascii_case(table);
             let ns_match = match namespace {
-                Some(ns) => key.namespace.eq_ignore_ascii_case(ns) || key.database.eq_ignore_ascii_case(ns),
+                Some(ns) => {
+                    key.namespace.eq_ignore_ascii_case(ns) || key.database.eq_ignore_ascii_case(ns)
+                }
                 None => true,
             };
             if table_match && ns_match {

@@ -6,7 +6,7 @@ use std::time::Instant;
 use dbmng_database::{DatabaseSession, DbError, MutexExt, QueryEvent, QueryLanguage};
 use dbmng_sql_engine::{check_read_only_sql, extract_complete_statements};
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::sync::{mpsc, Notify};
+use tokio::sync::{Notify, mpsc};
 use uuid::Uuid;
 
 use crate::{
@@ -505,7 +505,8 @@ mod tests {
     #[tokio::test]
     async fn execute_file_emits_script_completed_when_begin_transaction_fails() {
         let core = DbmngCore::open_in_memory().unwrap();
-        let sql_path = std::env::temp_dir().join(format!("dbmng_begin_fail_{}.sql", Uuid::new_v4()));
+        let sql_path =
+            std::env::temp_dir().join(format!("dbmng_begin_fail_{}.sql", Uuid::new_v4()));
         std::fs::write(&sql_path, "SELECT 1;\n").unwrap();
 
         let mut stream = core

@@ -228,18 +228,18 @@ pub(crate) async fn stream_compact_rows(
             tx,
         )
         .await
-        {
-            match err {
-                LineControl::StopConsumerClosed => return,
-                LineControl::ReachedMaxRows => {}
-                LineControl::ParseError(msg) => {
-                    let _ = tx
-                        .send(QueryEvent::Error(DbError::query_message(msg)))
-                        .await;
-                    return;
-                }
+    {
+        match err {
+            LineControl::StopConsumerClosed => return,
+            LineControl::ReachedMaxRows => {}
+            LineControl::ParseError(msg) => {
+                let _ = tx
+                    .send(QueryEvent::Error(DbError::query_message(msg)))
+                    .await;
+                return;
             }
         }
+    }
 
     flush_and_complete(&mut batch, total_rows, started, tx).await;
 }
@@ -433,28 +433,30 @@ fn sanitize_json_unicode(input: &str) -> String {
         }
 
         if ch == '\\' {
-            if i + 1 < bytes.len() && bytes[i + 1] == b'u'
-                && let Some(code) = parse_hex4(bytes.get(i + 2..i + 6)) {
-                    if (0xD800..=0xDBFF).contains(&code) {
-                        // High surrogate: keep only if immediately followed by a low surrogate.
-                        if bytes.get(i + 6..i + 8) == Some(b"\\u")
-                            && parse_hex4(bytes.get(i + 8..i + 12))
-                                .is_some_and(|low| (0xDC00..=0xDFFF).contains(&low))
-                        {
-                            out.push_str(&input[i..i + 12]);
-                            i += 12;
-                        } else {
-                            out.push_str("\\uFFFD");
-                            i += 6;
-                        }
-                        continue;
-                    } else if (0xDC00..=0xDFFF).contains(&code) {
-                        // Unpaired low surrogate.
+            if i + 1 < bytes.len()
+                && bytes[i + 1] == b'u'
+                && let Some(code) = parse_hex4(bytes.get(i + 2..i + 6))
+            {
+                if (0xD800..=0xDBFF).contains(&code) {
+                    // High surrogate: keep only if immediately followed by a low surrogate.
+                    if bytes.get(i + 6..i + 8) == Some(b"\\u")
+                        && parse_hex4(bytes.get(i + 8..i + 12))
+                            .is_some_and(|low| (0xDC00..=0xDFFF).contains(&low))
+                    {
+                        out.push_str(&input[i..i + 12]);
+                        i += 12;
+                    } else {
                         out.push_str("\\uFFFD");
                         i += 6;
-                        continue;
                     }
+                    continue;
+                } else if (0xDC00..=0xDFFF).contains(&code) {
+                    // Unpaired low surrogate.
+                    out.push_str("\\uFFFD");
+                    i += 6;
+                    continue;
                 }
+            }
             // Copy escaped pair (`\\`, `\"`, `\n`, `\uXXXX`, etc.) verbatim so `\\uD800` isn't rewritten.
             if let Some(next_ch) = input[i + 1..].chars().next() {
                 out.push('\\');
@@ -494,10 +496,14 @@ mod tests {
         assert!(should_stream_rows("SHOW TABLES"));
         assert!(!should_stream_rows("SELECT 1 FORMAT TabSeparated"));
         assert!(!should_stream_rows("INSERT INTO t VALUES (1)"));
-        assert!(!should_stream_rows("CREATE TABLE t (id UInt64) ENGINE = Memory"));
+        assert!(!should_stream_rows(
+            "CREATE TABLE t (id UInt64) ENGINE = Memory"
+        ));
 
         // Leading comments and parenthesized SELECT.
-        assert!(should_stream_rows("-- leading comment\n/* block */ (SELECT 1)"));
+        assert!(should_stream_rows(
+            "-- leading comment\n/* block */ (SELECT 1)"
+        ));
         assert!(should_stream_rows("/* FORMAT CSV */ SELECT 1"));
 
         // " format " inside a string literal or comment must not suppress streaming.

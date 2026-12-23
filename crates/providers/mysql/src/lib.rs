@@ -18,7 +18,7 @@ use dbmng_database::{
 use futures::StreamExt;
 use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Opts, OptsBuilder, Row, SslOpts};
-use tokio::sync::{mpsc, Mutex, RwLock};
+use tokio::sync::{Mutex, RwLock, mpsc};
 use tracing::debug;
 
 use crate::error::map_mysql_error;
@@ -248,7 +248,10 @@ impl DatabaseSession for MySqlSession {
                                                 &mut batch,
                                                 Vec::with_capacity(batch_size),
                                             );
-                                            if tx.send(QueryEvent::RowsBatch(to_send)).await.is_err()
+                                            if tx
+                                                .send(QueryEvent::RowsBatch(to_send))
+                                                .await
+                                                .is_err()
                                             {
                                                 debug!("MySQL receiver dropped; stopping stream");
                                                 stopped_early = true;
@@ -380,10 +383,7 @@ impl MySqlProvider {
         Self
     }
 
-    fn build_opts(
-        config: &ConnectionConfig,
-        credentials: &ConnectionCredentials,
-    ) -> Opts {
+    fn build_opts(config: &ConnectionConfig, credentials: &ConnectionCredentials) -> Opts {
         let mut builder = OptsBuilder::default()
             .ip_or_hostname(&config.host)
             .tcp_port(config.port)

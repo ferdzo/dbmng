@@ -5,11 +5,11 @@ use std::collections::BTreeMap;
 use async_trait::async_trait;
 use dbmng_database::{
     CatalogProvider, ColumnInfo, ConstraintInfo, DatabaseInfo, DbError, DbResult, ForeignKeyInfo,
-    IndexInfo, NamespaceInfo, RoutineInfo, RoutineKind, TableDetails, TableInfo,
-    TableKind, TriggerInfo,
+    IndexInfo, NamespaceInfo, RoutineInfo, RoutineKind, TableDetails, TableInfo, TableKind,
+    TriggerInfo,
 };
 
-use crate::{open_oracle_conn, OracleConnectParams, OracleSession};
+use crate::{OracleConnectParams, OracleSession, open_oracle_conn};
 
 fn with_catalog_conn<T>(
     slot: &std::sync::Mutex<Option<oracledb::Connection>>,
@@ -86,8 +86,7 @@ impl CatalogProvider for OracleSession {
 
                 let mut out = Vec::new();
                 for row_res in cursor {
-                    let row = row_res
-                        .map_err(|e| DbError::query_message(e.to_string()))?;
+                    let row = row_res.map_err(|e| DbError::query_message(e.to_string()))?;
                     if let Ok(Some(owner)) = row.get::<Option<String>>(0) {
                         let is_system = SYSTEM_SCHEMAS.contains(&owner.as_str());
                         out.push(NamespaceInfo {
@@ -109,7 +108,11 @@ impl CatalogProvider for OracleSession {
         let params = self.catalog_params.clone();
         let db_name = self.db_name.clone();
         let owner = if namespace.trim().is_empty() {
-            self.current_schema.lock().ok().map(|g| g.clone()).unwrap_or_default()
+            self.current_schema
+                .lock()
+                .ok()
+                .map(|g| g.clone())
+                .unwrap_or_default()
         } else {
             namespace.trim().to_string()
         };
@@ -168,10 +171,17 @@ impl CatalogProvider for OracleSession {
 
                 let mut out = Vec::new();
                 for row_res in cursor {
-                    let row = row_res
-                        .map_err(|e| DbError::query_message(e.to_string()))?;
-                    let name = row.get::<Option<String>>(0).ok().flatten().unwrap_or_default();
-                    let kind_str = row.get::<Option<String>>(1).ok().flatten().unwrap_or_default();
+                    let row = row_res.map_err(|e| DbError::query_message(e.to_string()))?;
+                    let name = row
+                        .get::<Option<String>>(0)
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default();
+                    let kind_str = row
+                        .get::<Option<String>>(1)
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default();
                     let kind = if kind_str == "PROCEDURE" {
                         RoutineKind::Procedure
                     } else {
@@ -202,7 +212,11 @@ impl CatalogProvider for OracleSession {
         let cat = self.catalog_conn.clone();
         let params = self.catalog_params.clone();
         let owner = if namespace.trim().is_empty() {
-            self.current_schema.lock().ok().map(|g| g.clone()).unwrap_or_default()
+            self.current_schema
+                .lock()
+                .ok()
+                .map(|g| g.clone())
+                .unwrap_or_default()
         } else {
             namespace.trim().to_string()
         };

@@ -5,8 +5,8 @@
 //! table alias resolution, and catalog-backed autocomplete.
 
 pub mod completion;
-pub mod dialect;
 pub mod diagnostics;
+pub mod dialect;
 pub mod explain;
 pub mod format;
 pub mod lexer;
@@ -16,18 +16,18 @@ pub mod safety;
 pub mod statements;
 pub mod variables;
 
-pub use completion::{complete, resolve_table_aliases, CompletionItem, CompletionKind, TableAlias};
+pub use completion::{CompletionItem, CompletionKind, TableAlias, complete, resolve_table_aliases};
+pub use diagnostics::{DiagnosticSeverity, SqlDiagnostic, diagnose};
 pub use dialect::{quote_identifier, quote_qualified};
-pub use diagnostics::{diagnose, DiagnosticSeverity, SqlDiagnostic};
 pub use explain::build_explain_sql;
 pub use format::format_sql;
-pub use lexer::{highlight, tokenize, HighlightKind, HighlightSpan, Token, TokenKind};
-pub use monitor::{build_kill_query_sql, session_monitor_spec, SessionMonitorSpec};
+pub use lexer::{HighlightKind, HighlightSpan, Token, TokenKind, highlight, tokenize};
+pub use monitor::{SessionMonitorSpec, build_kill_query_sql, session_monitor_spec};
 pub use readonly::check_read_only_sql;
-pub use safety::{detect_destructive_statements, DestructiveKind, DestructiveWarning};
+pub use safety::{DestructiveKind, DestructiveWarning, detect_destructive_statements};
 pub use statements::{
-    extract_complete_statements, split_statements, statement_at_cursor, IncrementalSplit,
-    StatementSpan,
+    IncrementalSplit, StatementSpan, extract_complete_statements, split_statements,
+    statement_at_cursor,
 };
 pub use variables::{extract_variables, substitute_variables};
 
@@ -171,9 +171,11 @@ mod tests {
         let catalog = sample_catalog();
         let sql = "SELECT * FROM us";
         let items = complete(sql, sql.len(), DatabaseEngine::Postgres, Some(&catalog));
-        assert!(items
-            .iter()
-            .any(|i| i.label == "users" && i.kind == CompletionKind::Table));
+        assert!(
+            items
+                .iter()
+                .any(|i| i.label == "users" && i.kind == CompletionKind::Table)
+        );
 
         let sql2 = "SELECT * FROM public.";
         let items2 = complete(sql2, sql2.len(), DatabaseEngine::Postgres, Some(&catalog));

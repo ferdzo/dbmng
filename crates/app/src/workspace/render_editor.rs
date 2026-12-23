@@ -1,19 +1,13 @@
-
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{
-    default_context_menu, Editor, Redo, Undo,
-};
-use gpui_kit::component::{
-    Icon, Sizable,
-};
+use gpui_kit::component::input::{Editor, Redo, Undo, default_context_menu};
+use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-
+use super::DbmngWorkspace;
 use super::keys::*;
 use super::state::*;
-use super::DbmngWorkspace;
 
 impl DbmngWorkspace {
     pub(super) fn render_editor_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -56,34 +50,29 @@ impl DbmngWorkspace {
                                         LARGE_PREVIEW_BYTES / 1024
                                     )),
                             )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .flex_shrink_0()
-                                    .child(if is_streaming {
-                                        Button::new("stream-stop")
-                                            .ghost()
-                                            .xsmall()
-                                            .icon(IconName::Square)
-                                            .label("Stop Stream")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.cancel_active_query(cx);
-                                            }))
-                                            .into_any_element()
-                                    } else {
-                                        Button::new("stream-run-file")
-                                            .ghost()
-                                            .xsmall()
-                                            .icon(IconName::Play)
-                                            .label("Run Full File from Disk")
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.stream_execute_sql_file(tab_idx, cx);
-                                            }))
-                                            .into_any_element()
-                                    }),
-                            ),
+                            .child(div().flex().items_center().gap_2().flex_shrink_0().child(
+                                if is_streaming {
+                                    Button::new("stream-stop")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::Square)
+                                        .label("Stop Stream")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.cancel_active_query(cx);
+                                        }))
+                                        .into_any_element()
+                                } else {
+                                    Button::new("stream-run-file")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::Play)
+                                        .label("Run Full File from Disk")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.stream_execute_sql_file(tab_idx, cx);
+                                        }))
+                                        .into_any_element()
+                                },
+                            )),
                     )
                 },
             )
@@ -233,5 +222,4 @@ impl DbmngWorkspace {
                     }),
             )
     }
-
 }

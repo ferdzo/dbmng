@@ -1,17 +1,13 @@
-
 use dbmng_database::DatabaseEngine;
 use dbmng_result_engine::ExportFormat;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{
-    Icon, TitleBar,
-};
+use gpui_kit::component::{Icon, TitleBar};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-
+use super::DbmngWorkspace;
 use super::keys::*;
 use super::state::*;
-use super::DbmngWorkspace;
 
 impl DbmngWorkspace {
     pub(super) fn render_engine_mark(&self, engine: DatabaseEngine) -> impl IntoElement {
@@ -50,7 +46,11 @@ impl DbmngWorkspace {
                         } else {
                             hsla(0.0, 0.0, 0.0, 0.0)
                         })
-                        .text_color(if is_open { p.fg_primary } else { p.fg_secondary })
+                        .text_color(if is_open {
+                            p.fg_primary
+                        } else {
+                            p.fg_secondary
+                        })
                         .hover(|s| s.bg(p.hover).text_color(p.fg_primary))
                         .focus(|s| s.border_1().border_color(p.border_focus))
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -66,14 +66,12 @@ impl DbmngWorkspace {
                 .when(is_open, |el| {
                     el.child(
                         deferred(
-                            anchored()
-                                .snap_to_window_with_margin(px(8.0))
-                                .child(
-                                    div()
-                                        .occlude()
-                                        .pt(px(2.0))
-                                        .child(self.render_top_menu_dropdown(menu, cx)),
-                                ),
+                            anchored().snap_to_window_with_margin(px(8.0)).child(
+                                div()
+                                    .occlude()
+                                    .pt(px(2.0))
+                                    .child(self.render_top_menu_dropdown(menu, cx)),
+                            ),
                         )
                         .with_priority(1),
                     )
@@ -113,76 +111,66 @@ impl DbmngWorkspace {
                 )
                 // Center: Responsive command palette search bar that shrinks gracefully
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .justify_center()
-                        .child(
-                            div()
-                                .id("tb-command-trigger")
-                                .focusable()
-                                .flex_1()
-                                .min_w(px(120.0))
-                                .max_w(px(340.0))
-                                .h(px(24.0))
-                                .px(px(10.0))
-                                .rounded(px(2.0))
-                                .bg(hsla(0.0, 0.0, 0.0, 0.0))
-                                .border_1()
-                                .border_color(p.border_default)
-                                .hover(|s| s.border_color(p.border_strong).bg(p.hover))
-                                .focus(|s| s.border_color(p.border_focus))
-                                .cursor_pointer()
-                                .overflow_hidden()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .text_size(px(11.5))
-                                .text_color(p.fg_muted)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_menu = None;
-                                    this.open_command_palette(window, cx);
-                                }))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.0))
-                                        .min_w_0()
-                                        .child(
-                                            Icon::new(IconName::Search)
-                                                .size(px(12.0))
-                                                .flex_shrink_0(),
-                                        )
-                                        .child(
-                                            div()
-                                                .min_w_0()
-                                                .truncate()
-                                                .child("Search anything..."),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .text_size(px(11.0))
-                                        .text_color(p.fg_muted)
-                                        .child(mod_key("K")),
-                                ),
-                        ),
+                    div().flex_1().min_w_0().flex().justify_center().child(
+                        div()
+                            .id("tb-command-trigger")
+                            .focusable()
+                            .flex_1()
+                            .min_w(px(120.0))
+                            .max_w(px(340.0))
+                            .h(px(24.0))
+                            .px(px(10.0))
+                            .rounded(px(2.0))
+                            .bg(hsla(0.0, 0.0, 0.0, 0.0))
+                            .border_1()
+                            .border_color(p.border_default)
+                            .hover(|s| s.border_color(p.border_strong).bg(p.hover))
+                            .focus(|s| s.border_color(p.border_focus))
+                            .cursor_pointer()
+                            .overflow_hidden()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .text_size(px(11.5))
+                            .text_color(p.fg_muted)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_menu = None;
+                                this.open_command_palette(window, cx);
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .min_w_0()
+                                    .child(
+                                        Icon::new(IconName::Search).size(px(12.0)).flex_shrink_0(),
+                                    )
+                                    .child(div().min_w_0().truncate().child("Search anything...")),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(11.0))
+                                    .text_color(p.fg_muted)
+                                    .child(mod_key("K")),
+                            ),
+                    ),
                 ),
         )
     }
 
-    pub(super) fn render_top_menu_dropdown(&self, menu: TopMenu, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_top_menu_dropdown(
+        &self,
+        menu: TopMenu,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let p = self.palette;
 
-        type MenuAction = Box<dyn Fn(&mut DbmngWorkspace, &mut Window, &mut Context<DbmngWorkspace>)>;
-        let item = |id: &'static str,
-                    label: &'static str,
-                    shortcut: String,
-                    action: MenuAction| {
+        type MenuAction =
+            Box<dyn Fn(&mut DbmngWorkspace, &mut Window, &mut Context<DbmngWorkspace>)>;
+        let item = |id: &'static str, label: &'static str, shortcut: String, action: MenuAction| {
             div()
                 .id(id)
                 .px_2()
@@ -198,7 +186,12 @@ impl DbmngWorkspace {
                     this.open_menu = None;
                     action(this, window, cx);
                 }))
-                .child(div().text_size(px(12.0)).text_color(p.fg_primary).child(label))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(p.fg_primary)
+                        .child(label),
+                )
                 .child(
                     div()
                         .text_size(px(11.0))
@@ -468,5 +461,4 @@ impl DbmngWorkspace {
             .on_click(|_, _, cx| cx.stop_propagation())
             .children(rows)
     }
-
 }

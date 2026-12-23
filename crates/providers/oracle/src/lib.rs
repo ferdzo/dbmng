@@ -94,7 +94,11 @@ impl DatabaseProvider for OracleProvider {
                 let conn = open_oracle_conn(&connect_str, &user, &password, timeout_secs)?;
                 if read_only {
                     conn.execute("SET TRANSACTION READ ONLY", &[])
-                        .map_err(|e| DbError::ConnectionFailed(format!("Failed to enable read-only mode: {e}")))?;
+                        .map_err(|e| {
+                            DbError::ConnectionFailed(format!(
+                                "Failed to enable read-only mode: {e}"
+                            ))
+                        })?;
                 }
                 let version = conn
                     .version()
@@ -642,10 +646,7 @@ mod tests {
             normalize_oracle_sql("  SELECT * FROM dual;  "),
             "SELECT * FROM dual"
         );
-        assert_eq!(
-            normalize_oracle_sql("BEGIN NULL; END;"),
-            "BEGIN NULL; END;"
-        );
+        assert_eq!(normalize_oracle_sql("BEGIN NULL; END;"), "BEGIN NULL; END;");
         assert_eq!(
             normalize_oracle_sql("-- header\nDECLARE x NUMBER := 1; BEGIN NULL; END;"),
             "-- header\nDECLARE x NUMBER := 1; BEGIN NULL; END;"

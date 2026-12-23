@@ -7,7 +7,7 @@ use dbmng_database::{
 };
 use uuid::Uuid;
 
-use crate::ssh_tunnel::{open_ssh_tunnel, ActiveSshTunnel};
+use crate::ssh_tunnel::{ActiveSshTunnel, open_ssh_tunnel};
 use crate::{ActiveExecution, ConnectionRef, CoreError, CoreResult, DbmngCore, SessionId};
 
 pub(crate) struct ManagedSession {
@@ -64,22 +64,25 @@ impl DbmngCore {
         credentials: ConnectionCredentials,
     ) -> CoreResult<SessionId> {
         let provider = self.registry.get(config.engine)?;
-        let (effective_cfg, tunnel) =
-            if let Some(ssh) = config.ssh_tunnel.as_ref().filter(|t| t.enabled && !config.engine.is_file_based()) {
-                let active = open_ssh_tunnel(
-                    ssh,
-                    credentials.ssh_secret.as_deref(),
-                    &config.host,
-                    config.port,
-                )
-                .await?;
-                let mut tunneled = config.clone();
-                tunneled.host = "127.0.0.1".to_string();
-                tunneled.port = active.local_port();
-                (tunneled, Some(active))
-            } else {
-                (config.clone(), None)
-            };
+        let (effective_cfg, tunnel) = if let Some(ssh) = config
+            .ssh_tunnel
+            .as_ref()
+            .filter(|t| t.enabled && !config.engine.is_file_based())
+        {
+            let active = open_ssh_tunnel(
+                ssh,
+                credentials.ssh_secret.as_deref(),
+                &config.host,
+                config.port,
+            )
+            .await?;
+            let mut tunneled = config.clone();
+            tunneled.host = "127.0.0.1".to_string();
+            tunneled.port = active.local_port();
+            (tunneled, Some(active))
+        } else {
+            (config.clone(), None)
+        };
 
         let session = match provider.connect(&effective_cfg, &credentials).await {
             Ok(s) => s,
@@ -208,7 +211,10 @@ mod tests {
 
         // Reads succeed.
         let mut sel = ro_sess
-            .execute_query("SELECT val FROM items WHERE id = 1", QueryOptions::default())
+            .execute_query(
+                "SELECT val FROM items WHERE id = 1",
+                QueryOptions::default(),
+            )
             .await
             .unwrap();
         let mut saw_row = false;
@@ -223,10 +229,7 @@ mod tests {
 
         // Writes are rejected at the SQLite connection level even without SQL-level guard.
         let mut ins = ro_sess
-            .execute_query(
-                "INSERT INTO items VALUES (2, 'b')",
-                QueryOptions::default(),
-            )
+            .execute_query("INSERT INTO items VALUES (2, 'b')", QueryOptions::default())
             .await
             .unwrap();
         let mut saw_err = false;

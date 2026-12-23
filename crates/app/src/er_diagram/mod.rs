@@ -208,10 +208,18 @@ impl ErDiagramView {
         self.zoom = fit_zoom;
         let cx_world = (min_x + max_x) * 0.5;
         let cy_world = (min_y + max_y) * 0.5;
-        self.pan = point(vw * 0.5 - cx_world * fit_zoom, vh * 0.5 - cy_world * fit_zoom);
+        self.pan = point(
+            vw * 0.5 - cx_world * fit_zoom,
+            vh * 0.5 - cy_world * fit_zoom,
+        );
     }
 
-    pub(super) fn zoom_by(&mut self, factor: f32, anchor_local: Option<Point<f32>>, cx: &mut Context<Self>) {
+    pub(super) fn zoom_by(
+        &mut self,
+        factor: f32,
+        anchor_local: Option<Point<f32>>,
+        cx: &mut Context<Self>,
+    ) {
         let old_zoom = self.zoom;
         let new_zoom = (old_zoom * factor).clamp(0.35, 2.0);
         if (new_zoom - old_zoom).abs() < 0.001 {
@@ -231,7 +239,12 @@ impl ErDiagramView {
         cx.notify();
     }
 
-    pub(super) fn hit_test_node(&self, world_x: f32, world_y: f32, visible: &HashSet<usize>) -> Option<usize> {
+    pub(super) fn hit_test_node(
+        &self,
+        world_x: f32,
+        world_y: f32,
+        visible: &HashSet<usize>,
+    ) -> Option<usize> {
         let data = self.data.as_ref()?;
         data.tables
             .iter()
@@ -254,5 +267,4 @@ impl ErDiagramView {
             f32::from(window_pos.y - origin.y),
         )
     }
-
 }

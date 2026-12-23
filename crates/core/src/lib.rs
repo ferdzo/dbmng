@@ -20,15 +20,13 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use dbmng_database::{MutexExt, ProviderRegistry, QueryCanceller, RwLockExt};
-use dbmng_storage::{
-    default_data_dir, CredentialStore, LocalStore, QueryHistoryEntry, SavedQuery,
-};
+use dbmng_storage::{CredentialStore, LocalStore, QueryHistoryEntry, SavedQuery, default_data_dir};
 use tracing::warn;
 use uuid::Uuid;
 
 pub use er_diagram::{
-    edge_anchor_points, ErColumn, ErDiagramData, ErEdge, ErTableNode, ER_HEADER_HEIGHT,
-    ER_MAX_VISIBLE_COLS, ER_NODE_WIDTH, ER_ROW_HEIGHT,
+    ER_HEADER_HEIGHT, ER_MAX_VISIBLE_COLS, ER_NODE_WIDTH, ER_ROW_HEIGHT, ErColumn, ErDiagramData,
+    ErEdge, ErTableNode, edge_anchor_points,
 };
 pub use error::{CoreError, CoreResult};
 pub use execution::{ExecutionEvent, ExecutionOptions, ExecutionStream};
@@ -238,10 +236,11 @@ mod tests {
             read_only: true,
         };
 
-        assert!(core
-            .execute_sql_with_options(session, "SELECT 1", ro.clone())
-            .await
-            .is_ok());
+        assert!(
+            core.execute_sql_with_options(session, "SELECT 1", ro.clone())
+                .await
+                .is_ok()
+        );
 
         let err = core
             .execute_sql_with_options(session, "CREATE TABLE nope (id INT)", ro)

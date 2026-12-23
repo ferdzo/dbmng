@@ -227,7 +227,9 @@ impl ResultBuffer {
             })
             .collect::<Vec<_>>()
             .join(", ");
-        Some(format!("INSERT INTO {table_ident} ({cols}) VALUES ({vals});"))
+        Some(format!(
+            "INSERT INTO {table_ident} ({cols}) VALUES ({vals});"
+        ))
     }
 
     /// Export all currently visible (filtered & sorted) rows to a CSV writer.
@@ -325,7 +327,12 @@ impl ResultBuffer {
     }
 
     pub fn export_csv_to_file(&self, path: &Path) -> Result<(), ResultEngineError> {
-        self.export_to_file(path, ExportFormat::Csv, "exported_rows", DatabaseEngine::Postgres)
+        self.export_to_file(
+            path,
+            ExportFormat::Csv,
+            "exported_rows",
+            DatabaseEngine::Postgres,
+        )
     }
 
     pub fn export_to_file(
@@ -377,10 +384,7 @@ mod tests {
         let long_bytes: Vec<u8> = (0u8..48u8).collect();
         buf.consume_event(QueryEvent::RowsBatch(vec![vec![
             DbValue::Int64(7),
-            DbValue::Array(vec![
-                DbValue::Text("a".into()),
-                DbValue::Text("b".into()),
-            ]),
+            DbValue::Array(vec![DbValue::Text("a".into()), DbValue::Text("b".into())]),
             DbValue::Bytes(long_bytes),
         ]]));
         buf
@@ -396,7 +400,11 @@ mod tests {
         assert_eq!(parsed[0]["id"], 7);
         assert_eq!(parsed[0]["tags"], serde_json::json!(["a", "b"]));
         let hex_str = parsed[0]["payload"].as_str().unwrap();
-        assert_eq!(hex_str.len(), 2 + 48 * 2, "must not truncate >32 byte blobs");
+        assert_eq!(
+            hex_str.len(),
+            2 + 48 * 2,
+            "must not truncate >32 byte blobs"
+        );
         assert!(hex_str.starts_with("0x00010203"));
 
         let mut jsonl_out = Vec::new();
@@ -413,7 +421,10 @@ mod tests {
         let mut out = Vec::new();
         buf.export_csv(&mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
-        assert!(!text.contains("bytes"), "must export full hex, not truncated display string");
+        assert!(
+            !text.contains("bytes"),
+            "must export full hex, not truncated display string"
+        );
         assert!(text.contains("0x00010203"));
     }
 
@@ -424,7 +435,9 @@ mod tests {
         buf.export_sql_inserts(&mut pg_out, "public.items", DatabaseEngine::Postgres)
             .unwrap();
         let pg_sql = String::from_utf8(pg_out).unwrap();
-        assert!(pg_sql.starts_with("INSERT INTO \"public\".\"items\" (\"id\", \"tags\", \"payload\") VALUES (7, "));
+        assert!(pg_sql.starts_with(
+            "INSERT INTO \"public\".\"items\" (\"id\", \"tags\", \"payload\") VALUES (7, "
+        ));
         assert!(pg_sql.contains("E'\\\\x00010203"));
 
         let mut my_out = Vec::new();
@@ -444,7 +457,9 @@ mod tests {
         let row_sql = buf
             .format_row_sql_insert(0, "public.items", DatabaseEngine::Postgres)
             .unwrap();
-        assert!(row_sql.starts_with("INSERT INTO \"public\".\"items\" (\"id\", \"tags\", \"payload\") VALUES (7, "));
+        assert!(row_sql.starts_with(
+            "INSERT INTO \"public\".\"items\" (\"id\", \"tags\", \"payload\") VALUES (7, "
+        ));
         assert!(row_sql.contains("E'\\\\x00010203"));
 
         assert_eq!(escape_csv_cell("plain"), "plain");
@@ -519,7 +534,10 @@ mod tests {
                 format!("'{prefix}")
             );
         }
-        assert_eq!(db_value_to_csv_cell(&DbValue::Text("hello".into())), "hello");
+        assert_eq!(
+            db_value_to_csv_cell(&DbValue::Text("hello".into())),
+            "hello"
+        );
         assert_eq!(db_value_to_csv_cell(&DbValue::Int64(-42)), "-42");
         assert_eq!(db_value_to_csv_cell(&DbValue::Float64(-3.5)), "-3.5");
     }

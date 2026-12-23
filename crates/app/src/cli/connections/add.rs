@@ -177,7 +177,8 @@ pub(super) fn run_add(args: &[String]) -> ExitCode {
         };
         let default_host = if eng.is_file_based() { "" } else { "127.0.0.1" };
         ConnectionConfig::new(
-            name.clone().unwrap_or_else(|| eng.display_name().to_string()),
+            name.clone()
+                .unwrap_or_else(|| eng.display_name().to_string()),
             eng,
             default_host,
             eng.default_port(),
@@ -194,7 +195,9 @@ pub(super) fn run_add(args: &[String]) -> ExitCode {
     }
     if let Some(h) = host {
         if dbmng_database::config::has_uri_userinfo(&h) {
-            eprintln!("error: --host must not contain embedded credentials (user:pass@); pass credentials via --url or --user/--password-stdin instead");
+            eprintln!(
+                "error: --host must not contain embedded credentials (user:pass@); pass credentials via --url or --user/--password-stdin instead"
+            );
             return ExitCode::from(2);
         }
         cfg.host = h;
@@ -265,4 +268,3 @@ pub(super) fn run_add(args: &[String]) -> ExitCode {
     println!("Saved connection '{}' ({})", cfg.name, cfg.id);
     ExitCode::SUCCESS
 }
-

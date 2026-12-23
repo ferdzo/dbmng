@@ -1,23 +1,21 @@
-
-use dbmng_database::{
-    TransactionState,
-};
+use dbmng_database::TransactionState;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::Icon;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-
+use super::DbmngWorkspace;
 use super::keys::*;
 use super::state::*;
-use super::DbmngWorkspace;
 
 impl DbmngWorkspace {
     pub(super) fn render_activity_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
 
-        type RailClick = Box<dyn Fn(&mut DbmngWorkspace, &ClickEvent, &mut Window, &mut Context<DbmngWorkspace>)>;
+        type RailClick = Box<
+            dyn Fn(&mut DbmngWorkspace, &ClickEvent, &mut Window, &mut Context<DbmngWorkspace>),
+        >;
         let rail_btn = |id: &'static str,
                         icon: IconName,
                         label: SharedString,
@@ -136,27 +134,24 @@ impl DbmngWorkspace {
                         }),
                     )),
             )
-            .child(
-                div().w_full().flex().flex_col().gap_1().child(rail_btn(
-                    "act-theme",
-                    if p.is_dark {
-                        IconName::Sun
-                    } else {
-                        IconName::Moon
-                    },
-                    if p.is_dark {
-                        "Switch to Light Theme".into()
-                    } else {
-                        "Switch to Dark Theme".into()
-                    },
-                    false,
-                    Box::new(|this, _, window, cx| {
-                        this.toggle_theme(window, cx);
-                    }),
-                )),
-            )
+            .child(div().w_full().flex().flex_col().gap_1().child(rail_btn(
+                "act-theme",
+                if p.is_dark {
+                    IconName::Sun
+                } else {
+                    IconName::Moon
+                },
+                if p.is_dark {
+                    "Switch to Light Theme".into()
+                } else {
+                    "Switch to Dark Theme".into()
+                },
+                false,
+                Box::new(|this, _, window, cx| {
+                    this.toggle_theme(window, cx);
+                }),
+            )))
     }
-
 
     pub(super) fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
@@ -225,10 +220,7 @@ impl DbmngWorkspace {
         };
         let show_error_in_status = error_count > 0
             && first_error_summary.is_some()
-            && self
-                .status_message
-                .as_deref()
-                .is_none_or(|s| s == "Ready");
+            && self.status_message.as_deref().is_none_or(|s| s == "Ready");
         let right_status = if show_error_in_status {
             first_error_summary.unwrap_or(status)
         } else {
@@ -262,11 +254,7 @@ impl DbmngWorkspace {
                             .items_center()
                             .gap(px(5.0))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(if is_connected {
-                                p.success
-                            } else {
-                                p.fg_muted
-                            })
+                            .text_color(if is_connected { p.success } else { p.fg_muted })
                             .child(if is_connected { "●" } else { "○" }),
                     )
                     .when_some(active_conn_meta, |el, (conn_name, engine_name)| {
@@ -363,32 +351,27 @@ impl DbmngWorkspace {
                             })
                             .child(right_status),
                     )
-                    .when(
-                        is_connected && tx_state != TransactionState::Idle,
-                        |el| {
-                            el.child(
-                                div()
-                                    .flex_shrink_0()
-                                    .px(px(5.0))
-                                    .py(px(1.0))
-                                    .rounded(px(3.0))
-                                    .bg(if tx_state == TransactionState::FailedTransaction {
-                                        p.error.opacity(0.16)
-                                    } else {
-                                        p.warning.opacity(0.16)
-                                    })
-                                    .text_color(
-                                        if tx_state == TransactionState::FailedTransaction {
-                                            p.error
-                                        } else {
-                                            p.warning
-                                        },
-                                    )
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(tx_state.label()),
-                            )
-                        },
-                    )
+                    .when(is_connected && tx_state != TransactionState::Idle, |el| {
+                        el.child(
+                            div()
+                                .flex_shrink_0()
+                                .px(px(5.0))
+                                .py(px(1.0))
+                                .rounded(px(3.0))
+                                .bg(if tx_state == TransactionState::FailedTransaction {
+                                    p.error.opacity(0.16)
+                                } else {
+                                    p.warning.opacity(0.16)
+                                })
+                                .text_color(if tx_state == TransactionState::FailedTransaction {
+                                    p.error
+                                } else {
+                                    p.warning
+                                })
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(tx_state.label()),
+                        )
+                    })
                     .when(!cursor_text.is_empty(), |el| {
                         el.child(
                             div()

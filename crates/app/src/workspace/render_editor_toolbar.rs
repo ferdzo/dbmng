@@ -1,20 +1,14 @@
-
-use dbmng_database::{
-    NamespaceModel, TransactionState,
-};
+use dbmng_database::{NamespaceModel, TransactionState};
 use dbmng_result_engine::ExecutionStatus;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{
-    Icon, Sizable,
-};
+use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-
-use super::keys::*;
 use super::DbmngWorkspace;
+use super::keys::*;
 
 impl DbmngWorkspace {
     pub(super) fn render_editor_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {

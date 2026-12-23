@@ -25,10 +25,9 @@ pub fn resp_to_table(
             vec![col(0, "status", "simple_string")],
             vec![vec![DbValue::Text("OK".to_string())]],
         ),
-        RedisValue::SimpleString(s) => (
-            vec![col(0, "value", "string")],
-            vec![vec![text_or_json(s)]],
-        ),
+        RedisValue::SimpleString(s) => {
+            (vec![col(0, "value", "string")], vec![vec![text_or_json(s)]])
+        }
         RedisValue::BulkString(bytes) => {
             if cmd_upper == "INFO" {
                 return format_info_output(&String::from_utf8_lossy(&bytes));

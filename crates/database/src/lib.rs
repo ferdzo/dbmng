@@ -19,7 +19,7 @@ pub use config::{
     ConnectionConfig, ConnectionCredentials, ConnectionExportBundle, DatabaseEngine, SshAuthMethod,
     SshTunnelConfig, TlsConfig, TlsMode,
 };
-pub use engine_meta::{EngineMeta, ENGINE_METAS};
+pub use engine_meta::{ENGINE_METAS, EngineMeta};
 pub use error::{DbError, DbResult, StructuredDbError};
 pub use sync::{MutexExt, RwLockExt};
 pub use traits::{
@@ -36,7 +36,10 @@ mod tests {
 
     #[test]
     fn identifier_quoting_is_dialect_aware() {
-        assert_eq!(DatabaseEngine::Postgres.quote_identifier("users"), "\"users\"");
+        assert_eq!(
+            DatabaseEngine::Postgres.quote_identifier("users"),
+            "\"users\""
+        );
         assert_eq!(
             DatabaseEngine::Postgres.quote_identifier("weird\"name"),
             "\"weird\"\"name\""

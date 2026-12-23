@@ -11,8 +11,7 @@ use async_trait::async_trait;
 use dbmng_database::{
     ColumnMeta, ConnectionConfig, ConnectionCredentials, DatabaseCapabilities, DatabaseEngine,
     DatabaseProvider, DatabaseSession, DbError, DbResult, DbValue, ProviderDescriptor,
-    QueryCanceller, QueryEvent, QueryExecutionHandle, QueryOptions, SessionInfo,
-    TransactionState,
+    QueryCanceller, QueryEvent, QueryExecutionHandle, QueryOptions, SessionInfo, TransactionState,
 };
 use futures::StreamExt;
 use scylla::client::session::Session;
@@ -56,7 +55,10 @@ fn is_cql_read_only(cql: &str) -> bool {
         .next()
         .unwrap_or("")
         .to_ascii_uppercase();
-    matches!(head.as_str(), "SELECT" | "DESCRIBE" | "DESC" | "LIST" | "USE")
+    matches!(
+        head.as_str(),
+        "SELECT" | "DESCRIBE" | "DESC" | "LIST" | "USE"
+    )
 }
 
 /// Parse a CQL `USE <keyspace>` statement into `(keyspace_name, case_sensitive)`.
@@ -126,7 +128,10 @@ impl DatabaseSession for ScyllaSession {
         let active_ks = self.active_keyspace.read().await.clone();
         let (release, cluster) = match self
             .session
-            .query_unpaged("SELECT release_version, cluster_name FROM system.local", &[])
+            .query_unpaged(
+                "SELECT release_version, cluster_name FROM system.local",
+                &[],
+            )
             .await
         {
             Ok(res) => res

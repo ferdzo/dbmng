@@ -6,7 +6,7 @@ use dbmng_database::{DbError, SshAuthMethod, SshTunnelConfig};
 use russh::client::{self, AuthResult, Config as SshConfig, Handle, Handler};
 use russh::keys::key::PrivateKeyWithHashAlg;
 use russh::keys::known_hosts::{check_known_hosts, check_known_hosts_path};
-use russh::keys::{load_secret_key, Error as KeyError, PublicKey, PublicKeyOrCertificate};
+use russh::keys::{Error as KeyError, PublicKey, PublicKeyOrCertificate, load_secret_key};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
@@ -178,16 +178,14 @@ pub async fn open_ssh_tunnel(
         known_hosts_path: None,
         verify_error: Arc::clone(&verify_error),
     };
-    let mut handle = client::connect(ssh_cfg, addr, handler)
-        .await
-        .map_err(|e| {
-            let detail = verify_error
-                .lock()
-                .ok()
-                .and_then(|mut guard| guard.take())
-                .unwrap_or_else(|| format!("SSH connect failed: {e}"));
-            CoreError::from(DbError::ConnectionFailed(detail))
-        })?;
+    let mut handle = client::connect(ssh_cfg, addr, handler).await.map_err(|e| {
+        let detail = verify_error
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take())
+            .unwrap_or_else(|| format!("SSH connect failed: {e}"));
+        CoreError::from(DbError::ConnectionFailed(detail))
+    })?;
 
     authenticate_ssh(&mut handle, tunnel, ssh_user, ssh_secret).await?;
 
@@ -289,9 +287,17 @@ async fn authenticate_ssh(
                     "Failed to load SSH private key '{key_path}': {e}"
                 )))
             })?;
-            let hash_alg = handle.best_supported_rsa_hash().await.ok().flatten().flatten();
+            let hash_alg = handle
+                .best_supported_rsa_hash()
+                .await
+                .ok()
+                .flatten()
+                .flatten();
             handle
-                .authenticate_publickey(ssh_user, PrivateKeyWithHashAlg::new(Arc::new(key), hash_alg))
+                .authenticate_publickey(
+                    ssh_user,
+                    PrivateKeyWithHashAlg::new(Arc::new(key), hash_alg),
+                )
                 .await
                 .map_err(|e| {
                     CoreError::from(DbError::AuthenticationFailed(format!(
@@ -373,17 +379,17 @@ mod tests {
     use russh::keys::parse_public_key_base64;
     use tokio::net::TcpStream;
 
-    const KEY_1_B64: &str =
-        "AAAAC3NzaC1lZDI1NTE5AAAAIJdD7y3aLq454yWBdwLWbieU1ebz9/cu7/QEXn9OIeZJ";
-    const KEY_2_B64: &str =
-        "AAAAC3NzaC1lZDI1NTE5AAAAIA6rWI3G2sz07DnfFlrouTcysQlj2P+jpNSOEWD9OJ3X";
+    const KEY_1_B64: &str = "AAAAC3NzaC1lZDI1NTE5AAAAIJdD7y3aLq454yWBdwLWbieU1ebz9/cu7/QEXn9OIeZJ";
+    const KEY_2_B64: &str = "AAAAC3NzaC1lZDI1NTE5AAAAIA6rWI3G2sz07DnfFlrouTcysQlj2P+jpNSOEWD9OJ3X";
 
     struct TempKnownHosts(PathBuf);
 
     impl TempKnownHosts {
         fn new(contents: &str) -> Self {
-            let path = std::env::temp_dir()
-                .join(format!("dbmng-known-hosts-test-{}.tmp", uuid::Uuid::new_v4()));
+            let path = std::env::temp_dir().join(format!(
+                "dbmng-known-hosts-test-{}.tmp",
+                uuid::Uuid::new_v4()
+            ));
             std::fs::write(&path, contents).expect("write temp known_hosts");
             Self(path)
         }
@@ -402,7 +408,10 @@ mod tests {
     #[test]
     fn format_host_port_handles_ipv4_hostname_and_ipv6() {
         assert_eq!(format_host_port("127.0.0.1", 22), "127.0.0.1:22");
-        assert_eq!(format_host_port("db.example.com", 2222), "db.example.com:2222");
+        assert_eq!(
+            format_host_port("db.example.com", 2222),
+            "db.example.com:2222"
+        );
         assert_eq!(format_host_port("::1", 22), "[::1]:22");
         assert_eq!(format_host_port("[::1]", 22), "[::1]:22");
         assert_eq!(format_host_port("2001:db8::1", 2222), "[2001:db8::1]:2222");
@@ -421,7 +430,10 @@ mod tests {
         let kh = TempKnownHosts::new(&format!("other.example ssh-ed25519 {KEY_1_B64}\n"));
         let err = verify_server_key("unknown.example", 2222, &key, Some(kh.path()))
             .expect_err("unknown host should fail");
-        assert!(err.contains("unknown.example:2222"), "unexpected error: {err}");
+        assert!(
+            err.contains("unknown.example:2222"),
+            "unexpected error: {err}"
+        );
         assert!(
             err.contains("ssh-keyscan -p 2222 unknown.example >> ~/.ssh/known_hosts"),
             "unexpected error: {err}"
@@ -439,12 +451,17 @@ mod tests {
         let err = verify_server_key("bastion.example", 2222, &presented_key, Some(kh.path()))
             .expect_err("changed key should fail");
         assert!(err.contains("line 2"), "unexpected error: {err}");
-        assert!(err.contains("bastion.example:2222"), "unexpected error: {err}");
+        assert!(
+            err.contains("bastion.example:2222"),
+            "unexpected error: {err}"
+        );
     }
 
     #[tokio::test]
     async fn active_ssh_tunnel_drop_shuts_down_listener() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind listener");
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind listener");
         let local_port = listener.local_addr().expect("local addr").port();
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
 

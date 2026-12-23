@@ -335,7 +335,10 @@ mod tests {
         core.save_connection(&cfg, None).unwrap();
 
         let parsed = ConnectionRef::parse("prod/analytics");
-        assert!(matches!(parsed, ConnectionRef::SqlitePath("prod/analytics")));
+        assert!(matches!(
+            parsed,
+            ConnectionRef::SqlitePath("prod/analytics")
+        ));
         let resolved = core.resolve_connection(parsed).unwrap();
         assert_eq!(resolved.id, cfg.id);
         assert_eq!(resolved.engine, DatabaseEngine::Postgres);

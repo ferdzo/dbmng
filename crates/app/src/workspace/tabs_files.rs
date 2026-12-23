@@ -1,15 +1,12 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use dbmng_storage::{
-    PersistedTab, WorkspaceState,
-};
+use dbmng_storage::{PersistedTab, WorkspaceState};
 use gpui_kit::*;
 use uuid::Uuid;
 
-
-use super::state::*;
 use super::DbmngWorkspace;
+use super::state::*;
 
 pub(super) fn should_persist_tab_sql(
     has_file_path: bool,
@@ -17,9 +14,7 @@ pub(super) fn should_persist_tab_sql(
     is_large_preview: bool,
     text_len: usize,
 ) -> bool {
-    !(has_file_path && !dirty)
-        && !is_large_preview
-        && text_len <= MAX_EDITOR_FILE_BYTES as usize
+    !(has_file_path && !dirty) && !is_large_preview && text_len <= MAX_EDITOR_FILE_BYTES as usize
 }
 
 impl DbmngWorkspace {
@@ -45,7 +40,10 @@ impl DbmngWorkspace {
                     title: t.title.clone(),
                     sql: persisted_sql,
                     connection_id: t.connection_id,
-                    file_path: t.file_path.as_ref().map(|p| p.to_string_lossy().into_owned()),
+                    file_path: t
+                        .file_path
+                        .as_ref()
+                        .map(|p| p.to_string_lossy().into_owned()),
                     dirty: t.dirty,
                 }
             })
@@ -226,7 +224,9 @@ impl DbmngWorkspace {
         let sql = tab.editor.read(cx).value().to_string();
         match std::fs::write(&path, &sql) {
             Ok(()) => {
-                let mtime = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok());
+                let mtime = std::fs::metadata(&path)
+                    .ok()
+                    .and_then(|m| m.modified().ok());
                 let title = path
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
@@ -268,7 +268,12 @@ impl DbmngWorkspace {
         }
     }
 
-    pub(super) fn reload_tab_from_disk(&mut self, tab_idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn reload_tab_from_disk(
+        &mut self,
+        tab_idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(tab) = self.tabs.get_mut(tab_idx) else {
             return;
         };
@@ -298,13 +303,15 @@ impl DbmngWorkspace {
                 size,
                 reason,
             }) => {
-                tab.editor.update(cx, |e, cx| e.set_value(preview, window, cx));
+                tab.editor
+                    .update(cx, |e, cx| e.set_value(preview, window, cx));
                 tab.file_mtime = mtime;
                 tab.dirty = false;
                 tab.external_change_detected = false;
                 tab.large_file_preview = Some((size, reason));
                 self.persist_workspace_state(cx);
-                self.status_message = Some(format!("Reloaded {} preview from disk", path.display()));
+                self.status_message =
+                    Some(format!("Reloaded {} preview from disk", path.display()));
                 cx.notify();
             }
             Err(e) => {

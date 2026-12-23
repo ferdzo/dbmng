@@ -1,15 +1,13 @@
 use std::sync::Arc;
 
-use dbmng_database::{
-    CatalogCache, ConnectionConfig, ConnectionCredentials, 
-};
+use dbmng_database::{CatalogCache, ConnectionConfig, ConnectionCredentials};
 use gpui_kit::*;
 use uuid::Uuid;
 
 use crate::connection_modal::{ConnectionModal, ConnectionModalEvent};
 
-use super::state::*;
 use super::DbmngWorkspace;
+use super::state::*;
 
 impl DbmngWorkspace {
     pub(super) fn open_connection_modal(
@@ -294,8 +292,10 @@ impl DbmngWorkspace {
         live.catalog.clear();
         let session = Arc::clone(&live.session);
         self.expanded_dbs.retain(|(cid, _)| *cid != conn_id);
-        self.expanded_namespaces.retain(|(cid, _, _)| *cid != conn_id);
-        self.expanded_tables.retain(|(cid, _, _, _)| *cid != conn_id);
+        self.expanded_namespaces
+            .retain(|(cid, _, _)| *cid != conn_id);
+        self.expanded_tables
+            .retain(|(cid, _, _, _)| *cid != conn_id);
         self.status_message = Some("Refreshing catalog...".into());
         cx.notify();
 

@@ -17,7 +17,7 @@ use dbmng_database::{
 use futures::TryStreamExt;
 use tiberius::{AuthMethod, Client, ColumnData, Config, EncryptionLevel, QueryItem};
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, Mutex, RwLock};
+use tokio::sync::{Mutex, RwLock, mpsc};
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 
 type MssqlClient = Client<Compat<TcpStream>>;
@@ -290,10 +290,8 @@ impl CatalogProvider for MssqlSession {
             .into_iter()
             .filter_map(|r| {
                 let name = r.get::<&str, usize>(0)?.to_string();
-                let is_system = matches!(
-                    name.as_str(),
-                    "sys" | "INFORMATION_SCHEMA" | "guest"
-                ) || name.starts_with("db_");
+                let is_system = matches!(name.as_str(), "sys" | "INFORMATION_SCHEMA" | "guest")
+                    || name.starts_with("db_");
                 Some(NamespaceInfo {
                     database: database.to_string(),
                     name,
@@ -509,13 +507,15 @@ impl CatalogProvider for MssqlSession {
                     let is_unique = r.get::<bool, usize>(2).unwrap_or(false);
                     let is_primary = r.get::<bool, usize>(3).unwrap_or(false);
                     let idx_type = r.get::<&str, usize>(4).map(String::from);
-                    let entry = idx_map.entry(name.to_string()).or_insert_with(|| IndexInfo {
-                        name: name.to_string(),
-                        columns: Vec::new(),
-                        is_unique,
-                        is_primary,
-                        index_type: idx_type,
-                    });
+                    let entry = idx_map
+                        .entry(name.to_string())
+                        .or_insert_with(|| IndexInfo {
+                            name: name.to_string(),
+                            columns: Vec::new(),
+                            is_unique,
+                            is_primary,
+                            index_type: idx_type,
+                        });
                     entry.columns.push(col.to_string());
                 }
             }
@@ -1009,8 +1009,12 @@ mod tests {
     #[test]
     fn mssql_read_only_guard() {
         assert!(is_mssql_read_only_sql("SELECT 1"));
-        assert!(is_mssql_read_only_sql("-- comment\n/* block */ SELECT id, updated_at FROM dbo.users"));
-        assert!(is_mssql_read_only_sql("WITH cte AS (SELECT 1 AS x) SELECT * FROM cte"));
+        assert!(is_mssql_read_only_sql(
+            "-- comment\n/* block */ SELECT id, updated_at FROM dbo.users"
+        ));
+        assert!(is_mssql_read_only_sql(
+            "WITH cte AS (SELECT 1 AS x) SELECT * FROM cte"
+        ));
         assert!(is_mssql_read_only_sql("SELECT 'DELETE FROM users' AS note"));
 
         assert!(!is_mssql_read_only_sql("INSERT INTO users VALUES (1)"));
@@ -1018,9 +1022,13 @@ mod tests {
         assert!(!is_mssql_read_only_sql("DELETE FROM users"));
         assert!(!is_mssql_read_only_sql("DROP TABLE users"));
         assert!(!is_mssql_read_only_sql("EXEC sp_who2"));
-        assert!(!is_mssql_read_only_sql("SELECT * INTO backup_users FROM users"));
+        assert!(!is_mssql_read_only_sql(
+            "SELECT * INTO backup_users FROM users"
+        ));
         assert!(!is_mssql_read_only_sql("SELECT 1; DROP TABLE users;"));
-        assert!(!is_mssql_read_only_sql("WITH cte AS (SELECT 1 AS x) DELETE FROM users"));
+        assert!(!is_mssql_read_only_sql(
+            "WITH cte AS (SELECT 1 AS x) DELETE FROM users"
+        ));
     }
 
     #[tokio::test]

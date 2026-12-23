@@ -12,8 +12,8 @@ use dbmng_database::{
     QueryCanceller, QueryEvent, QueryExecutionHandle, QueryOptions, RoutineInfo, SessionInfo,
     StructuredDbError, TableDetails, TableInfo, TableKind, TransactionState, TriggerInfo,
 };
-use rusqlite::{types::ValueRef, Connection, InterruptHandle, OpenFlags};
-use tokio::sync::{mpsc, RwLock};
+use rusqlite::{Connection, InterruptHandle, OpenFlags, types::ValueRef};
+use tokio::sync::{RwLock, mpsc};
 
 fn map_sqlite_err(err: rusqlite::Error) -> DbError {
     if let rusqlite::Error::SqliteFailure(e, _) = &err
@@ -111,7 +111,9 @@ impl CatalogProvider for SqliteSession {
             let guard = conn
                 .lock()
                 .map_err(|_| DbError::ConnectionFailed("SQLite connection lock poisoned".into()))?;
-            let mut stmt = guard.prepare("PRAGMA database_list").map_err(map_sqlite_err)?;
+            let mut stmt = guard
+                .prepare("PRAGMA database_list")
+                .map_err(map_sqlite_err)?;
             let rows = stmt
                 .query_map([], |row| {
                     let name: String = row.get(1)?;
@@ -469,10 +471,11 @@ impl DatabaseSession for SqliteSession {
         let sql_owned = sql.to_string();
         let tx_state = Arc::clone(&self.tx_state);
 
-        let canceller: Option<Arc<dyn QueryCanceller>> = conn_arc
-            .lock()
-            .ok()
-            .map(|c| Arc::new(SqliteCanceller { handle: c.get_interrupt_handle() }) as Arc<dyn QueryCanceller>);
+        let canceller: Option<Arc<dyn QueryCanceller>> = conn_arc.lock().ok().map(|c| {
+            Arc::new(SqliteCanceller {
+                handle: c.get_interrupt_handle(),
+            }) as Arc<dyn QueryCanceller>
+        });
 
         tokio::task::spawn_blocking(move || {
             let started = Instant::now();
@@ -780,8 +783,8 @@ impl DatabaseProvider for SqliteProvider {
         let path_clone = path.clone();
         let conn =
             tokio::task::spawn_blocking(move || open_connection(&path_clone, read_only, true))
-            .await
-            .map_err(|e| DbError::ConnectionFailed(e.to_string()))??;
+                .await
+                .map_err(|e| DbError::ConnectionFailed(e.to_string()))??;
         Ok(Arc::new(SqliteSession {
             conn: Arc::new(Mutex::new(conn)),
             path,
@@ -859,7 +862,10 @@ mod tests {
         assert_eq!(details.columns.len(), 4);
         assert!(details.columns[0].is_primary_key);
         assert_eq!(details.columns[1].name, "name");
-        let fetched_ddl = details.ddl.as_deref().expect("SQLite DDL should be present");
+        let fetched_ddl = details
+            .ddl
+            .as_deref()
+            .expect("SQLite DDL should be present");
         assert!(fetched_ddl.contains("CREATE TABLE accounts"));
 
         let mut h = session
@@ -899,7 +905,10 @@ mod tests {
             .unwrap();
 
         let mut h = session
-            .execute_query("CREATE TABLE items (id INTEGER PRIMARY KEY)", QueryOptions::default())
+            .execute_query(
+                "CREATE TABLE items (id INTEGER PRIMARY KEY)",
+                QueryOptions::default(),
+            )
             .await
             .unwrap();
         while h.events.recv().await.is_some() {}

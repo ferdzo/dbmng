@@ -10,7 +10,7 @@ use dbmng_database::{
     ColumnMeta, ConnectionConfig, DatabaseEngine, DbError, DbValue, MutexExt, QueryEvent,
     QueryOptions,
 };
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 use uuid::Uuid;
 
@@ -258,8 +258,8 @@ impl McpContext {
             ResolvedTarget::Saved(cfg) => {
                 let db_key = if cfg.engine == DatabaseEngine::Sqlite {
                     let configured = cfg.database.as_deref();
-                    if let Some(db) = database
-                        .filter(|s| !s.is_empty() && *s != "main" && Some(*s) != configured)
+                    if let Some(db) =
+                        database.filter(|s| !s.is_empty() && *s != "main" && Some(*s) != configured)
                     {
                         return Err(format!(
                             "Cannot override SQLite target path with database '{db}'"
@@ -368,7 +368,10 @@ impl McpContext {
             .and_then(Value::as_str)
             .map(|s| s.trim().to_ascii_lowercase())
             .filter(|s| !s.is_empty());
-        let refresh = args.get("refresh").and_then(Value::as_bool).unwrap_or(false);
+        let refresh = args
+            .get("refresh")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
 
         let requested_tables = extract_table_list(args);
         if !requested_tables.is_empty() {
@@ -526,7 +529,8 @@ impl McpContext {
         let mut last_err = String::new();
         for attempt in 0..2 {
             let sess = self.get_or_open_session(conn, database).await?;
-            let (db_name, default_ns) = resolve_context(&self.core, sess.id, database, schema).await;
+            let (db_name, default_ns) =
+                resolve_context(&self.core, sess.id, database, schema).await;
 
             let mut parts = Vec::with_capacity(requested_tables.len());
             let mut retry = false;
@@ -942,7 +946,13 @@ fn extract_table_list(args: &Value) -> Vec<String> {
 fn is_system_db(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
-        "postgres" | "template0" | "template1" | "mysql" | "information_schema" | "performance_schema" | "sys"
+        "postgres"
+            | "template0"
+            | "template1"
+            | "mysql"
+            | "information_schema"
+            | "performance_schema"
+            | "sys"
     )
 }
 
@@ -995,7 +1005,11 @@ fn bounded_db_value(val: &DbValue) -> Value {
                 while !s.is_char_boundary(end) {
                     end -= 1;
                 }
-                Value::String(format!("{}… [truncated {} bytes]", &s[..end], s.len() - end))
+                Value::String(format!(
+                    "{}… [truncated {} bytes]",
+                    &s[..end],
+                    s.len() - end
+                ))
             } else {
                 Value::String(s)
             }
@@ -1026,7 +1040,12 @@ mod tests {
         let ctx = new_ctx(McpConfig::default());
         let req = InFlightRequest::new();
 
-        for target in [":memory:", "dbmng.db", "/tmp/some-test.sqlite", "./local.sqlite3"] {
+        for target in [
+            ":memory:",
+            "dbmng.db",
+            "/tmp/some-test.sqlite",
+            "./local.sqlite3",
+        ] {
             let res = ctx
                 .tool_query(&json!({ "connection": target, "query": "SELECT 1" }), &req)
                 .await;
@@ -1067,7 +1086,10 @@ mod tests {
 
         let s1 = ctx.get_or_open_session(":memory:", None).await.unwrap();
         let s2 = ctx.get_or_open_session(":memory:", None).await.unwrap();
-        assert_eq!(s1.id, s2.id, "repeated :memory: calls must reuse the same session");
+        assert_eq!(
+            s1.id, s2.id,
+            "repeated :memory: calls must reuse the same session"
+        );
 
         ctx.tool_query(
             &json!({
@@ -1161,7 +1183,14 @@ mod tests {
         });
         let req = InFlightRequest::new();
 
-        for bad in [json!(0), json!(-1), json!(1.5), json!("10"), json!(1001), json!(true)] {
+        for bad in [
+            json!(0),
+            json!(-1),
+            json!(1.5),
+            json!("10"),
+            json!(1001),
+            json!(true),
+        ] {
             let err = ctx
                 .tool_query(
                     &json!({
@@ -1263,7 +1292,9 @@ mod tests {
     fn register_request_rejects_duplicate_in_flight_id() {
         let ctx = new_ctx(McpConfig::default());
         let id = json!(42);
-        let first = ctx.register_request(&id).expect("first registration succeeds");
+        let first = ctx
+            .register_request(&id)
+            .expect("first registration succeeds");
         assert!(
             ctx.register_request(&id).is_none(),
             "duplicate in-flight id must be rejected"

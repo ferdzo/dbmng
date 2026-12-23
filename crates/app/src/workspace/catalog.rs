@@ -1,22 +1,25 @@
 use std::sync::Arc;
 
-use dbmng_database::{
-    NamespaceModel,
-};
+use dbmng_database::NamespaceModel;
 use gpui_kit::*;
 use uuid::Uuid;
-
 
 use super::DbmngWorkspace;
 
 impl DbmngWorkspace {
-    pub(super) fn toggle_expand_database(&mut self, conn_id: Uuid, db_name: String, cx: &mut Context<Self>) {
+    pub(super) fn toggle_expand_database(
+        &mut self,
+        conn_id: Uuid,
+        db_name: String,
+        cx: &mut Context<Self>,
+    ) {
         self.active_connection_id = Some(conn_id);
         self.selected_tree_key = Some(format!("db:{conn_id}:{db_name}"));
         if let Some(live) = self.live_connections.get(&conn_id)
-            && live.catalog.namespace_model == NamespaceModel::DatabaseAsSchema {
-                self.set_active_namespace(conn_id, db_name.clone(), cx);
-            }
+            && live.catalog.namespace_model == NamespaceModel::DatabaseAsSchema
+        {
+            self.set_active_namespace(conn_id, db_name.clone(), cx);
+        }
         let key = (conn_id, db_name.clone());
         if !self.expanded_dbs.insert(key.clone()) {
             self.expanded_dbs.remove(&key);
@@ -35,7 +38,10 @@ impl DbmngWorkspace {
             let (tx, rx) = tokio::sync::oneshot::channel();
             let db_for_task = db_name.clone();
             rt.rt.spawn(async move {
-                let namespaces = session.list_namespaces(&db_for_task).await.unwrap_or_default();
+                let namespaces = session
+                    .list_namespaces(&db_for_task)
+                    .await
+                    .unwrap_or_default();
                 let mut tables_init = None;
                 let mut routines_init = None;
                 if model == NamespaceModel::DatabaseAsSchema {
@@ -66,8 +72,7 @@ impl DbmngWorkspace {
                     if let Some(live) = ws.live_connections.get_mut(&conn_id) {
                         live.catalog.set_namespaces(db_name.clone(), namespaces);
                         if let Some(tbls) = tables_init {
-                            prefetch_names =
-                                tbls.iter().take(40).map(|t| t.name.clone()).collect();
+                            prefetch_names = tbls.iter().take(40).map(|t| t.name.clone()).collect();
                             live.catalog
                                 .set_tables(db_name.clone(), db_name.clone(), tbls);
                         }
@@ -88,9 +93,10 @@ impl DbmngWorkspace {
                     }
 
                     if model == NamespaceModel::DatabaseAndSchema
-                        && let Some(ns) = auto_expand_ns {
-                            ws.toggle_expand_namespace(conn_id, db_name, ns, cx);
-                        }
+                        && let Some(ns) = auto_expand_ns
+                    {
+                        ws.toggle_expand_namespace(conn_id, db_name, ns, cx);
+                    }
                     cx.notify();
                 });
             }
@@ -127,7 +133,10 @@ impl DbmngWorkspace {
             let ns_c = ns_name.clone();
             rt.rt.spawn(async move {
                 let tables = session.list_tables(&db_c, &ns_c).await.unwrap_or_default();
-                let routines = session.list_routines(&db_c, &ns_c).await.unwrap_or_default();
+                let routines = session
+                    .list_routines(&db_c, &ns_c)
+                    .await
+                    .unwrap_or_default();
                 let _ = tx.send((tables, routines));
             });
 
@@ -214,7 +223,12 @@ impl DbmngWorkspace {
     ) {
         self.active_connection_id = Some(conn_id);
         self.selected_tree_key = Some(format!("tbl:{conn_id}:{db_name}:{ns_name}:{table_name}"));
-        let key = (conn_id, db_name.clone(), ns_name.clone(), table_name.clone());
+        let key = (
+            conn_id,
+            db_name.clone(),
+            ns_name.clone(),
+            table_name.clone(),
+        );
         if !self.expanded_tables.insert(key.clone()) {
             self.expanded_tables.remove(&key);
             cx.notify();
@@ -256,5 +270,4 @@ impl DbmngWorkspace {
         })
         .detach();
     }
-
 }

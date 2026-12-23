@@ -178,16 +178,11 @@ impl ResultTableDelegate {
 
     pub fn rebuild_columns(&mut self) {
         let same_schema = self.columns.len() == self.buffer.columns.len() + 1
-            && self
-                .buffer
-                .columns
-                .iter()
-                .enumerate()
-                .all(|(i, c)| {
-                    self.columns
-                        .get(i + 1)
-                        .is_some_and(|existing| existing.name.as_ref() == c.name.as_str())
-                });
+            && self.buffer.columns.iter().enumerate().all(|(i, c)| {
+                self.columns
+                    .get(i + 1)
+                    .is_some_and(|existing| existing.name.as_ref() == c.name.as_str())
+            });
 
         let mut cols = Vec::with_capacity(self.buffer.columns.len() + 1);
         // Fixed left row-number gutter
@@ -217,7 +212,11 @@ impl ResultTableDelegate {
             let width = if same_schema {
                 self.columns[c_idx + 1].width
             } else {
-                let mut max_chars = col.name.chars().count().max(col.native_type.chars().count());
+                let mut max_chars = col
+                    .name
+                    .chars()
+                    .count()
+                    .max(col.native_type.chars().count());
                 for r in 0..sample_count {
                     if let Some(val) = self
                         .buffer
@@ -457,49 +456,61 @@ impl TableDelegate for ResultTableDelegate {
             {
                 let raw = val.to_display_string();
                 let pretty_json = try_pretty_json(val);
-                m = m.item(PopupMenuItem::new("Copy Cell Value").on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(raw.clone()));
-                }));
+                m = m.item(
+                    PopupMenuItem::new("Copy Cell Value").on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(raw.clone()));
+                    }),
+                );
                 if let Some(pj) = pretty_json {
-                    m = m.item(
-                        PopupMenuItem::new("Copy Cell (Pretty JSON)").on_click(move |_, _, cx| {
+                    m = m.item(PopupMenuItem::new("Copy Cell (Pretty JSON)").on_click(
+                        move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(pj.clone()));
-                        }),
-                    );
+                        },
+                    ));
                 }
             }
             if let Some(col_meta) = self.buffer.columns.get(data_col) {
                 let col_name = col_meta.name.clone();
-                m = m.item(PopupMenuItem::new("Copy Column Name").on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(col_name.clone()));
-                }));
+                m = m.item(
+                    PopupMenuItem::new("Copy Column Name").on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(col_name.clone()));
+                    }),
+                );
             }
             m = m.separator();
         }
 
         if let Some(json_str) = self.buffer.format_row_json(visible_idx) {
-            m = m.item(PopupMenuItem::new("Copy Row (JSON)").on_click(move |_, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(json_str.clone()));
-            }));
+            m = m.item(
+                PopupMenuItem::new("Copy Row (JSON)").on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(json_str.clone()));
+                }),
+            );
         }
         let table_name = self.table_name.as_deref().unwrap_or("table_name");
         if let Some(sql_str) =
             self.buffer
                 .format_row_sql_insert(visible_idx, table_name, self.engine)
         {
-            m = m.item(PopupMenuItem::new("Copy Row (SQL INSERT)").on_click(move |_, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(sql_str.clone()));
-            }));
+            m = m.item(
+                PopupMenuItem::new("Copy Row (SQL INSERT)").on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(sql_str.clone()));
+                }),
+            );
         }
         if let Some(tsv_str) = self.buffer.format_row_tsv(visible_idx) {
-            m = m.item(PopupMenuItem::new("Copy Row (TSV)").on_click(move |_, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(tsv_str.clone()));
-            }));
+            m = m.item(
+                PopupMenuItem::new("Copy Row (TSV)").on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(tsv_str.clone()));
+                }),
+            );
         }
         if let Some(csv_str) = self.buffer.format_row_csv(visible_idx) {
-            m = m.item(PopupMenuItem::new("Copy Row (CSV)").on_click(move |_, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(csv_str.clone()));
-            }));
+            m = m.item(
+                PopupMenuItem::new("Copy Row (CSV)").on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(csv_str.clone()));
+                }),
+            );
         }
         m
     }
