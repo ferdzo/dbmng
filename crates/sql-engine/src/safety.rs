@@ -3,7 +3,7 @@ use sqlparser::ast::Statement;
 use sqlparser::parser::Parser;
 
 use crate::dialect::sqlparser_dialect;
-use crate::lexer::{tokenize, TokenKind};
+use crate::lexer::{TokenKind, tokenize};
 use crate::statements::split_statements;
 
 /// Classification of a potentially destructive statement detected before execution.
@@ -160,7 +160,10 @@ fn classify_ast_statement(stmt: &Statement) -> Option<(DestructiveKind, String)>
     }
 }
 
-fn classify_fallback_tokens(sql: &str, engine: DatabaseEngine) -> Option<(DestructiveKind, String)> {
+fn classify_fallback_tokens(
+    sql: &str,
+    engine: DatabaseEngine,
+) -> Option<(DestructiveKind, String)> {
     let words: Vec<String> = tokenize(sql, engine)
         .into_iter()
         .filter(|t| matches!(t.kind, TokenKind::Keyword | TokenKind::Identifier))

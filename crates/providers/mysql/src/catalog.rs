@@ -4,8 +4,8 @@ use dbmng_database::{
     ColumnInfo, ConstraintInfo, DatabaseInfo, DbResult, ForeignKeyInfo, IndexInfo, NamespaceInfo,
     RoutineInfo, RoutineKind, TableDetails, TableInfo, TableKind, TriggerInfo,
 };
-use mysql_async::prelude::Queryable;
 use mysql_async::Conn;
+use mysql_async::prelude::Queryable;
 
 use crate::error::map_mysql_error;
 
@@ -143,7 +143,15 @@ pub async fn get_table_details(
         namespace
     };
 
-    type MysqlColRow = (String, String, String, Option<String>, String, i32, Option<String>);
+    type MysqlColRow = (
+        String,
+        String,
+        String,
+        Option<String>,
+        String,
+        i32,
+        Option<String>,
+    );
     let col_rows: Vec<MysqlColRow> = conn
         .exec(
             "SELECT
@@ -165,7 +173,15 @@ pub async fn get_table_details(
     let columns = col_rows
         .into_iter()
         .map(
-            |(name, data_type, is_nullable, default_value, column_key, ordinal_position, comment)| {
+            |(
+                name,
+                data_type,
+                is_nullable,
+                default_value,
+                column_key,
+                ordinal_position,
+                comment,
+            )| {
                 ColumnInfo {
                     name,
                     data_type,
@@ -205,15 +221,17 @@ pub async fn get_table_details(
 
     let mut fk_map: BTreeMap<String, ForeignKeyInfo> = BTreeMap::new();
     for (name, col, ref_ns, ref_table, ref_col, on_upd, on_del) in fk_rows {
-        let entry = fk_map.entry(name.clone()).or_insert_with(|| ForeignKeyInfo {
-            name,
-            columns: Vec::new(),
-            referenced_namespace: ref_ns,
-            referenced_table: ref_table,
-            referenced_columns: Vec::new(),
-            on_update: Some(on_upd),
-            on_delete: Some(on_del),
-        });
+        let entry = fk_map
+            .entry(name.clone())
+            .or_insert_with(|| ForeignKeyInfo {
+                name,
+                columns: Vec::new(),
+                referenced_namespace: ref_ns,
+                referenced_table: ref_table,
+                referenced_columns: Vec::new(),
+                on_update: Some(on_upd),
+                on_delete: Some(on_del),
+            });
         entry.columns.push(col);
         entry.referenced_columns.push(ref_col);
     }
@@ -271,7 +289,9 @@ pub async fn get_table_details(
     let quoted_schema = format!("`{}`", schema.replace('`', "``"));
     let quoted_table = format!("`{}`", table.replace('`', "``"));
     let ddl = conn
-        .query_first::<mysql_async::Row, _>(format!("SHOW CREATE TABLE {quoted_schema}.{quoted_table}"))
+        .query_first::<mysql_async::Row, _>(format!(
+            "SHOW CREATE TABLE {quoted_schema}.{quoted_table}"
+        ))
         .await
         .ok()
         .flatten()

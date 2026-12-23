@@ -1,16 +1,15 @@
-
 use gpui_kit::assets::IconName;
+use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Editor;
 use gpui_kit::component::table::TableState;
-use gpui_kit::component::Sizable;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::result_table::{try_pretty_json, ResultTableDelegate};
+use crate::result_table::{ResultTableDelegate, try_pretty_json};
 
-use super::state::*;
 use super::DbmngWorkspace;
+use super::state::*;
 
 impl DbmngWorkspace {
     pub(super) fn reset_value_viewer(&mut self) {
@@ -121,7 +120,11 @@ impl DbmngWorkspace {
         cell.raw_text.as_str()
     }
 
-    pub(super) fn refresh_value_viewer_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn refresh_value_viewer_editor(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let content = match self.value_viewer_cell.as_ref() {
             None => "Select or double-click any cell in the result grid to inspect its full value."
                 .to_string(),
@@ -341,19 +344,14 @@ impl DbmngWorkspace {
             })
             // Word-wrapped, selectable, read-only viewer
             .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        Editor::new(&self.value_viewer_editor)
-                            .readonly(true)
-                            .appearance(false)
-                            .bordered(false)
-                            .h_full(),
-                    ),
+                div().flex_1().min_h_0().child(
+                    Editor::new(&self.value_viewer_editor)
+                        .readonly(true)
+                        .appearance(false)
+                        .bordered(false)
+                        .h_full(),
+                ),
             )
             .into_any_element()
     }
-
-
 }

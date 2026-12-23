@@ -1,13 +1,11 @@
-
 use gpui_kit::component::input::Input;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-
-use super::palette::{next_palette_idx, PALETTE_GROUPS};
-use super::state::*;
 use super::DbmngWorkspace;
+use super::palette::{PALETTE_GROUPS, next_palette_idx};
+use super::state::*;
 
 impl DbmngWorkspace {
     pub(super) fn render_command_palette(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -259,6 +257,4 @@ impl DbmngWorkspace {
     }
 
     // --- Graphite v0.2.0 UI Rendering ---
-
-
 }

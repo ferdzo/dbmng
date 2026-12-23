@@ -1,20 +1,22 @@
 use std::sync::Arc;
 
-use dbmng_database::{
-    ConnectionCredentials, NamespaceModel, TransactionState,
-};
+use dbmng_database::{ConnectionCredentials, NamespaceModel, TransactionState};
 use gpui_kit::*;
 use uuid::Uuid;
 
-
-use super::state::*;
 use super::DbmngWorkspace;
+use super::state::*;
 
 impl DbmngWorkspace {
     /// Switch the active tab's database. On `DatabaseAsSchema` engines (MySQL/MariaDB/SQLite)
     /// this runs `USE <db>` via `set_active_namespace`; on `DatabaseAndSchema` engines
     /// (PostgreSQL) it opens an isolated session connected to `target_db` for this tab.
-    pub(super) fn switch_tab_database(&mut self, conn_id: Uuid, target_db: String, cx: &mut Context<Self>) {
+    pub(super) fn switch_tab_database(
+        &mut self,
+        conn_id: Uuid,
+        target_db: String,
+        cx: &mut Context<Self>,
+    ) {
         self.switch_tab_database_and_run(conn_id, target_db, None, cx);
     }
 
@@ -77,7 +79,10 @@ impl DbmngWorkspace {
                 let db_for_ns = target_db.clone();
                 rt.rt.spawn(async move {
                     let info = sess_clone.session_info().await.ok();
-                    let namespaces = sess_clone.list_namespaces(&db_for_ns).await.unwrap_or_default();
+                    let namespaces = sess_clone
+                        .list_namespaces(&db_for_ns)
+                        .await
+                        .unwrap_or_default();
                     let _ = info_tx.send((info, namespaces));
                 });
                 let (session_info, namespaces) = info_rx.await.unwrap_or((None, Vec::new()));
@@ -88,11 +93,8 @@ impl DbmngWorkspace {
                         live.catalog.set_namespaces(target_db.clone(), namespaces);
                     }
                     let mut target_idx = None;
-                    if let Some((idx, tab)) = ws
-                        .tabs
-                        .iter_mut()
-                        .enumerate()
-                        .find(|(_, t)| t.id == tab_id)
+                    if let Some((idx, tab)) =
+                        ws.tabs.iter_mut().enumerate().find(|(_, t)| t.id == tab_id)
                     {
                         if let Some(old) = tab.dedicated_session.take() {
                             ws.runtime.spawn_close_session(old.session_id);
@@ -206,7 +208,6 @@ impl DbmngWorkspace {
         .detach();
     }
 
-
     pub(super) fn needs_tab_db_switch(&self, conn_id: Uuid, database: &str) -> bool {
         if database.trim().is_empty() {
             return false;
@@ -233,6 +234,4 @@ impl DbmngWorkspace {
             .or(live.config.database.as_deref());
         current != Some(database)
     }
-
-
 }

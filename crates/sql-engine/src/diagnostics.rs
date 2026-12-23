@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use sqlparser::parser::Parser;
 
 use crate::dialect::sqlparser_dialect;
-use crate::lexer::{tokenize, TokenKind};
+use crate::lexer::{TokenKind, tokenize};
 use crate::statements::split_statements;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,14 +37,8 @@ pub fn diagnose(sql: &str, engine: DatabaseEngine) -> Vec<SqlDiagnostic> {
         if let Err(err) = Parser::parse_sql(dialect.as_ref(), &stmt.sql) {
             let raw = err.to_string();
             let (clean_msg, loc) = parse_error_location(&raw);
-            let diag_range = narrow_diagnostic_range(
-                sql,
-                &stmt.sql,
-                stmt.range,
-                clean_msg,
-                loc,
-                engine,
-            );
+            let diag_range =
+                narrow_diagnostic_range(sql, &stmt.sql, stmt.range, clean_msg, loc, engine);
             let (line, column) = offset_to_line_col(sql, diag_range.start);
             diagnostics.push(SqlDiagnostic {
                 range: diag_range,
@@ -106,7 +100,10 @@ fn narrow_diagnostic_range(
 
     match picked {
         Some(tok) => {
-            let start = stmt_range.start.saturating_add(tok.range.start).min(full_sql.len());
+            let start = stmt_range
+                .start
+                .saturating_add(tok.range.start)
+                .min(full_sql.len());
             let end = stmt_range
                 .start
                 .saturating_add(tok.range.end)

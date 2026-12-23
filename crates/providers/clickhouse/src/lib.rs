@@ -14,11 +14,11 @@ use dbmng_database::{
     CatalogProvider, ColumnInfo, ConnectionConfig, ConnectionCredentials, DatabaseCapabilities,
     DatabaseEngine, DatabaseInfo, DatabaseProvider, DatabaseSession, DbError, DbResult, IndexInfo,
     NamespaceInfo, ProviderDescriptor, QueryCanceller, QueryEvent, QueryExecutionHandle,
-    QueryOptions, RoutineInfo, RoutineKind, SessionInfo, TableDetails,
-    TableInfo, TableKind, TlsMode, TransactionState,
+    QueryOptions, RoutineInfo, RoutineKind, SessionInfo, TableDetails, TableInfo, TableKind,
+    TlsMode, TransactionState,
 };
 use serde::Deserialize;
-use tokio::sync::{mpsc, RwLock};
+use tokio::sync::{RwLock, mpsc};
 use uuid::Uuid;
 
 use crate::stream::{should_stream_rows, stream_compact_rows};
@@ -48,9 +48,7 @@ pub(crate) fn map_ch_error(err: clickhouse::error::Error) -> DbError {
         clickhouse::error::Error::TimedOut => {
             DbError::Timeout("ClickHouse request timed out".into())
         }
-        clickhouse::error::Error::BadResponse(msg) => {
-            DbError::query_message(msg.trim())
-        }
+        clickhouse::error::Error::BadResponse(msg) => DbError::query_message(msg.trim()),
         other => DbError::query_message(other.to_string()),
     }
 }
@@ -170,7 +168,9 @@ impl CatalogProvider for ClickHouseSession {
         };
         let names: Vec<String> = self
             .client
-            .query("SELECT name FROM system.functions WHERE origin = 'SQLUserDefined' ORDER BY name")
+            .query(
+                "SELECT name FROM system.functions WHERE origin = 'SQLUserDefined' ORDER BY name",
+            )
             .fetch_all()
             .await
             .unwrap_or_default();
@@ -219,8 +219,8 @@ impl CatalogProvider for ClickHouseSession {
             .enumerate()
             .map(|(ix, row)| {
                 let nullable = row.col_type.starts_with("Nullable(");
-                let default_value = (!row.default_expression.is_empty())
-                    .then_some(row.default_expression);
+                let default_value =
+                    (!row.default_expression.is_empty()).then_some(row.default_expression);
                 let is_primary_key = row.is_in_primary_key != 0;
                 if is_primary_key {
                     pk_cols.push(row.name.clone());
@@ -410,8 +410,7 @@ fn validate_clickhouse_tls(tls: &dbmng_database::TlsConfig) -> DbResult<()> {
         || has_non_empty(&tls.client_key_path)
     {
         return Err(DbError::TlsError(
-            "ClickHouse provider does not support custom CA or client TLS certificate paths"
-                .into(),
+            "ClickHouse provider does not support custom CA or client TLS certificate paths".into(),
         ));
     }
     Ok(())
@@ -594,8 +593,14 @@ mod tests {
         assert_eq!(cols[0].name, "id");
         assert_eq!(cols[0].native_type, "UInt64");
         assert_eq!(rows.len(), 2, "must honor max_rows=2");
-        assert_eq!(rows[0], vec![DbValue::UInt64(1), DbValue::Text("alpha".into())]);
-        assert_eq!(rows[1], vec![DbValue::UInt64(2), DbValue::Text("beta".into())]);
+        assert_eq!(
+            rows[0],
+            vec![DbValue::UInt64(1), DbValue::Text("alpha".into())]
+        );
+        assert_eq!(
+            rows[1],
+            vec![DbValue::UInt64(2), DbValue::Text("beta".into())]
+        );
     }
 
     #[test]

@@ -37,7 +37,12 @@ impl Render for ConnectionModal {
                 .items_center()
                 .justify_center()
                 .flex_shrink_0()
-                .child(svg().path(icon_asset).size(px(size_px)).text_color(brand_color))
+                .child(
+                    svg()
+                        .path(icon_asset)
+                        .size(px(size_px))
+                        .text_color(brand_color),
+                )
         };
 
         div()

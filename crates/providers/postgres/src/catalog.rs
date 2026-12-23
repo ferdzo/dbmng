@@ -285,7 +285,11 @@ pub async fn get_table_details(
         .into_iter()
         .map(|r| IndexInfo {
             name: r.get(0),
-            columns: r.get::<_, Vec<Option<String>>>(1).into_iter().flatten().collect(),
+            columns: r
+                .get::<_, Vec<Option<String>>>(1)
+                .into_iter()
+                .flatten()
+                .collect(),
             is_unique: r.get(2),
             is_primary: r.get(3),
             index_type: r.get(4),

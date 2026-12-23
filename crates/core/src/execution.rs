@@ -8,7 +8,7 @@ use dbmng_database::{
 };
 use dbmng_sql_engine::{check_read_only_sql, split_statements};
 use dbmng_storage::LocalStore;
-use tokio::sync::{mpsc, Notify};
+use tokio::sync::{Notify, mpsc};
 use uuid::Uuid;
 
 use crate::{
@@ -55,9 +55,7 @@ pub struct ExecutionStream {
 
 impl Drop for ExecutionStream {
     fn drop(&mut self) {
-        self.cancel_handle
-            .cancel_flag
-            .store(true, Ordering::SeqCst);
+        self.cancel_handle.cancel_flag.store(true, Ordering::SeqCst);
         self.cancel_handle.cancel_notify.notify_waiters();
         let canceller = self.cancel_handle.canceller.lock_ignore_poison().clone();
         if let Some(c) = canceller
@@ -478,8 +476,8 @@ mod tests {
     };
     use std::future::Future;
     use std::pin::Pin;
-    use std::sync::atomic::AtomicUsize;
     use std::sync::RwLock;
+    use std::sync::atomic::AtomicUsize;
     use std::time::Duration;
 
     type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;

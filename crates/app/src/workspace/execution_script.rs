@@ -1,17 +1,13 @@
 use std::sync::Arc;
 
 use dbmng_core::{ExecutionEvent, ExecutionOptions};
-use dbmng_database::{
-    
-    DbError, QueryEvent, QueryOptions,
-};
+use dbmng_database::{DbError, QueryEvent, QueryOptions};
 use dbmng_result_engine::{ExecutionStatus, ResultBuffer};
 use gpui_kit::*;
 use uuid::Uuid;
 
-
-use super::state::*;
 use super::DbmngWorkspace;
+use super::state::*;
 
 impl DbmngWorkspace {
     pub(super) fn execute_script_confirmed(
@@ -42,12 +38,12 @@ impl DbmngWorkspace {
                 .and_then(|t| t.connection_id)
                 .is_some();
             if has_conn {
-                self.status_message = Some(
-                    "Selected connection is disconnected — connect it to execute SQL.".into(),
-                );
+                self.status_message =
+                    Some("Selected connection is disconnected — connect it to execute SQL.".into());
             } else {
                 self.status_message = Some(
-                    "No connection selected for this tab — pick a connection in the toolbar.".into(),
+                    "No connection selected for this tab — pick a connection in the toolbar."
+                        .into(),
                 );
             }
             cx.notify();
@@ -115,11 +111,9 @@ impl DbmngWorkspace {
                     let _ = this.update(cx, |ws, cx| {
                         if let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == tab_id) {
                             tab.table.update(cx, |t, cx| {
-                                t.delegate_mut()
-                                    .buffer
-                                    .consume_event(QueryEvent::Error(DbError::Internal(
-                                        err_msg.clone(),
-                                    )));
+                                t.delegate_mut().buffer.consume_event(QueryEvent::Error(
+                                    DbError::Internal(err_msg.clone()),
+                                ));
                                 t.refresh(cx);
                             });
                             let snap = tab.table.read(cx).delegate().buffer.clone();
@@ -139,11 +133,9 @@ impl DbmngWorkspace {
                         if let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == tab_id) {
                             tab.active_execution = None;
                             tab.table.update(cx, |t, cx| {
-                                t.delegate_mut()
-                                    .buffer
-                                    .consume_event(QueryEvent::Error(DbError::Internal(
-                                        err_msg.clone(),
-                                    )));
+                                t.delegate_mut().buffer.consume_event(QueryEvent::Error(
+                                    DbError::Internal(err_msg.clone()),
+                                ));
                                 t.refresh(cx);
                             });
                             let snap = tab.table.read(cx).delegate().buffer.clone();
@@ -393,6 +385,4 @@ impl DbmngWorkspace {
         })
         .detach();
     }
-
-
 }

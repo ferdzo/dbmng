@@ -60,7 +60,12 @@ impl ServerCertVerifier for NoCertificateVerification {
 
 fn load_client_auth(
     tls: &TlsConfig,
-) -> DbResult<Option<(Vec<CertificateDer<'static>>, rustls::pki_types::PrivateKeyDer<'static>)>> {
+) -> DbResult<
+    Option<(
+        Vec<CertificateDer<'static>>,
+        rustls::pki_types::PrivateKeyDer<'static>,
+    )>,
+> {
     let cert_path = tls
         .client_cert_path
         .as_deref()
@@ -98,9 +103,7 @@ fn load_client_auth(
             let key = rustls_pemfile::private_key(&mut key_reader)
                 .map_err(|e| DbError::TlsError(format!("Invalid client key PEM: {e}")))?
                 .ok_or_else(|| {
-                    DbError::TlsError(format!(
-                        "No private key found in client key PEM {key_path}"
-                    ))
+                    DbError::TlsError(format!("No private key found in client key PEM {key_path}"))
                 })?;
 
             Ok(Some((cert_chain, key)))

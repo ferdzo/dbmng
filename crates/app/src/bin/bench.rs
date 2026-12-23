@@ -186,9 +186,7 @@ async fn bench_postgres() -> anyhow::Result<()> {
     println!("[PostgreSQL 17 (Docker local)]");
     println!("  Connect:            {conn_ms:.2} ms");
     println!("  SELECT 1 p50 / p95: {p50:.2} ms / {p95:.2} ms");
-    println!(
-        "  Stream 50k rows:    {stream_ms:.1} ms ({rows_per_sec:.0} rows/sec)"
-    );
+    println!("  Stream 50k rows:    {stream_ms:.1} ms ({rows_per_sec:.0} rows/sec)");
     println!("  Sort 50k rows:      {sort_ms:.2} ms");
     println!("  Filter 50k rows:    {filter_ms:.2} ms ({filtered_rows} matches)");
     println!(
@@ -262,9 +260,7 @@ async fn bench_mysql() -> anyhow::Result<()> {
     println!("[MySQL 8.4 (Docker local)]");
     println!("  Connect:            {conn_ms:.2} ms");
     println!("  SELECT 1 p50 / p95: {p50:.2} ms / {p95:.2} ms");
-    println!(
-        "  Stream 10k rows:    {stream_ms:.1} ms ({rows_per_sec:.0} rows/sec)\n"
-    );
+    println!("  Stream 10k rows:    {stream_ms:.1} ms ({rows_per_sec:.0} rows/sec)\n");
 
     Ok(())
 }

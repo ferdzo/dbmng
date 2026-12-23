@@ -67,12 +67,10 @@ pub fn parse_mongo_query(input: &str) -> Result<MongoOperation, String> {
     }
 
     // 2. Shell syntax: `db.<collection>.<method>(...)` or `db.getCollection("<name>").<method>(...)`
-    let rest = trimmed
-        .strip_prefix("db.")
-        .ok_or_else(|| {
-            "MongoDB query must be a JSON command `{...}` or `db.<collection>.<method>(...)`"
-                .to_string()
-        })?;
+    let rest = trimmed.strip_prefix("db.").ok_or_else(|| {
+        "MongoDB query must be a JSON command `{...}` or `db.<collection>.<method>(...)`"
+            .to_string()
+    })?;
 
     let (collection, after_coll) = if let Some(after_get) = rest.strip_prefix("getCollection(") {
         let (coll_arg, remainder) = extract_balanced_parens(after_get)?;
@@ -484,9 +482,10 @@ mod tests {
         let cmd = parse_mongo_query(r#"{"ping": 1}"#).unwrap();
         assert!(matches!(cmd, MongoOperation::RawCommand { .. }));
 
-        let agg =
-            parse_mongo_query(r#"db.orders.aggregate([{"$match": {"status": "paid"}}, {"$limit": 5}])"#)
-                .unwrap();
+        let agg = parse_mongo_query(
+            r#"db.orders.aggregate([{"$match": {"status": "paid"}}, {"$limit": 5}])"#,
+        )
+        .unwrap();
         match agg {
             MongoOperation::Aggregate {
                 collection,
@@ -510,12 +509,11 @@ mod tests {
             other => panic!("unexpected op: {other:?}"),
         }
 
-        let find = parse_mongo_query(
-            r#"db.users.find({}).sort({"year": -1, "name": 1})"#,
-        )
-        .unwrap();
+        let find = parse_mongo_query(r#"db.users.find({}).sort({"year": -1, "name": 1})"#).unwrap();
         match find {
-            MongoOperation::Find { sort: Some(sort), .. } => {
+            MongoOperation::Find {
+                sort: Some(sort), ..
+            } => {
                 let keys: Vec<&str> = sort.keys().map(String::as_str).collect();
                 assert_eq!(keys, vec!["year", "name"]);
             }

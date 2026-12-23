@@ -324,7 +324,10 @@ impl std::fmt::Debug for ConnectionCredentials {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ConnectionCredentials")
             .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
-            .field("ssh_secret", &self.ssh_secret.as_ref().map(|_| "[REDACTED]"))
+            .field(
+                "ssh_secret",
+                &self.ssh_secret.as_ref().map(|_| "[REDACTED]"),
+            )
             .finish()
     }
 }
@@ -344,11 +347,17 @@ mod tests {
 
     #[test]
     fn detects_and_redacts_uri_userinfo() {
-        assert!(has_uri_userinfo("mongodb://alice:s3cr3t@cluster.example.net:27017/app"));
-        assert!(has_uri_userinfo("mongodb+srv://alice:p@ss@cluster.example.net/app"));
+        assert!(has_uri_userinfo(
+            "mongodb://alice:s3cr3t@cluster.example.net:27017/app"
+        ));
+        assert!(has_uri_userinfo(
+            "mongodb+srv://alice:p@ss@cluster.example.net/app"
+        ));
         assert!(has_uri_userinfo("postgres://alice@db.internal:5432/app"));
         assert!(has_uri_userinfo("  mongodb://:onlypass@host:27017"));
-        assert!(!has_uri_userinfo("mongodb://cluster.example.net:27017/app?opt=a@b"));
+        assert!(!has_uri_userinfo(
+            "mongodb://cluster.example.net:27017/app?opt=a@b"
+        ));
         assert!(!has_uri_userinfo("mongodb://cluster.example.net:27017/a@b"));
         assert!(!has_uri_userinfo("db.internal"));
         assert!(!has_uri_userinfo("mongodb://@host:27017"));
@@ -390,7 +399,10 @@ mod tests {
             "",
             Some("app".into()),
         );
-        assert_eq!(clean_uri.summary(), "mongodb+srv://cluster0.example.net/app");
+        assert_eq!(
+            clean_uri.summary(),
+            "mongodb+srv://cluster0.example.net/app"
+        );
 
         let standard = ConnectionConfig::new(
             "PG",

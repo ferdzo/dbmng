@@ -1,6 +1,6 @@
 use dbmng_storage::ThemePreference;
 use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::{rgb, App, Hsla, Window};
+use gpui_kit::{App, Hsla, Window, rgb};
 use serde::Deserialize;
 
 const DARK_TOKENS_JSON: &str = include_str!("../../../design/tokens/graphite-dark.json");

@@ -75,6 +75,9 @@ jobs:
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
 
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
       - name: Start Postgres & MySQL test databases
         run: docker compose up -d --wait
 

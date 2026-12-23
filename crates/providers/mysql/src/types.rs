@@ -115,7 +115,8 @@ fn decode_value(
         Value::Int(i) => {
             if col_type == ColumnType::MYSQL_TYPE_TINY && col_len == 1 {
                 DbValue::Bool(i != 0)
-            } else if i >= i32::MIN as i64 && i <= i32::MAX as i64
+            } else if i >= i32::MIN as i64
+                && i <= i32::MAX as i64
                 && matches!(
                     col_type,
                     ColumnType::MYSQL_TYPE_TINY
@@ -155,11 +156,13 @@ fn decode_value(
         }
         Value::Time(neg, days, hours, mins, secs, micros) => {
             let total_hours = days * 24 + hours as u32;
-            if !neg && total_hours < 24
-                && let Some(t) = NaiveTime::from_hms_micro_opt(total_hours, mins as u32, secs as u32, micros)
-                {
-                    return DbValue::Time(t);
-                }
+            if !neg
+                && total_hours < 24
+                && let Some(t) =
+                    NaiveTime::from_hms_micro_opt(total_hours, mins as u32, secs as u32, micros)
+            {
+                return DbValue::Time(t);
+            }
             let sign = if neg { "-" } else { "" };
             DbValue::Custom {
                 type_name: "time".into(),
@@ -203,9 +206,10 @@ fn decode_bytes_for_type(
     match col_type {
         ColumnType::MYSQL_TYPE_TINY => {
             if col_len == 1
-                && let Ok(n) = s.parse::<i8>() {
-                    return DbValue::Bool(n != 0);
-                }
+                && let Ok(n) = s.parse::<i8>()
+            {
+                return DbValue::Bool(n != 0);
+            }
             s.parse::<i16>()
                 .map(DbValue::Int16)
                 .unwrap_or_else(|_| DbValue::Text(s.to_string()))
@@ -288,11 +292,19 @@ mod tests {
         let utf8mb4_bin_charset = 46; // utf8mb4_bin collation uses utf8mb4, not binary (63)
 
         assert_eq!(
-            column_type_name(ColumnType::MYSQL_TYPE_VAR_STRING, bin_flags, utf8mb4_bin_charset),
+            column_type_name(
+                ColumnType::MYSQL_TYPE_VAR_STRING,
+                bin_flags,
+                utf8mb4_bin_charset
+            ),
             "varchar"
         );
         assert_eq!(
-            column_type_name(ColumnType::MYSQL_TYPE_VAR_STRING, bin_flags, MYSQL_BINARY_CHARSET),
+            column_type_name(
+                ColumnType::MYSQL_TYPE_VAR_STRING,
+                bin_flags,
+                MYSQL_BINARY_CHARSET
+            ),
             "varbinary"
         );
         assert_eq!(

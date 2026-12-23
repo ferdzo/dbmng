@@ -4,7 +4,7 @@ use std::process::ExitCode;
 use dbmng_core::{ConnectionRef, DbmngCore};
 use serde_json::Value;
 
-use super::super::format::{print_table, OutputFormat};
+use super::super::format::{OutputFormat, print_table};
 use super::super::util::{next_arg, run_async};
 use super::print_connections_help;
 
@@ -118,7 +118,6 @@ pub(super) fn run_list(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-
 pub(super) fn run_show(args: &[String]) -> ExitCode {
     let mut target: Option<String> = None;
     let mut format = OutputFormat::Table;
@@ -217,7 +216,6 @@ pub(super) fn run_show(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-
 pub(super) fn run_test(args: &[String]) -> ExitCode {
     let Some(target) = args.first().filter(|a| !a.starts_with('-')) else {
         eprintln!("error: connection name or UUID is required");
@@ -253,7 +251,6 @@ pub(super) fn run_test(args: &[String]) -> ExitCode {
         }
     })
 }
-
 
 pub(super) fn run_delete(args: &[String]) -> ExitCode {
     let mut target: Option<String> = None;
@@ -299,7 +296,10 @@ pub(super) fn run_delete(args: &[String]) -> ExitCode {
 
     if !assume_yes {
         if !io::stdin().is_terminal() {
-            eprintln!("error: pass --yes to delete connection '{}' non-interactively", cfg.name);
+            eprintln!(
+                "error: pass --yes to delete connection '{}' non-interactively",
+                cfg.name
+            );
             return ExitCode::from(2);
         }
         eprint!("Delete connection '{}' ({})? [y/N]: ", cfg.name, cfg.id);
@@ -322,4 +322,3 @@ pub(super) fn run_delete(args: &[String]) -> ExitCode {
     println!("Deleted connection '{}' ({})", cfg.name, cfg.id);
     ExitCode::SUCCESS
 }
-

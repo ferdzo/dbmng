@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use dbmng_result_engine::ResultBuffer;
-use dbmng_sql_engine::{diagnose, SqlDiagnostic};
+use dbmng_sql_engine::{SqlDiagnostic, diagnose};
 use dbmng_storage::SavedQuery;
 use gpui_kit::component::highlighter::{Diagnostic, DiagnosticSeverity};
 use gpui_kit::component::input::{EditorState, InputEvent, InputState, RopeExt};
@@ -14,8 +14,8 @@ use uuid::Uuid;
 use crate::completion::SqlCompletionProvider;
 use crate::result_table::ResultTableDelegate;
 
-use super::state::*;
 use super::DbmngWorkspace;
+use super::state::*;
 
 pub(super) fn sync_editor_diagnostics(
     editor: &Entity<EditorState>,
@@ -70,7 +70,8 @@ impl DbmngWorkspace {
         cx: &mut Context<Self>,
     ) {
         let tab_id = Uuid::new_v4();
-        let completion_provider = Rc::new(SqlCompletionProvider::new(self.completion_state.clone()));
+        let completion_provider =
+            Rc::new(SqlCompletionProvider::new(self.completion_state.clone()));
 
         let is_large = initial_sql.len() > LARGE_SQL_THRESHOLD;
         let editor = cx.new(|cx| {
@@ -142,21 +143,26 @@ impl DbmngWorkspace {
                 .cell_selectable(true)
         });
 
-        let sub_table = cx.subscribe_in(&table, window, |this, table, event, window, cx| match event {
-            TableEvent::SelectCell(row_ix, col_ix) => {
-                if *col_ix > 0 {
-                    this.sync_value_viewer_from_table(table, *row_ix, *col_ix, window, cx);
+        let sub_table = cx.subscribe_in(
+            &table,
+            window,
+            |this, table, event, window, cx| match event {
+                TableEvent::SelectCell(row_ix, col_ix) => {
+                    if *col_ix > 0 {
+                        this.sync_value_viewer_from_table(table, *row_ix, *col_ix, window, cx);
+                    }
                 }
-            }
-            TableEvent::DoubleClickedCell(row_ix, col_ix)
-                if *col_ix > 0 => {
+                TableEvent::DoubleClickedCell(row_ix, col_ix) if *col_ix > 0 => {
                     this.value_viewer_open = true;
                     this.sync_value_viewer_from_table(table, *row_ix, *col_ix, window, cx);
                 }
-            _ => {}
-        });
+                _ => {}
+            },
+        );
 
-        let inherited_conn_id = self.active_tab_connection_id().or(self.active_connection_id);
+        let inherited_conn_id = self
+            .active_tab_connection_id()
+            .or(self.active_connection_id);
         let diags = if initial_sql.len() > LARGE_SQL_THRESHOLD {
             Vec::new()
         } else {
@@ -314,7 +320,6 @@ impl DbmngWorkspace {
         cx.notify();
     }
 
-
     pub(super) fn save_current_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_save_dialog(self.active_tab_idx, false, window, cx);
     }
@@ -369,8 +374,7 @@ impl DbmngWorkspace {
         self.save_dialog_tab = Some((tab_id, close_after_save));
         self.save_name_input
             .update(cx, |s, cx| s.set_value(default_name, window, cx));
-        self.save_name_input
-            .update(cx, |s, cx| s.focus(window, cx));
+        self.save_name_input.update(cx, |s, cx| s.focus(window, cx));
         cx.notify();
     }
 
@@ -423,8 +427,12 @@ impl DbmngWorkspace {
         }
     }
 
-
-    pub(super) fn duplicate_tab(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn duplicate_tab(
+        &mut self,
+        idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(tab) = self.tabs.get(idx) {
             let title = format!("{} (copy)", tab.title);
             let sql = tab.editor.read(cx).value().to_string();
@@ -469,7 +477,6 @@ impl DbmngWorkspace {
         cx.notify();
     }
 
-
     pub(super) fn restore_workspace_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(tab) = self.tabs.get(self.active_tab_idx) {
             let editor_focus = tab.editor.read(cx).focus_handle(cx);
@@ -478,6 +485,4 @@ impl DbmngWorkspace {
             window.focus(&self.focus_handle, cx);
         }
     }
-
-
 }

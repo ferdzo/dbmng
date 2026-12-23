@@ -125,8 +125,10 @@ pub fn tokenize(sql: &str, engine: DatabaseEngine) -> Vec<Token> {
             i += 2;
             let mut depth = 1usize;
             while i < len && depth > 0 {
-                if matches!(engine, DatabaseEngine::Postgres | DatabaseEngine::CockroachDb)
-                    && bytes[i] == b'/'
+                if matches!(
+                    engine,
+                    DatabaseEngine::Postgres | DatabaseEngine::CockroachDb
+                ) && bytes[i] == b'/'
                     && i + 1 < len
                     && bytes[i + 1] == b'*'
                 {
@@ -156,8 +158,7 @@ pub fn tokenize(sql: &str, engine: DatabaseEngine) -> Vec<Token> {
                         | DatabaseEngine::MariaDb
                         | DatabaseEngine::TiDb
                         | DatabaseEngine::ClickHouse
-                )
-                    && bytes[i] == b'\\'
+                ) && bytes[i] == b'\\'
                     && i + 1 < len
                 {
                     i += 2;
@@ -181,26 +182,30 @@ pub fn tokenize(sql: &str, engine: DatabaseEngine) -> Vec<Token> {
         }
 
         // PostgreSQL dollar-quoted string: `$$...$$` or `$tag$...$tag$`
-        if matches!(engine, DatabaseEngine::Postgres | DatabaseEngine::CockroachDb) && b == b'$'
-            && let Some(tag_end) = parse_dollar_tag(bytes, i) {
-                let tag = &bytes[i..=tag_end];
-                i = tag_end + 1;
-                while i + tag.len() <= len {
-                    if &bytes[i..i + tag.len()] == tag {
-                        i += tag.len();
-                        break;
-                    }
-                    i += 1;
+        if matches!(
+            engine,
+            DatabaseEngine::Postgres | DatabaseEngine::CockroachDb
+        ) && b == b'$'
+            && let Some(tag_end) = parse_dollar_tag(bytes, i)
+        {
+            let tag = &bytes[i..=tag_end];
+            i = tag_end + 1;
+            while i + tag.len() <= len {
+                if &bytes[i..i + tag.len()] == tag {
+                    i += tag.len();
+                    break;
                 }
-                if i + tag.len() > len && !bytes[start..i].ends_with(tag) {
-                    i = len;
-                }
-                tokens.push(Token {
-                    kind: TokenKind::StringLiteral,
-                    range: start..i,
-                });
-                continue;
+                i += 1;
             }
+            if i + tag.len() > len && !bytes[start..i].ends_with(tag) {
+                i = len;
+            }
+            tokens.push(Token {
+                kind: TokenKind::StringLiteral,
+                range: start..i,
+            });
+            continue;
+        }
 
         // Double-quoted identifier (PG) or string/identifier
         if b == b'"' {
@@ -258,7 +263,8 @@ pub fn tokenize(sql: &str, engine: DatabaseEngine) -> Vec<Token> {
 
         // Identifier or keyword
         if b.is_ascii_alphabetic() || b == b'_' {
-            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$')
+            while i < len
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$')
             {
                 i += 1;
             }
@@ -298,7 +304,19 @@ pub fn tokenize(sql: &str, engine: DatabaseEngine) -> Vec<Token> {
         // Operators (multi-char like ::, !=, <>, <=, >=, ->>, ->, ||)
         if matches!(
             b,
-            b'=' | b'<' | b'>' | b'!' | b'+' | b'-' | b'*' | b'/' | b'%' | b'|' | b'&' | b':' | b'~' | b'^'
+            b'=' | b'<'
+                | b'>'
+                | b'!'
+                | b'+'
+                | b'-'
+                | b'*'
+                | b'/'
+                | b'%'
+                | b'|'
+                | b'&'
+                | b':'
+                | b'~'
+                | b'^'
         ) {
             i += 1;
             if i < len

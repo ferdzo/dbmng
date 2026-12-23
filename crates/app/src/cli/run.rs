@@ -73,55 +73,59 @@ pub fn run(args: &[String]) -> ExitCode {
         database.as_deref(),
         read_only,
         move |core, session_id| async move {
-        let opts = ExecutionOptions {
-            query: QueryOptions::default(),
-            read_only,
-        };
-        let mut stream = match core.execute_file(session_id, &path, opts, transactional).await {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("error: {e}");
-                return ExitCode::FAILURE;
-            }
-        };
-
-        let exec_id = stream.execution_id;
-        let core_ctrlc = Arc::clone(&core);
-        let ctrl_c_task = tokio::spawn(async move {
-            if tokio::signal::ctrl_c().await.is_ok() {
-                let _ = core_ctrlc.cancel(exec_id).await;
-            }
-        });
-
-        let mut exit_code = ExitCode::SUCCESS;
-        let mut completed = 0usize;
-
-        while let Some(ev) = stream.events.recv().await {
-            match ev {
-                ExecutionEvent::Query(QueryEvent::Error(err)) => {
-                    eprintln!("error (statement #{}): {err}", completed + 1);
-                    exit_code = ExitCode::FAILURE;
+            let opts = ExecutionOptions {
+                query: QueryOptions::default(),
+                read_only,
+            };
+            let mut stream = match core
+                .execute_file(session_id, &path, opts, transactional)
+                .await
+            {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::FAILURE;
                 }
-                ExecutionEvent::StatementFinished { success, .. } => {
-                    if success {
-                        completed += 1;
-                    } else {
+            };
+
+            let exec_id = stream.execution_id;
+            let core_ctrlc = Arc::clone(&core);
+            let ctrl_c_task = tokio::spawn(async move {
+                if tokio::signal::ctrl_c().await.is_ok() {
+                    let _ = core_ctrlc.cancel(exec_id).await;
+                }
+            });
+
+            let mut exit_code = ExitCode::SUCCESS;
+            let mut completed = 0usize;
+
+            while let Some(ev) = stream.events.recv().await {
+                match ev {
+                    ExecutionEvent::Query(QueryEvent::Error(err)) => {
+                        eprintln!("error (statement #{}): {err}", completed + 1);
                         exit_code = ExitCode::FAILURE;
                     }
+                    ExecutionEvent::StatementFinished { success, .. } => {
+                        if success {
+                            completed += 1;
+                        } else {
+                            exit_code = ExitCode::FAILURE;
+                        }
+                    }
+                    ExecutionEvent::ScriptCompleted { duration_ms, .. }
+                        if exit_code == ExitCode::SUCCESS =>
+                    {
+                        eprintln!(
+                            "Executed {completed} statement(s) from {} · {duration_ms} ms",
+                            path.display()
+                        );
+                    }
+                    _ => {}
                 }
-                ExecutionEvent::ScriptCompleted { duration_ms, .. }
-                    if exit_code == ExitCode::SUCCESS =>
-                {
-                    eprintln!(
-                        "Executed {completed} statement(s) from {} · {duration_ms} ms",
-                        path.display()
-                    );
-                }
-                _ => {}
             }
-        }
 
-        ctrl_c_task.abort();
-        exit_code
-    })
+            ctrl_c_task.abort();
+            exit_code
+        },
+    )
 }

@@ -7,10 +7,7 @@ const FOREGROUND_ENV: &str = "DBMNG_FOREGROUND";
 
 /// Returns `true` when the desktop GUI should stay attached to the calling terminal.
 pub fn should_run_foreground(args: &[String]) -> bool {
-    if args
-        .iter()
-        .any(|arg| arg == "--foreground" || arg == "-f")
-    {
+    if args.iter().any(|arg| arg == "--foreground" || arg == "-f") {
         return true;
     }
 
@@ -59,9 +56,10 @@ fn detached_stdio() -> (Stdio, Stdio) {
         return (Stdio::null(), Stdio::null());
     };
     if let Some(parent) = path.parent()
-        && fs::create_dir_all(parent).is_err() {
-            return (Stdio::null(), Stdio::null());
-        }
+        && fs::create_dir_all(parent).is_err()
+    {
+        return (Stdio::null(), Stdio::null());
+    }
     let Ok(file) = OpenOptions::new()
         .create(true)
         .write(true)

@@ -70,4 +70,3 @@ ADD / EDIT OPTIONS:\n  \
   --test                      Test connectivity before saving (add)"
     );
 }
-

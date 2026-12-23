@@ -55,7 +55,6 @@ pub(super) fn run_export(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-
 pub(super) fn run_import(args: &[String]) -> ExitCode {
     let mut file_path: Option<String> = None;
     let mut overwrite = false;
@@ -108,4 +107,3 @@ pub(super) fn run_import(args: &[String]) -> ExitCode {
         }
     }
 }
-

@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use dbmng_database::{DatabaseEngine, QueryLanguage};
 
-use crate::lexer::{tokenize, TokenKind};
+use crate::lexer::{TokenKind, tokenize};
 
 /// A single SQL statement's byte range and trimmed text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,11 +116,7 @@ pub fn statement_at_cursor(
     }
 
     // 2. Immediately after a statement (e.g., cursor right after `;` or trailing whitespace)
-    if let Some(stmt) = statements
-        .iter()
-        .rev()
-        .find(|s| s.range.end <= clamped)
-    {
+    if let Some(stmt) = statements.iter().rev().find(|s| s.range.end <= clamped) {
         return Some(stmt.clone());
     }
 

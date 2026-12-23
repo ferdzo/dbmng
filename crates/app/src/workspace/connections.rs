@@ -2,16 +2,21 @@ use std::sync::Arc;
 
 use dbmng_core::SessionId;
 use dbmng_database::{
-    ConnectionConfig, ConnectionCredentials, DatabaseEngine, DatabaseSession, SessionInfo, TransactionState,
+    ConnectionConfig, ConnectionCredentials, DatabaseEngine, DatabaseSession, SessionInfo,
+    TransactionState,
 };
 use gpui_kit::*;
 use uuid::Uuid;
 
-
-use super::state::*;
 use super::DbmngWorkspace;
+use super::state::*;
 
-type ActiveTabSession<'a> = (Uuid, Arc<dyn DatabaseSession>, Option<&'a SessionInfo>, bool);
+type ActiveTabSession<'a> = (
+    Uuid,
+    Arc<dyn DatabaseSession>,
+    Option<&'a SessionInfo>,
+    bool,
+);
 
 impl DbmngWorkspace {
     pub(super) fn active_tab_connection_id(&self) -> Option<Uuid> {
@@ -91,10 +96,7 @@ impl DbmngWorkspace {
             password,
             ssh_secret,
         };
-        self.status_message = Some(format!(
-            "Opening independent session on {}...",
-            cfg.name
-        ));
+        self.status_message = Some(format!("Opening independent session on {}...", cfg.name));
         cx.notify();
 
         let rx = self.runtime.spawn_connect(cfg.clone(), creds);
@@ -247,6 +249,4 @@ impl DbmngWorkspace {
         let catalog = self.active_tab_live().map(|live| live.catalog.clone());
         self.completion_state.update(engine, catalog);
     }
-
-
 }

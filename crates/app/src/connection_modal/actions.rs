@@ -27,7 +27,12 @@ pub(super) fn provider_matches_query(prov: &ProviderDescriptor, query: &str) -> 
 }
 
 impl ConnectionModal {
-    pub(super) fn select_engine(&mut self, next: DatabaseEngine, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn select_engine(
+        &mut self,
+        next: DatabaseEngine,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.engine == next || self.testing {
             return;
         }
@@ -239,7 +244,12 @@ impl ConnectionModal {
         cx.notify();
     }
 
-    pub(super) fn apply_sqlite_path(&mut self, path: std::path::PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn apply_sqlite_path(
+        &mut self,
+        path: std::path::PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let path_str = path.to_string_lossy().into_owned();
         self.database_input
             .update(cx, |s, cx| s.set_value(path_str, window, cx));
@@ -250,11 +260,11 @@ impl ConnectionModal {
             || current_name.eq_ignore_ascii_case("New SQLite")
             || current_name.eq_ignore_ascii_case("SQLite"))
             && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
-                && !stem.is_empty()
-            {
-                self.name_input
-                    .update(cx, |s, cx| s.set_value(stem.to_string(), window, cx));
-            }
+            && !stem.is_empty()
+        {
+            self.name_input
+                .update(cx, |s, cx| s.set_value(stem.to_string(), window, cx));
+        }
         self.test_status = None;
         cx.notify();
     }
@@ -455,4 +465,3 @@ mod tests {
         assert!(!provider_matches_query(&desc, "redis"));
     }
 }
-

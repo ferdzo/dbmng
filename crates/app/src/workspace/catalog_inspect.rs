@@ -1,19 +1,14 @@
 use std::sync::Arc;
 
-use dbmng_database::{
-    DatabaseEngine, 
-};
+use dbmng_database::DatabaseEngine;
 use dbmng_result_engine::build_table_browse_query;
-use dbmng_sql_engine::{
-    diagnose, quote_qualified,
-};
+use dbmng_sql_engine::{diagnose, quote_qualified};
 use gpui_kit::component::input::EditorState;
 use gpui_kit::*;
 use uuid::Uuid;
 
-
-use super::state::*;
 use super::DbmngWorkspace;
+use super::state::*;
 
 impl DbmngWorkspace {
     #[allow(clippy::too_many_arguments)]
@@ -29,7 +24,8 @@ impl DbmngWorkspace {
         cx: &mut Context<Self>,
     ) {
         let Some(live) = self.live_connections.get(&conn_id) else {
-            self.status_message = Some("Connect to the database first to inspect table structure.".into());
+            self.status_message =
+                Some("Connect to the database first to inspect table structure.".into());
             cx.notify();
             return;
         };
@@ -96,8 +92,12 @@ impl DbmngWorkspace {
                 match res {
                     Ok(Ok(details)) => {
                         if let Some(live) = ws.live_connections.get_mut(&conn_id) {
-                            live.catalog
-                                .set_table_details(&database, &namespace, &table, details.clone());
+                            live.catalog.set_table_details(
+                                &database,
+                                &namespace,
+                                &table,
+                                details.clone(),
+                            );
                         }
                         if let Some(insp) = ws.inspected_table.as_mut()
                             && insp.conn_id == conn_id
@@ -107,7 +107,9 @@ impl DbmngWorkspace {
                         {
                             let ddl_text = details
                                 .render_ddl(engine, Some(&namespace), &table)
-                                .unwrap_or_else(|| "-- DDL unavailable for this object.".to_string());
+                                .unwrap_or_else(|| {
+                                    "-- DDL unavailable for this object.".to_string()
+                                });
                             insp.ddl_editor
                                 .update(cx, |e, cx| e.set_value(ddl_text, window, cx));
                             insp.details = Some(details);
@@ -141,7 +143,11 @@ impl DbmngWorkspace {
         .detach();
     }
 
-    pub(super) fn open_inspected_ddl_in_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_inspected_ddl_in_tab(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(insp) = self.inspected_table.as_ref() else {
             return;
         };
@@ -168,7 +174,6 @@ impl DbmngWorkspace {
         }
         cx.notify();
     }
-
 
     pub(super) fn browse_redis_prefix(
         &mut self,
@@ -343,6 +348,4 @@ impl DbmngWorkspace {
             self.execute_sql(sql, cx);
         }
     }
-
-
 }

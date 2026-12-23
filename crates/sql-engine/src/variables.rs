@@ -3,7 +3,7 @@ use std::ops::Range;
 
 use dbmng_database::{DatabaseEngine, QueryLanguage};
 
-use crate::lexer::{tokenize, TokenKind};
+use crate::lexer::{TokenKind, tokenize};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct VarOccurrence {
@@ -293,8 +293,12 @@ mod tests {
         let mut map = HashMap::new();
         map.insert("val".to_string(), "'a' OR 1=1 --'".to_string());
         assert_eq!(
-            substitute_variables("SELECT * FROM t WHERE x = :val", &map, DatabaseEngine::Postgres)
-                .unwrap(),
+            substitute_variables(
+                "SELECT * FROM t WHERE x = :val",
+                &map,
+                DatabaseEngine::Postgres
+            )
+            .unwrap(),
             "SELECT * FROM t WHERE x = '''a'' OR 1=1 --'''"
         );
 
@@ -307,8 +311,12 @@ mod tests {
             r"SELECT * FROM t WHERE x = 'foo\\'"
         );
         assert_eq!(
-            substitute_variables("SELECT * FROM t WHERE x = :val", &bs, DatabaseEngine::ClickHouse)
-                .unwrap(),
+            substitute_variables(
+                "SELECT * FROM t WHERE x = :val",
+                &bs,
+                DatabaseEngine::ClickHouse
+            )
+            .unwrap(),
             r"SELECT * FROM t WHERE x = 'foo\\'"
         );
 

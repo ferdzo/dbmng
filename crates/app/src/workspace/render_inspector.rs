@@ -1,19 +1,13 @@
-
-use dbmng_database::{
-    DatabaseEngine, 
-};
+use dbmng_database::DatabaseEngine;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Editor;
-use gpui_kit::component::{
-    Icon, Sizable,
-};
+use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-
-use super::state::*;
 use super::DbmngWorkspace;
+use super::state::*;
 
 impl DbmngWorkspace {
     pub(super) fn render_table_inspector(
@@ -106,8 +100,15 @@ impl DbmngWorkspace {
                 .gap_2()
                 .text_size(px(12.5))
                 .text_color(p.fg_muted)
-                .child(Icon::new(IconName::Clock).size(px(14.0)).text_color(p.accent))
-                .child(format!("Loading structure & DDL for {}.{}...", insp.namespace, insp.table))
+                .child(
+                    Icon::new(IconName::Clock)
+                        .size(px(14.0))
+                        .text_color(p.accent),
+                )
+                .child(format!(
+                    "Loading structure & DDL for {}.{}...",
+                    insp.namespace, insp.table
+                ))
                 .into_any_element()
         } else if let Some(ref err) = insp.error {
             div()
@@ -275,5 +276,4 @@ impl DbmngWorkspace {
             .child(body)
             .into_any_element()
     }
-
 }

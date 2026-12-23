@@ -1,19 +1,15 @@
-
 use dbmng_result_engine::{ExecutionStatus, ExportFormat};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{
-    Icon, Sizable,
-};
+use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-
+use super::DbmngWorkspace;
 use super::keys::*;
 use super::state::*;
-use super::DbmngWorkspace;
 
 impl DbmngWorkspace {
     pub(super) fn render_results_header(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -496,5 +492,4 @@ impl DbmngWorkspace {
             )
             .into_any_element()
     }
-
 }

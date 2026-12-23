@@ -4,7 +4,7 @@ use dbmng_database::{CatalogCache, DatabaseEngine};
 use serde::{Deserialize, Serialize};
 
 use crate::dialect::{functions_for, keywords_for};
-use crate::lexer::{tokenize, Token, TokenKind};
+use crate::lexer::{Token, TokenKind, tokenize};
 use crate::statements::statement_at_cursor;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -300,7 +300,13 @@ pub fn complete(
             }
             ClauseContext::JoinOn | ClauseContext::ColumnOrExpr => {
                 if clause == ClauseContext::JoinOn && table_refs.len() >= 2 {
-                    push_fk_join_suggestions(&table_refs, cat, &prefix_lower, &mut items, &mut seen);
+                    push_fk_join_suggestions(
+                        &table_refs,
+                        cat,
+                        &prefix_lower,
+                        &mut items,
+                        &mut seen,
+                    );
                 }
                 // Columns from tables referenced in the current statement get highest priority
                 for tr in &table_refs {

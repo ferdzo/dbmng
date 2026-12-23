@@ -1,17 +1,19 @@
-
 use dbmng_result_engine::ExecutionStatus;
 use gpui_kit::assets::IconName;
+use gpui_kit::component::Icon;
 use gpui_kit::component::input::RopeExt;
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::Icon;
 use gpui_kit::*;
 
-
-use super::state::*;
 use super::DbmngWorkspace;
+use super::state::*;
 
 impl DbmngWorkspace {
-    pub(super) fn render_messages_view(&self, tab: &QueryTab, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_messages_view(
+        &self,
+        tab: &QueryTab,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let p = self.palette;
         let mut items: Vec<AnyElement> = Vec::new();
         let (err_opt, affected_opt, dur_ms) = {
@@ -111,11 +113,13 @@ impl DbmngWorkspace {
                                 .child(
                                     div()
                                         .text_size(px(11.5))
-                                        .text_color(if rs.buffer.status == ExecutionStatus::Failed {
-                                            p.error
-                                        } else {
-                                            p.fg_muted
-                                        })
+                                        .text_color(
+                                            if rs.buffer.status == ExecutionStatus::Failed {
+                                                p.error
+                                            } else {
+                                                p.fg_muted
+                                            },
+                                        )
                                         .child(summary),
                                 ),
                         )
@@ -168,7 +172,11 @@ impl DbmngWorkspace {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(Icon::new(IconName::Check).size(px(14.0)).text_color(p.success))
+                    .child(
+                        Icon::new(IconName::Check)
+                            .size(px(14.0))
+                            .text_color(p.success),
+                    )
                     .child(
                         div()
                             .text_size(px(12.5))
@@ -247,6 +255,4 @@ impl DbmngWorkspace {
             .gap_2()
             .children(items)
     }
-
-
 }

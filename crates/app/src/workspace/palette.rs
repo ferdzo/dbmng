@@ -1,11 +1,9 @@
-
 use dbmng_result_engine::ExportFormat;
 use gpui_kit::*;
 
-
+use super::DbmngWorkspace;
 use super::keys::*;
 use super::state::*;
-use super::DbmngWorkspace;
 
 pub(super) const PALETTE_GROUPS: &[(&str, &str)] = &[
     ("CONN", "CONNECTIONS"),
@@ -325,13 +323,12 @@ impl DbmngWorkspace {
             self.restore_workspace_focus(window, cx);
         }
     }
-
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::state::{PaletteAction, PaletteEntry};
-    use super::{next_palette_idx, order_palette_entries_by_group, PALETTE_GROUPS};
+    use super::{PALETTE_GROUPS, next_palette_idx, order_palette_entries_by_group};
 
     fn dummy_entry(label: &str, badge: &'static str) -> PaletteEntry {
         PaletteEntry {

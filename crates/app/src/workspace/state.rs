@@ -8,14 +8,9 @@ use dbmng_database::{
     CatalogCache, ConnectionConfig, DatabaseEngine, DatabaseSession, SessionInfo, TableDetails,
 };
 use dbmng_result_engine::{ExportFormat, ResultBuffer};
-use dbmng_sql_engine::{
-    statement_at_cursor, SqlDiagnostic,
-};
+use dbmng_sql_engine::{SqlDiagnostic, statement_at_cursor};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::{
-    EditorState, InputState, LineDecoration,
-    LineDecorationProvider,
-};
+use gpui_kit::component::input::{EditorState, InputState, LineDecoration, LineDecorationProvider};
 use gpui_kit::component::table::TableState;
 use gpui_kit::component::theme::ActiveTheme;
 use gpui_kit::*;
@@ -23,7 +18,6 @@ use uuid::Uuid;
 
 use crate::completion::CompletionState;
 use crate::result_table::ResultTableDelegate;
-
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TopMenu {
@@ -70,7 +64,9 @@ pub(super) enum PaletteAction {
     ToggleTheme,
     ToggleSidebar,
     FormatSql,
-    ExplainStatement { analyze: bool },
+    ExplainStatement {
+        analyze: bool,
+    },
     ExportResult(ExportFormat),
 }
 
@@ -131,7 +127,12 @@ pub(super) enum LoadedSqlFile {
 
 /// Read only the first `LARGE_PREVIEW_BYTES` of a huge SQL file, capping line lengths so
 /// GPUI's text shaper stays fast and memory stays tiny regardless of file size (even multi-GB).
-pub(super) fn read_sql_preview(path: &std::path::Path, size: u64, mtime: Option<SystemTime>, reason: String) -> Result<LoadedSqlFile, String> {
+pub(super) fn read_sql_preview(
+    path: &std::path::Path,
+    size: u64,
+    mtime: Option<SystemTime>,
+    reason: String,
+) -> Result<LoadedSqlFile, String> {
     let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut buf = vec![0u8; LARGE_PREVIEW_BYTES.min(size as usize)];
     let n = file.read(&mut buf).map_err(|e| e.to_string())?;
@@ -344,4 +345,3 @@ pub(super) struct LiveConnection {
     pub(super) session_info: Option<SessionInfo>,
     pub(super) catalog: CatalogCache,
 }
-

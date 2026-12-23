@@ -1,16 +1,13 @@
-
 use dbmng_core::SessionId;
 use dbmng_result_engine::build_table_browse_query;
-use dbmng_sql_engine::{
-    build_kill_query_sql, resolve_table_aliases, session_monitor_spec,
-};
+use dbmng_sql_engine::{build_kill_query_sql, resolve_table_aliases, session_monitor_spec};
 use gpui_kit::*;
 use uuid::Uuid;
 
 use crate::er_diagram::{ErDiagramEvent, ErDiagramView};
 
-use super::state::*;
 use super::DbmngWorkspace;
+use super::state::*;
 
 impl DbmngWorkspace {
     pub(super) fn open_er_diagram(
@@ -86,7 +83,11 @@ impl DbmngWorkspace {
                 if let Some(er) = this.er_diagram.clone() {
                     let (sid, db, ns) = {
                         let view = er.read(cx);
-                        (view.session_id, view.database.clone(), view.namespace.clone())
+                        (
+                            view.session_id,
+                            view.database.clone(),
+                            view.namespace.clone(),
+                        )
                     };
                     this.load_er_diagram_data(er, sid, db, ns, cx);
                 }
@@ -130,7 +131,6 @@ impl DbmngWorkspace {
         })
         .detach();
     }
-
 
     pub(super) fn open_session_monitor(
         &mut self,
@@ -258,7 +258,10 @@ impl DbmngWorkspace {
 
         let mut target: Option<(String, String, String)> = None;
         for tr in &table_refs {
-            for fk in live.catalog.find_foreign_keys(tr.namespace.as_deref(), &tr.table) {
+            for fk in live
+                .catalog
+                .find_foreign_keys(tr.namespace.as_deref(), &tr.table)
+            {
                 if let Some(pos) = fk
                     .columns
                     .iter()
@@ -314,6 +317,4 @@ impl DbmngWorkspace {
         }
         self.execute_sql(query, cx);
     }
-
-
 }

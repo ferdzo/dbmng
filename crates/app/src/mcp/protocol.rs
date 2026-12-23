@@ -1,12 +1,12 @@
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
-use super::tools::{tool_definitions, McpContext};
+use super::tools::{McpContext, tool_definitions};
 
 const SUPPORTED_PROTOCOL_VERSION: &str = "2024-11-05";
 const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18"];
@@ -637,10 +637,12 @@ mod tests {
             .unwrap();
         let err_resp: Value = serde_json::from_str(&err_line).unwrap();
         assert_eq!(err_resp["error"]["code"], -32600);
-        assert!(err_resp["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("frame size"));
+        assert!(
+            err_resp["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("frame size")
+        );
 
         let ping_line = tokio::time::timeout(Duration::from_secs(5), lines.next_line())
             .await

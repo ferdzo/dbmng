@@ -14,12 +14,12 @@ use dbmng_database::{
     QueryExecutionHandle, QueryOptions, SessionInfo, TlsMode, TransactionState,
 };
 use futures::TryStreamExt;
-use mongodb::bson::{doc, Bson, Document};
-use mongodb::options::{ClientOptions, FindOptions, ServerAddress, Tls, TlsOptions};
 use mongodb::Client;
-use tokio::sync::{mpsc, RwLock};
+use mongodb::bson::{Bson, Document, doc};
+use mongodb::options::{ClientOptions, FindOptions, ServerAddress, Tls, TlsOptions};
+use tokio::sync::{RwLock, mpsc};
 
-use crate::query::{parse_mongo_query, MongoOperation};
+use crate::query::{MongoOperation, parse_mongo_query};
 use crate::types::{bson_to_db_value, doc_to_row, infer_columns};
 
 /// Official pure-Rust MongoDB provider.
@@ -73,13 +73,15 @@ impl DatabaseProvider for MongoDbProvider {
             .or_else(|| opts.default_database.clone())
             .unwrap_or_else(|| "admin".to_string());
 
-        let client = Client::with_options(opts)
-            .map_err(|e| DbError::ConnectionFailed(e.to_string()))?;
+        let client =
+            Client::with_options(opts).map_err(|e| DbError::ConnectionFailed(e.to_string()))?;
 
         let timeout = Duration::from_secs(config.connect_timeout_secs.max(5));
         let build_info = tokio::time::timeout(
             timeout,
-            client.database("admin").run_command(doc! { "buildInfo": 1 }),
+            client
+                .database("admin")
+                .run_command(doc! { "buildInfo": 1 }),
         )
         .await
         .map_err(|_| {
@@ -256,17 +258,8 @@ fn is_write_command_doc(command: &Document) -> bool {
         return true;
     };
     match first_key.to_ascii_lowercase().as_str() {
-        "find"
-        | "count"
-        | "distinct"
-        | "ping"
-        | "buildinfo"
-        | "serverstatus"
-        | "listcollections"
-        | "listdatabases"
-        | "listindexes"
-        | "collstats"
-        | "dbstats"
+        "find" | "count" | "distinct" | "ping" | "buildinfo" | "serverstatus"
+        | "listcollections" | "listdatabases" | "listindexes" | "collstats" | "dbstats"
         | "aggregate" => false,
         "explain" => match first_val.as_document() {
             Some(inner) => is_write_command_doc(inner),
@@ -369,10 +362,8 @@ async fn run_mongo_op(
                 .distinct(&field, filter)
                 .await
                 .map_err(map_mongo_query_error)?;
-            let mut rows: Vec<Vec<DbValue>> = vals
-                .iter()
-                .map(|v| vec![bson_to_db_value(v)])
-                .collect();
+            let mut rows: Vec<Vec<DbValue>> =
+                vals.iter().map(|v| vec![bson_to_db_value(v)]).collect();
             if let Some(max) = options.max_rows {
                 rows.truncate(max);
             }
@@ -567,10 +558,8 @@ async fn stream_cursor(
     }
 
     let mut total = first_batch.len();
-    let initial_rows: Vec<Vec<DbValue>> = first_batch
-        .iter()
-        .map(|d| doc_to_row(d, &cols))
-        .collect();
+    let initial_rows: Vec<Vec<DbValue>> =
+        first_batch.iter().map(|d| doc_to_row(d, &cols)).collect();
     if tx.send(QueryEvent::RowsBatch(initial_rows)).await.is_err() {
         return Ok(());
     }

@@ -39,8 +39,7 @@ fn percent_decode(input: &str) -> String {
         out.push(bytes[i]);
         i += 1;
     }
-    String::from_utf8(out)
-        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+    String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
 fn hex_val(b: u8) -> Option<u8> {
@@ -53,7 +52,10 @@ fn hex_val(b: u8) -> Option<u8> {
 }
 
 fn parse_query_bool(raw: &str) -> bool {
-    matches!(raw.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes")
+    matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "true" | "1" | "yes"
+    )
 }
 
 fn apply_query_params(cfg: &mut ConnectionConfig, query: &str) -> Result<(), String> {
@@ -71,7 +73,10 @@ fn apply_query_params(cfg: &mut ConnectionConfig, query: &str) -> Result<(), Str
             "ssl" => {
                 if parse_query_bool(&val) {
                     cfg.tls.mode = TlsMode::Require;
-                } else if matches!(val.trim().to_ascii_lowercase().as_str(), "false" | "0" | "no") {
+                } else if matches!(
+                    val.trim().to_ascii_lowercase().as_str(),
+                    "false" | "0" | "no"
+                ) {
                     cfg.tls.mode = TlsMode::Disable;
                 }
             }
@@ -103,14 +108,8 @@ pub(crate) fn parse_connection_url(
 
     if engine == DatabaseEngine::Sqlite {
         let (path_part, query) = rest.split_once('?').unwrap_or((rest, ""));
-        let mut cfg = ConnectionConfig::new(
-            "SQLite",
-            engine,
-            "",
-            0,
-            "",
-            Some(percent_decode(path_part)),
-        );
+        let mut cfg =
+            ConnectionConfig::new("SQLite", engine, "", 0, "", Some(percent_decode(path_part)));
         apply_query_params(&mut cfg, query)?;
         return Ok(cfg);
     }
@@ -202,8 +201,8 @@ mod tests {
         assert_eq!(parse_tls_mode("verify-full").unwrap(), TlsMode::VerifyFull);
 
         let mut pwd = None;
-        let cfg = parse_connection_url("postgres://alice:secret@db.local:5433/app", &mut pwd)
-            .unwrap();
+        let cfg =
+            parse_connection_url("postgres://alice:secret@db.local:5433/app", &mut pwd).unwrap();
         assert_eq!(cfg.engine, DatabaseEngine::Postgres);
         assert_eq!(cfg.host, "db.local");
         assert_eq!(cfg.port, 5433);
@@ -270,8 +269,8 @@ mod tests {
     #[test]
     fn enables_tls_for_mongodb_srv() {
         let mut pwd = None;
-        let cfg = parse_connection_url("mongodb+srv://u:p@cluster.example.net/mydb", &mut pwd)
-            .unwrap();
+        let cfg =
+            parse_connection_url("mongodb+srv://u:p@cluster.example.net/mydb", &mut pwd).unwrap();
         assert_eq!(cfg.engine, DatabaseEngine::MongoDb);
         assert_eq!(cfg.tls.mode, TlsMode::Require);
         assert_eq!(cfg.database.as_deref(), Some("mydb"));

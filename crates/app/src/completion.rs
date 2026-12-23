@@ -1,7 +1,7 @@
 use std::sync::{Arc, RwLock};
 
 use dbmng_database::{CatalogCache, DatabaseEngine};
-use dbmng_sql_engine::{complete, CompletionKind};
+use dbmng_sql_engine::{CompletionKind, complete};
 use gpui_kit::component::input::{CompletionProvider, Rope, RopeExt};
 use gpui_kit::{App, Result, Task, Window};
 use lsp_types::{

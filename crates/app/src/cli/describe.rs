@@ -1,6 +1,6 @@
 use std::process::ExitCode;
 
-use super::format::{print_table, OutputFormat};
+use super::format::{OutputFormat, print_table};
 use super::print_help;
 use super::util::{next_arg, resolve_db_and_schema, with_session};
 
@@ -87,129 +87,133 @@ pub fn run(args: &[String]) -> ExitCode {
     };
 
     let db_arg = database.clone();
-    with_session(&conn_target, db_arg.as_deref(), move |core, session_id| async move {
-        let engine = core
-            .session_handle(session_id)
-            .map(|s| s.engine())
-            .unwrap_or(dbmng_database::DatabaseEngine::Postgres);
-        let (db_name, ns_name) = resolve_db_and_schema(
-            &core,
-            session_id,
-            database.as_deref(),
-            parsed_schema.as_deref(),
-        )
-        .await;
+    with_session(
+        &conn_target,
+        db_arg.as_deref(),
+        move |core, session_id| async move {
+            let engine = core
+                .session_handle(session_id)
+                .map(|s| s.engine())
+                .unwrap_or(dbmng_database::DatabaseEngine::Postgres);
+            let (db_name, ns_name) = resolve_db_and_schema(
+                &core,
+                session_id,
+                database.as_deref(),
+                parsed_schema.as_deref(),
+            )
+            .await;
 
-        let details = match core
-            .table_details(session_id, &db_name, &ns_name, &table_name, true)
-            .await
-        {
-            Ok(d) => d,
-            Err(e) => {
-                eprintln!("error: {e}");
-                return ExitCode::FAILURE;
-            }
-        };
-
-        if ddl_only {
-            let ddl = details
-                .render_ddl(
-                    engine,
-                    (!ns_name.is_empty()).then_some(ns_name.as_str()),
-                    &table_name,
-                )
-                .unwrap_or_else(|| "-- DDL unavailable".to_string());
-            println!("{ddl}");
-        } else {
-            match format {
-                OutputFormat::Json => {
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&details).unwrap_or_default()
-                    );
+            let details = match core
+                .table_details(session_id, &db_name, &ns_name, &table_name, true)
+                .await
+            {
+                Ok(d) => d,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::FAILURE;
                 }
-                OutputFormat::Jsonl => {
-                    use std::io::{self, BufWriter, Write};
-                    let mut out = BufWriter::new(io::stdout().lock());
-                    for col in &details.columns {
-                        if serde_json::to_writer(&mut out, col).is_err()
-                            || out.write_all(b"\n").is_err()
-                        {
-                            break;
-                        }
+            };
+
+            if ddl_only {
+                let ddl = details
+                    .render_ddl(
+                        engine,
+                        (!ns_name.is_empty()).then_some(ns_name.as_str()),
+                        &table_name,
+                    )
+                    .unwrap_or_else(|| "-- DDL unavailable".to_string());
+                println!("{ddl}");
+            } else {
+                match format {
+                    OutputFormat::Json => {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&details).unwrap_or_default()
+                        );
                     }
-                    let _ = out.flush();
-                }
-                OutputFormat::Csv => {
-                    let mut wtr = csv::Writer::from_writer(std::io::stdout());
-                    if wtr
-                        .write_record(["column", "type", "nullable", "pk", "default"])
-                        .is_ok()
-                    {
-                        for c in &details.columns {
-                            if wtr
-                                .write_record([
-                                    c.name.as_str(),
-                                    c.data_type.as_str(),
-                                    if c.nullable { "YES" } else { "NO" },
-                                    if c.is_primary_key { "PK" } else { "" },
-                                    c.default_value.as_deref().unwrap_or(""),
-                                ])
-                                .is_err()
+                    OutputFormat::Jsonl => {
+                        use std::io::{self, BufWriter, Write};
+                        let mut out = BufWriter::new(io::stdout().lock());
+                        for col in &details.columns {
+                            if serde_json::to_writer(&mut out, col).is_err()
+                                || out.write_all(b"\n").is_err()
                             {
                                 break;
                             }
                         }
+                        let _ = out.flush();
                     }
-                    let _ = wtr.flush();
-                }
-                OutputFormat::Table => {
-                    let headers = ["column", "type", "nullable", "pk", "default"]
-                        .map(str::to_string)
-                        .to_vec();
-                    let rows: Vec<Vec<String>> = details
-                        .columns
-                        .iter()
-                        .map(|c| {
-                            vec![
-                                c.name.clone(),
-                                c.data_type.clone(),
-                                if c.nullable { "YES" } else { "NO" }.to_string(),
-                                if c.is_primary_key { "PK" } else { "" }.to_string(),
-                                c.default_value.clone().unwrap_or_default(),
-                            ]
-                        })
-                        .collect();
-                    print_table(&headers, &rows);
-                    if !details.triggers.is_empty() {
-                        println!("\nTriggers:");
-                        let trig_headers = ["trigger", "timing", "events", "status"]
+                    OutputFormat::Csv => {
+                        let mut wtr = csv::Writer::from_writer(std::io::stdout());
+                        if wtr
+                            .write_record(["column", "type", "nullable", "pk", "default"])
+                            .is_ok()
+                        {
+                            for c in &details.columns {
+                                if wtr
+                                    .write_record([
+                                        c.name.as_str(),
+                                        c.data_type.as_str(),
+                                        if c.nullable { "YES" } else { "NO" },
+                                        if c.is_primary_key { "PK" } else { "" },
+                                        c.default_value.as_deref().unwrap_or(""),
+                                    ])
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                            }
+                        }
+                        let _ = wtr.flush();
+                    }
+                    OutputFormat::Table => {
+                        let headers = ["column", "type", "nullable", "pk", "default"]
                             .map(str::to_string)
                             .to_vec();
-                        let trig_rows: Vec<Vec<String>> = details
-                            .triggers
+                        let rows: Vec<Vec<String>> = details
+                            .columns
                             .iter()
-                            .map(|t| {
+                            .map(|c| {
                                 vec![
-                                    t.name.clone(),
-                                    t.timing.clone().unwrap_or_default(),
-                                    t.events.join(", "),
-                                    if t.enabled { "ENABLED" } else { "DISABLED" }.to_string(),
+                                    c.name.clone(),
+                                    c.data_type.clone(),
+                                    if c.nullable { "YES" } else { "NO" }.to_string(),
+                                    if c.is_primary_key { "PK" } else { "" }.to_string(),
+                                    c.default_value.clone().unwrap_or_default(),
                                 ]
                             })
                             .collect();
-                        print_table(&trig_headers, &trig_rows);
+                        print_table(&headers, &rows);
+                        if !details.triggers.is_empty() {
+                            println!("\nTriggers:");
+                            let trig_headers = ["trigger", "timing", "events", "status"]
+                                .map(str::to_string)
+                                .to_vec();
+                            let trig_rows: Vec<Vec<String>> = details
+                                .triggers
+                                .iter()
+                                .map(|t| {
+                                    vec![
+                                        t.name.clone(),
+                                        t.timing.clone().unwrap_or_default(),
+                                        t.events.join(", "),
+                                        if t.enabled { "ENABLED" } else { "DISABLED" }.to_string(),
+                                    ]
+                                })
+                                .collect();
+                            print_table(&trig_headers, &trig_rows);
+                        }
+                        eprintln!(
+                            "{} column(s), {} index(es), {} foreign key(s), {} trigger(s)",
+                            details.columns.len(),
+                            details.indexes.len(),
+                            details.foreign_keys.len(),
+                            details.triggers.len()
+                        );
                     }
-                    eprintln!(
-                        "{} column(s), {} index(es), {} foreign key(s), {} trigger(s)",
-                        details.columns.len(),
-                        details.indexes.len(),
-                        details.foreign_keys.len(),
-                        details.triggers.len()
-                    );
                 }
             }
-        }
-        ExitCode::SUCCESS
-    })
+            ExitCode::SUCCESS
+        },
+    )
 }

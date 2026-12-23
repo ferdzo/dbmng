@@ -36,7 +36,10 @@ pub fn map_pg_error(err: tokio_postgres::Error) -> DbError {
     }
 
     let msg = err.to_string();
-    if msg.contains("connection closed") || msg.contains("unexpected EOF") || msg.contains("broken pipe") {
+    if msg.contains("connection closed")
+        || msg.contains("unexpected EOF")
+        || msg.contains("broken pipe")
+    {
         return DbError::ConnectionLost(msg);
     }
     DbError::ConnectionFailed(msg)

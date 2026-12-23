@@ -11,7 +11,9 @@ impl ErDiagramView {
     pub(super) fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
         let scope_label = match &self.namespace {
-            Some(ns) if ns != &self.database => format!("{} / {}.{}", self.conn_name, self.database, ns),
+            Some(ns) if ns != &self.database => {
+                format!("{} / {}.{}", self.conn_name, self.database, ns)
+            }
             _ => format!("{} / {}", self.conn_name, self.database),
         };
         let stats_label = if let Some(data) = &self.data {
@@ -23,7 +25,11 @@ impl ErDiagramView {
                     data.edges.len()
                 )
             } else {
-                format!("{} tables · {} relations", data.tables.len(), data.edges.len())
+                format!(
+                    "{} tables · {} relations",
+                    data.tables.len(),
+                    data.edges.len()
+                )
             }
         } else if self.loading {
             "Loading schema...".to_string()
@@ -48,7 +54,11 @@ impl ErDiagramView {
                     .items_center()
                     .gap(px(8.0))
                     .min_w_0()
-                    .child(Icon::new(IconName::Network).size(px(14.0)).text_color(p.accent))
+                    .child(
+                        Icon::new(IconName::Network)
+                            .size(px(14.0))
+                            .text_color(p.accent),
+                    )
                     .child(
                         div()
                             .text_size(px(12.5))
@@ -84,7 +94,9 @@ impl ErDiagramView {
                             .xsmall()
                             .icon(IconName::Minus)
                             .tooltip("Zoom Out")
-                            .on_click(cx.listener(|this, _, _, cx| this.zoom_by(1.0 / 1.15, None, cx))),
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.zoom_by(1.0 / 1.15, None, cx)),
+                            ),
                     )
                     .child(
                         div()
@@ -179,8 +191,10 @@ impl ErDiagramView {
             )
     }
 
-
-    pub(super) fn render_selection_footer(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    pub(super) fn render_selection_footer(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
         let data = self.data.as_ref()?;
         let idx = self.selected_node?;
         let node = data.tables.get(idx)?;
@@ -222,11 +236,11 @@ impl ErDiagramView {
                                 .text_color(p.fg_primary)
                                 .child(node.qualified_name()),
                         )
-                        .child(
-                            div()
-                                .text_color(p.fg_muted)
-                                .child(format!("{} columns · {} relations", node.columns.len(), fk_count)),
-                        ),
+                        .child(div().text_color(p.fg_muted).child(format!(
+                            "{} columns · {} relations",
+                            node.columns.len(),
+                            fk_count
+                        ))),
                 )
                 .child(
                     div()
