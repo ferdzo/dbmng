@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.2.19](https://github.com/ferdzo/dbmng/compare/v0.2.18...v0.2.19) (2026-12-23)
+
+
+### Features
+
+* add inline SQL error squiggles, gutter alerts, and status bar error counter ([f69c175](https://github.com/ferdzo/dbmng/commit/f69c17542763965c88ac9e293b0c188d7a0e0e33))
+* add inline SQL error squiggles, gutter alerts, and status bar error counter ([2541ab7](https://github.com/ferdzo/dbmng/commit/2541ab7c8840e6354a737c47e1dfc010f204d6fc))
+
+
+### Bug Fixes
+
+* handle startup and storage load errors gracefully and sync docs ([5ff04b1](https://github.com/ferdzo/dbmng/commit/5ff04b1f24a099943279534dbc5567b6ced98d34))
+* handle startup and storage load errors gracefully and sync docs ([4cd853c](https://github.com/ferdzo/dbmng/commit/4cd853c9dcab806a77e4494a1f2d731e9a619960))
+* harden installers, credentials, CSV headers, MCP/file-runner bounds, and release tags ([cbf5769](https://github.com/ferdzo/dbmng/commit/cbf5769f442ca25acdc12be73fdbbc428dcd38ff))
+* harden installers, credentials, CSV headers, MCP/file-runner bounds, and release tags ([dc7ebe2](https://github.com/ferdzo/dbmng/commit/dc7ebe210ff8e58616f49bbecb3dafaf3de45088))
+
 ## [0.2.18](https://github.com/ferdzo/dbmng/compare/v0.2.17...v0.2.18) (2026-12-22)
 
 
