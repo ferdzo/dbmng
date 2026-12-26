@@ -288,4 +288,62 @@ mod tests {
 
         core.shutdown().await;
     }
+
+    #[tokio::test]
+    async fn headless_sqlite_create_trigger_executes_and_fires() {
+        let core = DbmngCore::open_in_memory().expect("in-memory core");
+        let session = core
+            .open_session(ConnectionRef::parse(":memory:"), None)
+            .await
+            .expect("open sqlite :memory:");
+
+        let script = r#"
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, amount INTEGER);
+            CREATE TABLE audit (order_id INTEGER, bucket TEXT);
+            CREATE TRIGGER trg_orders_insert
+            AFTER INSERT ON orders
+            BEGIN
+                INSERT INTO audit (order_id, bucket)
+                VALUES (NEW.id, CASE WHEN NEW.amount >= 100 THEN 'large' ELSE 'small' END);
+                SELECT CASE WHEN NEW.amount > 0 THEN 1 ELSE 0 END;
+            END;
+            INSERT INTO orders (id, amount) VALUES (7, 150);
+            SELECT order_id, bucket FROM audit;
+        "#;
+
+        let mut stream = core
+            .execute_sql(session, script, QueryOptions::default())
+            .await
+            .expect("execute trigger script");
+
+        let mut audit_rows = Vec::new();
+        let mut errors = Vec::new();
+        let mut total_statements = 0usize;
+
+        while let Some(ev) = stream.events.recv().await {
+            match ev {
+                ExecutionEvent::Query(QueryEvent::RowsBatch(batch)) => {
+                    audit_rows.extend(batch);
+                }
+                ExecutionEvent::Query(QueryEvent::Error(err)) => {
+                    errors.push(err.to_string());
+                }
+                ExecutionEvent::ScriptCompleted {
+                    total_statements: count,
+                    ..
+                } => {
+                    total_statements = count;
+                }
+                _ => {}
+            }
+        }
+
+        assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+        assert_eq!(total_statements, 5);
+        assert_eq!(audit_rows.len(), 1);
+        assert_eq!(audit_rows[0][0], DbValue::Int64(7));
+        assert_eq!(audit_rows[0][1], DbValue::Text("large".into()));
+
+        core.shutdown().await;
+    }
 }
