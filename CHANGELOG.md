@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.20](https://github.com/ferdzo/dbmng/compare/v0.2.19...v0.2.20) (2026-12-26)
+
+
+### Bug Fixes
+
+* **sql-engine:** preserve compound BEGIN ... END blocks in statement splitter ([c4c2864](https://github.com/ferdzo/dbmng/commit/c4c28643ac5f73b3daeaa341069d231c40b5ed38))
+* **sql-engine:** preserve compound BEGIN ... END blocks in statement splitter ([#218](https://github.com/ferdzo/dbmng/issues/218)) ([7bc7186](https://github.com/ferdzo/dbmng/commit/7bc7186bdbc5a19f222cbd9226cc1efad3c7e688))
+
 ## [0.2.19](https://github.com/ferdzo/dbmng/compare/v0.2.18...v0.2.19) (2026-12-23)
 
 
