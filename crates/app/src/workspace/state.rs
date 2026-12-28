@@ -283,6 +283,12 @@ pub(super) struct InspectedCell {
     pub(super) is_null: bool,
     pub(super) full_column_text: Option<String>,
     pub(super) full_column_rows: usize,
+    pub(super) raw_row_idx: Option<usize>,
+    pub(super) insert_row_idx: Option<usize>,
+    pub(super) col_idx: usize,
+    pub(super) editable: bool,
+    pub(super) nullable: bool,
+    pub(super) has_staged_edit: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

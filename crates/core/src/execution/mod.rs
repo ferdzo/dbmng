@@ -12,7 +12,9 @@ use dbmng_sql_engine::split_statements;
 use crate::{CoreResult, DbmngCore, ExecutionId, ManagedSession, SessionId};
 
 pub use cancellation::ExecutionStream;
-pub(crate) use runner::{run_single_statement, spawn_statements_execution};
+pub(crate) use runner::{
+    run_single_statement, spawn_statements_execution, spawn_transactional_execution,
+};
 
 /// Options controlling SQL execution in `DbmngCore`.
 #[derive(Debug, Clone, Default)]
@@ -92,6 +94,34 @@ impl DbmngCore {
             .filter(|s| !s.is_empty())
             .collect();
         self.execute_statements_on_managed(managed, Some(session_id), cleaned, options)
+    }
+
+    /// Execute pre-split statements atomically inside a single transaction
+    /// (`BEGIN` -> statements -> `COMMIT`, or `ROLLBACK` on any failure/cancellation).
+    pub async fn execute_statements_transactional(
+        &self,
+        session_id: SessionId,
+        statements: Vec<String>,
+        options: ExecutionOptions,
+    ) -> CoreResult<ExecutionStream> {
+        let managed = self.managed_session(session_id)?;
+        let cleaned: Vec<String> = statements
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let effective_read_only = options.read_only || managed.config.read_only;
+        spawn_transactional_execution(
+            managed,
+            Some(session_id),
+            cleaned,
+            ExecutionOptions {
+                query: options.query,
+                read_only: effective_read_only,
+            },
+            Arc::clone(&self.store),
+            Arc::clone(&self.active_executions),
+        )
     }
 
     fn execute_statements_on_managed(

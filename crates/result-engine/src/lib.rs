@@ -4,8 +4,13 @@
 //! indexed sorting and filtering, pagination, NULL/type-aware formatting,
 //! clipboard serialization, table browsing query generation, and CSV export.
 
+mod editing;
 mod export;
 
+pub use editing::{
+    EditableColumn, EditableTableContext, RowChangeSet, StagedEditError, StagedValue,
+    generate_staged_sql,
+};
 pub use export::{
     ExportFormat, db_value_to_csv_cell, db_value_to_json, db_value_to_sql_literal, escape_csv_cell,
     neutralize_csv_formula,
@@ -200,6 +205,16 @@ impl ResultBuffer {
             .get(visible_idx)
             .and_then(|&raw_idx| self.rows.get(raw_idx))
             .map(|r| r.as_slice())
+    }
+
+    /// Map a visible (filtered & sorted) row index to its stable raw buffer index.
+    pub fn raw_row_index(&self, visible_idx: usize) -> Option<usize> {
+        self.visible_indices.get(visible_idx).copied()
+    }
+
+    /// Access an original row directly by its raw buffer index.
+    pub fn raw_row(&self, raw_idx: usize) -> Option<&[DbValue]> {
+        self.rows.get(raw_idx).map(|r| r.as_slice())
     }
 
     /// Total number of pages for the current filtered view.

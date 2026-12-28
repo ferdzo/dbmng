@@ -351,4 +351,86 @@ mod tests {
 
         core.shutdown().await;
     }
+
+    #[tokio::test]
+    async fn headless_sqlite_transactional_statements_commit_and_rollback() {
+        let core = DbmngCore::open_in_memory().expect("in-memory core");
+        let session = core
+            .open_session(ConnectionRef::parse(":memory:"), None)
+            .await
+            .expect("open sqlite :memory:");
+
+        let mut setup = core
+            .execute_sql(
+                session,
+                "CREATE TABLE accounts (id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, balance INTEGER NOT NULL);
+                 INSERT INTO accounts VALUES (1, 'alice', 100), (2, 'bob', 50);",
+                QueryOptions::default(),
+            )
+            .await
+            .expect("setup");
+        while setup.events.recv().await.is_some() {}
+
+        // 1. Valid batch commits atomically.
+        let mut ok_stream = core
+            .execute_statements_transactional(
+                session,
+                vec![
+                    "UPDATE accounts SET balance = 80 WHERE id = 1;".to_string(),
+                    "INSERT INTO accounts VALUES (3, 'carol', 20);".to_string(),
+                    "DELETE FROM accounts WHERE id = 2;".to_string(),
+                ],
+                ExecutionOptions::default(),
+            )
+            .await
+            .expect("tx commit");
+        let mut ok_errors = Vec::new();
+        while let Some(ev) = ok_stream.events.recv().await {
+            if let ExecutionEvent::Query(QueryEvent::Error(e)) = ev {
+                ok_errors.push(e.to_string());
+            }
+        }
+        assert!(ok_errors.is_empty(), "unexpected errors: {ok_errors:?}");
+
+        // 2. Failing batch (duplicate UNIQUE name) rolls back statement #1.
+        let mut fail_stream = core
+            .execute_statements_transactional(
+                session,
+                vec![
+                    "UPDATE accounts SET balance = 999 WHERE id = 1;".to_string(),
+                    "INSERT INTO accounts VALUES (4, 'alice', 10);".to_string(),
+                ],
+                ExecutionOptions::default(),
+            )
+            .await
+            .expect("tx rollback");
+        let mut saw_error = false;
+        while let Some(ev) = fail_stream.events.recv().await {
+            if matches!(ev, ExecutionEvent::Query(QueryEvent::Error(_))) {
+                saw_error = true;
+            }
+        }
+        assert!(saw_error, "expected UNIQUE constraint error");
+
+        let mut verify = core
+            .execute_sql(
+                session,
+                "SELECT id, name, balance FROM accounts ORDER BY id;",
+                QueryOptions::default(),
+            )
+            .await
+            .expect("verify");
+        let mut rows = Vec::new();
+        while let Some(ev) = verify.events.recv().await {
+            if let ExecutionEvent::Query(QueryEvent::RowsBatch(batch)) = ev {
+                rows.extend(batch);
+            }
+        }
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0][0], DbValue::Int64(1));
+        assert_eq!(rows[0][2], DbValue::Int64(80));
+        assert_eq!(rows[1][0], DbValue::Int64(3));
+
+        core.shutdown().await;
+    }
 }

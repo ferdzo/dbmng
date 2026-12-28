@@ -214,6 +214,13 @@ impl DbmngWorkspace {
             self.pending_destructive_exec = None;
         }
         if self
+            .pending_staged_review
+            .as_ref()
+            .is_some_and(|r| r.tab_id == tab_id)
+        {
+            self.pending_staged_review = None;
+        }
+        if self
             .pending_var_prompt
             .as_ref()
             .is_some_and(|(id, _, _)| *id == tab_id)
