@@ -520,7 +520,7 @@ fn decode_prefixed_hex(s: &str) -> Option<Vec<u8>> {
         return None;
     }
     let mut out = Vec::with_capacity(clean.len() / 2);
-    for pair in clean.chunks_exact(2) {
+    for pair in clean.as_chunks::<2>().0 {
         let hi = (pair[0] as char).to_digit(16)? as u8;
         let lo = (pair[1] as char).to_digit(16)? as u8;
         out.push((hi << 4) | lo);
