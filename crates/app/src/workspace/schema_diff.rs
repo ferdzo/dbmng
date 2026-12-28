@@ -130,7 +130,7 @@ impl DbmngWorkspace {
             .iter()
             .map(|(&id, live)| (id, live.config.name.clone()))
             .collect();
-        live_list.sort_by(|a, b| a.1.to_ascii_lowercase().cmp(&b.1.to_ascii_lowercase()));
+        live_list.sort_by_key(|a| a.1.to_ascii_lowercase());
 
         let source_conn = state.source_conn;
         let target_conn = state.target_conn;
