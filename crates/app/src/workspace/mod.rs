@@ -29,6 +29,7 @@ mod render_tree;
 mod render_tree_dbs;
 mod render_tree_tables;
 mod results;
+mod schema_diff;
 mod state;
 mod tabs;
 mod tabs_files;
@@ -106,6 +107,7 @@ pub struct DbmngWorkspace {
 
     // Modal & transient status
     connection_modal: Option<Entity<ConnectionModal>>,
+    schema_diff_modal: Option<schema_diff::SchemaDiffModalState>,
     er_diagram: Option<Entity<ErDiagramView>>,
     /// `(tab_id, close_after_save)` when the Save Query dialog is open.
     save_dialog_tab: Option<(Uuid, bool)>,
@@ -270,6 +272,7 @@ impl DbmngWorkspace {
             value_viewer_cell: None,
             value_viewer_editor,
             connection_modal: None,
+            schema_diff_modal: None,
             er_diagram: None,
             save_dialog_tab: None,
             save_name_input,

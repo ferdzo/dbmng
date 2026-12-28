@@ -80,6 +80,10 @@ impl Render for DbmngWorkspace {
                             this.var_prompt_inputs.clear();
                             this.restore_workspace_focus(window, cx);
                             cx.notify();
+                        } else if this.schema_diff_modal.is_some() {
+                            this.schema_diff_modal = None;
+                            this.restore_workspace_focus(window, cx);
+                            cx.notify();
                         } else if this.pending_destructive_exec.is_some() {
                             this.pending_destructive_exec = None;
                             this.restore_workspace_focus(window, cx);
@@ -135,6 +139,10 @@ impl Render for DbmngWorkspace {
                         } else if this.pending_var_prompt.is_some() {
                             this.pending_var_prompt = None;
                             this.var_prompt_inputs.clear();
+                            this.restore_workspace_focus(window, cx);
+                            cx.notify();
+                        } else if this.schema_diff_modal.is_some() {
+                            this.schema_diff_modal = None;
                             this.restore_workspace_focus(window, cx);
                             cx.notify();
                         } else if this.pending_destructive_exec.is_some() {
@@ -331,6 +339,9 @@ impl Render for DbmngWorkspace {
                     })
                     .when(self.pending_var_prompt.is_some(), |el| {
                         el.child(self.render_var_prompt_modal(cx))
+                    })
+                    .when(self.schema_diff_modal.is_some(), |el| {
+                        el.child(self.render_schema_diff_modal(cx))
                     })
                     .when_some(self.connection_modal.clone(), |el, modal| el.child(modal)),
             )

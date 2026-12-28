@@ -162,7 +162,7 @@ where
                                 "name": "dbmng",
                                 "version": env!("CARGO_PKG_VERSION")
                             },
-                            "instructions": "dbmng exposes 2 tools: 'inspect' (list connections, databases, tables/collections/key prefixes with schema/DDL) and 'query' (execute SQL, Redis/Valkey, or MongoDB queries/commands; read-only by default). Call inspect() if you don't know the connection name, or inspect({connection}) to get databases and objects in a single call. Avoid exploratory version queries unless asked."
+                            "instructions": "dbmng exposes 3 tools: 'inspect' (list connections, databases, tables/collections/key prefixes with schema/DDL), 'query' (execute SQL, Redis/Valkey, or MongoDB queries/commands; read-only by default), and 'diff' (compare two schemas read-only and emit migration SQL with destructive warnings). Call inspect() if you don't know the connection name, or inspect({connection}) to get databases and objects in a single call. Avoid exploratory version queries unless asked."
                         }
                     }))
                     .await;
