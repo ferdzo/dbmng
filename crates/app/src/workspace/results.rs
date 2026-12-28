@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use chrono::Utc;
-use dbmng_result_engine::ExportFormat;
+use dbmng_result_engine::{ExecutionStatus, ExportFormat};
 use dbmng_storage::ThemePreference;
 use gpui_kit::*;
 
@@ -23,13 +23,22 @@ impl DbmngWorkspace {
             return;
         };
         let buf = rs.buffer.clone();
+        let stmt_sql = rs.sql.clone();
+        let tab_id = tab.id;
+        let should_resolve = buf.status == ExecutionStatus::Completed && !buf.columns.is_empty();
         tab.active_result_set_idx = idx;
         tab.results_tab = ResultsViewTab::Result;
         tab.table.update(cx, |t, cx| {
+            t.delegate_mut().clear_edit_state();
             t.delegate_mut().buffer = buf;
             t.delegate_mut().rebuild_columns();
             t.refresh(cx);
         });
+        if should_resolve
+            && let Some((conn_id, session_id, _)) = self.tab_session_id(self.active_tab_idx)
+        {
+            self.resolve_tab_edit_context(tab_id, conn_id, session_id, &stmt_sql, cx);
+        }
         cx.notify();
     }
 

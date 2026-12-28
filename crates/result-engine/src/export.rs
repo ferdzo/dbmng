@@ -151,7 +151,7 @@ pub fn db_value_to_sql_literal(val: &DbValue, engine: DatabaseEngine) -> String 
     }
 }
 
-fn quote_sql_string(s: &str, engine: DatabaseEngine) -> String {
+pub(crate) fn quote_sql_string(s: &str, engine: DatabaseEngine) -> String {
     let escaped = if matches!(
         engine,
         DatabaseEngine::MySql

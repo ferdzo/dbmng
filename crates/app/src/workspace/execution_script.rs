@@ -72,6 +72,7 @@ impl DbmngWorkspace {
             .collect();
         tab.active_result_set_idx = 0;
         tab.table.update(cx, |t, cx| {
+            t.delegate_mut().clear_edit_state();
             t.delegate_mut().buffer = ResultBuffer::new(max_buffered, page_size);
             t.delegate_mut().buffer.begin_execution();
             t.delegate_mut().rebuild_columns();
@@ -310,6 +311,7 @@ impl DbmngWorkspace {
                         tab.active_result_set_idx = show_idx;
                         tab.results_tab = ResultsViewTab::Result;
                         tab.table.update(cx, |t, cx| {
+                            t.delegate_mut().clear_edit_state();
                             t.delegate_mut().buffer = buf;
                             t.delegate_mut().rebuild_columns();
                             t.refresh(cx);
@@ -320,6 +322,17 @@ impl DbmngWorkspace {
                     ws.status_message = Some(format!(
                         "Completed {total_stmts} statements · {total_duration_ms} ms"
                     ));
+                }
+                if !stopped_on_error
+                    && let Some(show_idx) = last_rows_idx
+                    && let Some(stmt_sql) = ws
+                        .tabs
+                        .iter()
+                        .find(|t| t.id == tab_id)
+                        .and_then(|t| t.result_sets.get(show_idx))
+                        .map(|rs| rs.sql.clone())
+                {
+                    ws.resolve_tab_edit_context(tab_id, conn_id, session_id, &stmt_sql, cx);
                 }
                 cx.notify();
             });

@@ -6,6 +6,7 @@ mod connection_switch;
 mod connections;
 mod execution;
 mod execution_script;
+mod grid_edit;
 mod keys;
 mod palette;
 mod palette_render;
@@ -113,6 +114,7 @@ pub struct DbmngWorkspace {
     /// Tab ID awaiting dirty-close confirmation.
     pending_close_tab: Option<Uuid>,
     pending_destructive_exec: Option<(Uuid, Vec<String>, Vec<DestructiveWarning>)>,
+    pending_staged_review: Option<grid_edit::StagedReviewState>,
     pending_var_prompt: Option<(Uuid, Vec<String>, Vec<String>)>,
     var_prompt_inputs: Vec<(String, Entity<InputState>)>,
     last_variable_values: HashMap<String, String>,
@@ -275,6 +277,7 @@ impl DbmngWorkspace {
             save_name_input,
             pending_close_tab: None,
             pending_destructive_exec: None,
+            pending_staged_review: None,
             pending_var_prompt: None,
             var_prompt_inputs: Vec::new(),
             last_variable_values: HashMap::new(),

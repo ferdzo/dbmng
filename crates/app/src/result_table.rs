@@ -1,5 +1,7 @@
 use dbmng_database::{DatabaseEngine, DbValue};
-use dbmng_result_engine::{ResultBuffer, SortDirection};
+use dbmng_result_engine::{
+    EditableTableContext, ResultBuffer, RowChangeSet, SortDirection, StagedValue,
+};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableState};
 use gpui_kit::prelude::FluentBuilder;
@@ -153,6 +155,8 @@ pub struct ResultTableDelegate {
     pub palette: GraphitePalette,
     pub engine: DatabaseEngine,
     pub table_name: Option<String>,
+    pub edit_ctx: Option<EditableTableContext>,
+    pub changes: RowChangeSet,
     columns: Vec<Column>,
 }
 
@@ -163,6 +167,8 @@ impl ResultTableDelegate {
             palette,
             engine: DatabaseEngine::Postgres,
             table_name: None,
+            edit_ctx: None,
+            changes: RowChangeSet::default(),
             columns: Vec::new(),
         };
         delegate.rebuild_columns();
@@ -170,10 +176,14 @@ impl ResultTableDelegate {
     }
 
     /// Sets the SQL dialect and target table name used by "Copy Row (SQL INSERT)".
-    #[allow(dead_code)]
     pub fn set_sql_context(&mut self, engine: DatabaseEngine, table_name: Option<String>) {
         self.engine = engine;
         self.table_name = table_name;
+    }
+
+    pub fn clear_edit_state(&mut self) {
+        self.edit_ctx = None;
+        self.changes.clear();
     }
 
     pub fn rebuild_columns(&mut self) {
@@ -266,7 +276,7 @@ impl TableDelegate for ResultTableDelegate {
     }
 
     fn rows_count(&self, _cx: &App) -> usize {
-        self.buffer.current_page_range().len()
+        self.buffer.current_page_range().len() + self.changes.inserted_rows.len()
     }
 
     fn column(&self, col_ix: usize, _cx: &App) -> Column {
@@ -373,16 +383,89 @@ impl TableDelegate for ResultTableDelegate {
         _cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         let p = self.palette;
+        let page = self.buffer.current_page_range();
+        let page_len = page.len();
+
+        // Staged inserted rows are rendered below the current page.
+        if row_ix >= page_len {
+            let insert_idx = row_ix - page_len;
+            if col_ix == 0 {
+                return div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.success)
+                    .child("+")
+                    .into_any_element();
+            }
+            let data_col = col_ix - 1;
+            let staged = self
+                .changes
+                .inserted_rows
+                .get(insert_idx)
+                .and_then(|row| row.get(&data_col));
+            let (display_inline, is_placeholder, is_null) = match staged {
+                Some(StagedValue::Null) => ("NULL".to_string(), false, true),
+                Some(StagedValue::Text(s)) => {
+                    let mut out = String::with_capacity(s.len().min(324));
+                    for (count, ch) in s.chars().enumerate() {
+                        if count >= 320 {
+                            out.push('…');
+                            break;
+                        }
+                        match ch {
+                            '\r' => continue,
+                            '\n' => out.push_str(" ↵ "),
+                            c => out.push(c),
+                        }
+                    }
+                    (out, false, false)
+                }
+                None => ("DEFAULT".to_string(), true, false),
+            };
+            let text_color = if is_null || is_placeholder {
+                p.grid_null
+            } else {
+                p.fg_primary
+            };
+            return div()
+                .size_full()
+                .bg(p.success.opacity(0.08))
+                .flex()
+                .items_center()
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .truncate()
+                        .text_color(text_color)
+                        .when(is_null || is_placeholder, |el| el.italic())
+                        .child(display_inline),
+                )
+                .into_any_element();
+        }
+
         let visible_idx = self.visible_row_index(row_ix);
+        let raw_row_idx = self.buffer.raw_row_index(visible_idx);
+        let is_deleted = raw_row_idx.is_some_and(|r| self.changes.is_row_deleted(r));
+        let has_row_updates = raw_row_idx.is_some_and(|r| self.changes.has_row_updates(r));
 
         if col_ix == 0 {
+            let (label, color) = if is_deleted {
+                ("×".to_string(), p.error)
+            } else if has_row_updates {
+                (format!("{}•", visible_idx + 1), p.warning)
+            } else {
+                (format!("{}", visible_idx + 1), p.fg_muted)
+            };
             return div()
                 .size_full()
                 .flex()
                 .items_center()
                 .text_size(px(11.0))
-                .text_color(p.fg_muted)
-                .child(format!("{}", visible_idx + 1))
+                .text_color(color)
+                .child(label)
                 .into_any_element();
         }
 
@@ -395,9 +478,36 @@ impl TableDelegate for ResultTableDelegate {
             return div().into_any_element();
         };
 
-        let is_null = value.is_null();
-        let align_right = value.is_numeric();
-        let text_color = if is_null {
+        let staged = raw_row_idx.and_then(|r| self.changes.staged_cell(r, data_col));
+        let is_updated = staged.is_some();
+        let (is_null, align_right, display_inline) = match staged {
+            Some(StagedValue::Null) => (true, false, "NULL".to_string()),
+            Some(StagedValue::Text(s)) => {
+                let mut out = String::with_capacity(s.len().min(324));
+                for (count, ch) in s.chars().enumerate() {
+                    if count >= 320 {
+                        out.push('…');
+                        break;
+                    }
+                    match ch {
+                        '\r' => continue,
+                        '\n' => out.push_str(" ↵ "),
+                        c => out.push(c),
+                    }
+                }
+                (false, value.is_numeric(), out)
+            }
+            None => (
+                value.is_null(),
+                value.is_numeric(),
+                // Cap inline cell text to 320 chars BEFORE handing to GPUI's text shaper so
+                // wide JSON/text blobs never stall 60fps scrolling while still filling wide columns.
+                format_inline_cell(value, 320),
+            ),
+        };
+        let text_color = if is_deleted {
+            p.fg_muted
+        } else if is_null {
             p.grid_null
         } else if align_right {
             p.grid_number
@@ -405,12 +515,14 @@ impl TableDelegate for ResultTableDelegate {
             p.fg_primary
         };
 
-        // Cap inline cell text to 320 chars BEFORE handing to GPUI's text shaper so
-        // wide JSON/text blobs never stall 60fps scrolling while still filling wide columns.
-        let display_inline = format_inline_cell(value, 320);
-
         div()
             .size_full()
+            .when(is_deleted, |el| el.bg(p.error.opacity(0.08)))
+            .when(!is_deleted && is_updated, |el| {
+                el.bg(p.warning.opacity(0.14))
+                    .border_l_2()
+                    .border_color(p.warning)
+            })
             .flex()
             .items_center()
             .when(align_right, |el| el.justify_end())
@@ -420,6 +532,7 @@ impl TableDelegate for ResultTableDelegate {
                     .truncate()
                     .text_color(text_color)
                     .when(is_null, |el| el.italic())
+                    .when(is_deleted, |el| el.line_through())
                     .child(display_inline),
             )
             .into_any_element()
@@ -432,7 +545,9 @@ impl TableDelegate for ResultTableDelegate {
         _window: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> PopupMenu {
-        let visible_idx = self.visible_row_index(row_ix);
+        let page = self.buffer.current_page_range();
+        let page_len = page.len();
+        let table_weak = cx.entity().downgrade();
         // `TableDelegate::context_menu` only receives `row_ix` in gpui-component 0.12.
         // Prefer `TableState::right_clicked_cell()` when available, falling back to `selected_cell()`.
         let selected_col = {
@@ -444,6 +559,70 @@ impl TableDelegate for ResultTableDelegate {
         };
 
         let mut m = menu;
+
+        // Inserted row context menu
+        if row_ix >= page_len {
+            let insert_idx = row_ix - page_len;
+            if let Some(col_ix) = selected_col
+                && col_ix > 0
+            {
+                let data_col = col_ix - 1;
+                let editable_col = self
+                    .edit_ctx
+                    .as_ref()
+                    .and_then(|ctx| ctx.columns.get(data_col))
+                    .and_then(Option::as_ref);
+                if let Some(col) = editable_col {
+                    if col.nullable {
+                        let tw = table_weak.clone();
+                        m = m.item(PopupMenuItem::new("Set Cell to NULL").on_click(
+                            move |_, _, cx| {
+                                if let Some(tbl) = tw.upgrade() {
+                                    tbl.update(cx, |t, cx| {
+                                        t.delegate_mut().changes.set_inserted_cell(
+                                            insert_idx,
+                                            data_col,
+                                            StagedValue::Null,
+                                        );
+                                        t.refresh(cx);
+                                    });
+                                }
+                            },
+                        ));
+                    }
+                    let tw = table_weak.clone();
+                    m = m.item(PopupMenuItem::new("Revert Cell to DEFAULT").on_click(
+                        move |_, _, cx| {
+                            if let Some(tbl) = tw.upgrade() {
+                                tbl.update(cx, |t, cx| {
+                                    t.delegate_mut()
+                                        .changes
+                                        .revert_inserted_cell(insert_idx, data_col);
+                                    t.refresh(cx);
+                                });
+                            }
+                        },
+                    ));
+                    m = m.separator();
+                }
+            }
+            let tw = table_weak;
+            m = m.item(
+                PopupMenuItem::new("Remove New Row").on_click(move |_, _, cx| {
+                    if let Some(tbl) = tw.upgrade() {
+                        tbl.update(cx, |t, cx| {
+                            t.delegate_mut().changes.remove_inserted_row(insert_idx);
+                            t.refresh(cx);
+                        });
+                    }
+                }),
+            );
+            return m;
+        }
+
+        let visible_idx = self.visible_row_index(row_ix);
+        let raw_row_idx = self.buffer.raw_row_index(visible_idx);
+        let is_deleted = raw_row_idx.is_some_and(|r| self.changes.is_row_deleted(r));
 
         if let Some(col_ix) = selected_col
             && col_ix > 0
@@ -477,6 +656,72 @@ impl TableDelegate for ResultTableDelegate {
                     }),
                 );
             }
+            m = m.separator();
+        }
+
+        if let Some(raw_idx) = raw_row_idx
+            && let Some(edit_ctx) = self.edit_ctx.as_ref()
+        {
+            if let Some(col_ix) = selected_col
+                && col_ix > 0
+            {
+                let data_col = col_ix - 1;
+                let editable_col = edit_ctx.columns.get(data_col).and_then(Option::as_ref);
+                if let Some(col) = editable_col
+                    && !is_deleted
+                    && col.nullable
+                {
+                    let tw = table_weak.clone();
+                    m = m.item(
+                        PopupMenuItem::new("Set Cell to NULL").on_click(move |_, _, cx| {
+                            if let Some(tbl) = tw.upgrade() {
+                                tbl.update(cx, |t, cx| {
+                                    if let Some(orig) = t
+                                        .delegate()
+                                        .buffer
+                                        .raw_row(raw_idx)
+                                        .and_then(|r| r.get(data_col))
+                                        .cloned()
+                                    {
+                                        t.delegate_mut().changes.stage_cell_edit(
+                                            raw_idx,
+                                            data_col,
+                                            StagedValue::Null,
+                                            &orig,
+                                        );
+                                        t.refresh(cx);
+                                    }
+                                });
+                            }
+                        }),
+                    );
+                }
+                if self.changes.staged_cell(raw_idx, data_col).is_some() {
+                    let tw = table_weak.clone();
+                    m = m.item(PopupMenuItem::new("Revert Cell").on_click(move |_, _, cx| {
+                        if let Some(tbl) = tw.upgrade() {
+                            tbl.update(cx, |t, cx| {
+                                t.delegate_mut().changes.revert_cell(raw_idx, data_col);
+                                t.refresh(cx);
+                            });
+                        }
+                    }));
+                }
+            }
+            let del_label = if is_deleted {
+                "Undo Delete Row"
+            } else {
+                "Delete Row"
+            };
+            let tw = table_weak;
+            m = m.item(PopupMenuItem::new(del_label).on_click(move |_, _, cx| {
+                if let Some(tbl) = tw.upgrade() {
+                    tbl.update(cx, |t, cx| {
+                        t.delegate_mut().changes.toggle_delete_row(raw_idx);
+                        t.refresh(cx);
+                    });
+                }
+            }));
             m = m.separator();
         }
 

@@ -99,6 +99,114 @@ pub(crate) fn spawn_statements_execution(
     })
 }
 
+pub(crate) fn spawn_transactional_execution(
+    managed: Arc<ManagedSession>,
+    session_id: Option<SessionId>,
+    statements: Vec<String>,
+    options: ExecutionOptions,
+    store: Arc<Mutex<LocalStore>>,
+    active_executions: Arc<Mutex<HashMap<ExecutionId, Arc<ActiveExecution>>>>,
+) -> CoreResult<ExecutionStream> {
+    let engine = managed.config.engine;
+
+    if statements.is_empty() {
+        return Err(CoreError::InvalidInput("SQL input is empty".to_string()));
+    }
+
+    if options.read_only {
+        for stmt in &statements {
+            if let Err(reason) = check_read_only_sql(stmt, engine) {
+                return Err(CoreError::ReadOnlyViolation(reason));
+            }
+        }
+    }
+
+    let execution_id = Uuid::new_v4();
+    let cap = options.query.channel_capacity.max(8);
+    let (tx, rx) = mpsc::channel(cap);
+
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    let cancel_notify = Arc::new(Notify::new());
+    let canceller_slot = Arc::new(Mutex::new(None));
+    let active_entry = Arc::new(ActiveExecution {
+        session_id,
+        cancel_flag: Arc::clone(&cancel_flag),
+        cancel_notify: Arc::clone(&cancel_notify),
+        canceller: Arc::clone(&canceller_slot),
+    });
+
+    {
+        let mut map = active_executions.lock_ignore_poison();
+        map.insert(execution_id, Arc::clone(&active_entry));
+    }
+
+    let total_statements = statements.len();
+    let conn_id = Some(managed.config.id);
+
+    tokio::spawn(async move {
+        let script_started = Instant::now();
+
+        if let Err(err) = managed.session.begin_transaction().await {
+            let _ = tx.send(ExecutionEvent::Query(QueryEvent::Error(err))).await;
+            let _ = tx
+                .send(ExecutionEvent::ScriptCompleted {
+                    total_statements,
+                    duration_ms: script_started.elapsed().as_millis() as u64,
+                })
+                .await;
+            let mut map = active_executions.lock_ignore_poison();
+            map.remove(&execution_id);
+            return;
+        }
+
+        let mut all_ok = true;
+        for (idx, stmt_sql) in statements.into_iter().enumerate() {
+            let ok = run_single_statement(
+                managed.session.as_ref(),
+                idx,
+                &stmt_sql,
+                &options.query,
+                conn_id,
+                &store,
+                &cancel_flag,
+                &cancel_notify,
+                &canceller_slot,
+                &tx,
+            )
+            .await;
+
+            if !ok {
+                all_ok = false;
+                break;
+            }
+        }
+
+        if all_ok && !cancel_flag.load(Ordering::SeqCst) {
+            if let Err(err) = managed.session.commit_transaction().await {
+                let _ = tx.send(ExecutionEvent::Query(QueryEvent::Error(err))).await;
+            }
+        } else {
+            let _ = managed.session.rollback_transaction().await;
+        }
+
+        let _ = tx
+            .send(ExecutionEvent::ScriptCompleted {
+                total_statements,
+                duration_ms: script_started.elapsed().as_millis() as u64,
+            })
+            .await;
+
+        let mut map = active_executions.lock_ignore_poison();
+        map.remove(&execution_id);
+    });
+
+    Ok(ExecutionStream {
+        execution_id,
+        events: rx,
+        cancel_handle: active_entry,
+    })
+}
+
 /// Shared single-statement execution helper used by both `execute_sql` and `execute_file`.
 /// Returns `true` if the statement succeeded and the consumer is still alive.
 #[allow(clippy::too_many_arguments)]
