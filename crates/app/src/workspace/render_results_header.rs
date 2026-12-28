@@ -29,8 +29,11 @@ impl DbmngWorkspace {
             total_rows_seen,
             duration_ms,
             truncated,
+            is_editable,
+            staged_count,
         ) = {
-            let buf = &tab.table.read(cx).delegate().buffer;
+            let d = tab.table.read(cx).delegate();
+            let buf = &d.buffer;
             let pr = buf.current_page_range();
             (
                 pr.len(),
@@ -43,6 +46,8 @@ impl DbmngWorkspace {
                 buf.total_rows_seen,
                 buf.duration_ms,
                 buf.truncated,
+                d.edit_ctx.is_some(),
+                d.changes.statement_count(),
             )
         };
         let msg_count = tab.diagnostics.len() + usize::from(has_error);
@@ -371,6 +376,60 @@ impl DbmngWorkspace {
                                                 )
                                             }),
                                     )
+                                    .when(is_editable, |el| {
+                                        el.child(
+                                            Button::new("res-add-row")
+                                                .ghost()
+                                                .xsmall()
+                                                .icon(IconName::Plus)
+                                                .label("Row")
+                                                .tooltip("Stage a new row")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.add_staged_row(window, cx);
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new("res-del-row")
+                                                .ghost()
+                                                .xsmall()
+                                                .label("Del Row")
+                                                .tooltip("Mark selected row for deletion")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.delete_selected_row(window, cx);
+                                                })),
+                                        )
+                                        .when(staged_count > 0, |el| {
+                                            el.child(
+                                                div()
+                                                    .id("res-review-sql")
+                                                    .h(px(22.0))
+                                                    .px(px(8.0))
+                                                    .bg(p.accent)
+                                                    .hover(|s| s.bg(p.accent.opacity(0.9)))
+                                                    .cursor_pointer()
+                                                    .flex()
+                                                    .items_center()
+                                                    .text_size(px(11.0))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(p.fg_inverse)
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.open_staged_review(cx);
+                                                    }))
+                                                    .child(format!("Review SQL ({staged_count})")),
+                                            )
+                                            .child(
+                                                Button::new("res-discard-edits")
+                                                    .ghost()
+                                                    .xsmall()
+                                                    .label("Discard")
+                                                    .tooltip("Discard all staged grid edits")
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.discard_staged_changes(window, cx);
+                                                    })),
+                                            )
+                                        })
+                                        .child(div().w(px(1.0)).h(px(14.0)).bg(p.border_subtle).mx_1())
+                                    })
                                     .child(
                                         Button::new("res-kill-query")
                                             .ghost()

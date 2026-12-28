@@ -80,6 +80,10 @@ impl Render for DbmngWorkspace {
                             this.var_prompt_inputs.clear();
                             this.restore_workspace_focus(window, cx);
                             cx.notify();
+                        } else if this.pending_staged_review.is_some() {
+                            this.pending_staged_review = None;
+                            this.restore_workspace_focus(window, cx);
+                            cx.notify();
                         } else if this.pending_destructive_exec.is_some() {
                             this.pending_destructive_exec = None;
                             this.restore_workspace_focus(window, cx);
@@ -135,6 +139,10 @@ impl Render for DbmngWorkspace {
                         } else if this.pending_var_prompt.is_some() {
                             this.pending_var_prompt = None;
                             this.var_prompt_inputs.clear();
+                            this.restore_workspace_focus(window, cx);
+                            cx.notify();
+                        } else if this.pending_staged_review.is_some() {
+                            this.pending_staged_review = None;
                             this.restore_workspace_focus(window, cx);
                             cx.notify();
                         } else if this.pending_destructive_exec.is_some() {
@@ -328,6 +336,9 @@ impl Render for DbmngWorkspace {
                     })
                     .when(self.pending_destructive_exec.is_some(), |el| {
                         el.child(self.render_destructive_confirm_modal(cx))
+                    })
+                    .when(self.pending_staged_review.is_some(), |el| {
+                        el.child(self.render_staged_review_modal(cx))
                     })
                     .when(self.pending_var_prompt.is_some(), |el| {
                         el.child(self.render_var_prompt_modal(cx))

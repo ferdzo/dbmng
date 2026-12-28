@@ -7,6 +7,7 @@
 pub mod completion;
 pub mod diagnostics;
 pub mod dialect;
+pub mod edit_target;
 pub mod explain;
 pub mod format;
 pub mod lexer;
@@ -19,6 +20,7 @@ pub mod variables;
 pub use completion::{CompletionItem, CompletionKind, TableAlias, complete, resolve_table_aliases};
 pub use diagnostics::{DiagnosticSeverity, SqlDiagnostic, diagnose};
 pub use dialect::{quote_identifier, quote_qualified};
+pub use edit_target::{SimpleTableTarget, extract_single_table_select, supports_grid_editing};
 pub use explain::build_explain_sql;
 pub use format::format_sql;
 pub use lexer::{HighlightKind, HighlightSpan, Token, TokenKind, highlight, tokenize};
