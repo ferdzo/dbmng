@@ -1,5 +1,6 @@
 mod connections;
 mod describe;
+mod diff;
 mod format;
 mod query;
 mod run;
@@ -29,6 +30,7 @@ pub fn try_run_cli(args: &[String]) -> Option<ExitCode> {
         "run" => Some(run::run(&args[1..])),
         "tables" => Some(tables::run(&args[1..])),
         "describe" => Some(describe::run(&args[1..])),
+        "diff" => Some(diff::run(&args[1..])),
         "mcp" => Some(crate::mcp::run(&args[1..])),
         other => {
             eprintln!("error: unknown command '{other}'\n");
@@ -48,6 +50,7 @@ USAGE:\n  \
   dbmng run <FILE> -c TARGET [OPTIONS]    Stream-execute a SQL file from disk\n  \
   dbmng tables -c TARGET [OPTIONS]        List tables and views\n  \
   dbmng describe -c TARGET <TABLE>        Inspect columns/keys/indexes or --ddl\n  \
+  dbmng diff --source A --target B        Compare two schemas and emit migration SQL\n  \
   dbmng mcp [OPTIONS]                     Start headless MCP server (read-only by default)\n\n\
 COMMON OPTIONS:\n  \
   -c, --connection <TARGET>   Saved connection name, UUID, or SQLite path (:memory:, ./app.db)\n  \

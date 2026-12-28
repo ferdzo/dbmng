@@ -60,6 +60,7 @@ pub(super) enum PaletteAction {
     NewTab,
     NewConnection,
     RefreshCatalog,
+    CompareSchemas,
     SessionMonitor,
     ToggleTheme,
     ToggleSidebar,

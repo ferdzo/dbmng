@@ -172,6 +172,14 @@ impl DbmngWorkspace {
                 action: PaletteAction::SessionMonitor,
             },
             PaletteEntry {
+                label: "Compare Schemas (Diff)".into(),
+                detail: "Diff two live connections and generate migration SQL".into(),
+                badge: "CMD",
+                engine: None,
+                conn_status: None,
+                action: PaletteAction::CompareSchemas,
+            },
+            PaletteEntry {
                 label: "Toggle Dark / Light Theme".into(),
                 detail: "Switch between dark and light Graphite themes".into(),
                 badge: "CMD",
@@ -264,7 +272,10 @@ impl DbmngWorkspace {
         cx: &mut Context<Self>,
     ) {
         self.palette_open = false;
-        let opens_modal = matches!(action, PaletteAction::NewConnection);
+        let opens_modal = matches!(
+            action,
+            PaletteAction::NewConnection | PaletteAction::CompareSchemas
+        );
         match action {
             PaletteAction::Connect(id) => self.connect_or_activate(id, cx),
             PaletteAction::BrowseTable {
@@ -300,6 +311,7 @@ impl DbmngWorkspace {
             }
             PaletteAction::NewConnection => self.open_connection_modal(None, window, cx),
             PaletteAction::RefreshCatalog => self.refresh_active_catalog(cx),
+            PaletteAction::CompareSchemas => self.open_schema_diff_modal(cx),
             PaletteAction::SessionMonitor => {
                 if let Some(cid) = self
                     .active_tab_connection_id()

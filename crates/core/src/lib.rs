@@ -11,6 +11,7 @@ mod execution;
 mod file_runner;
 mod profiles;
 mod providers;
+mod schema_diff;
 mod sessions;
 mod ssh_tunnel;
 
@@ -32,6 +33,10 @@ pub use error::{CoreError, CoreResult};
 pub use execution::{ExecutionEvent, ExecutionOptions, ExecutionStream};
 pub use profiles::ConnectionRef;
 pub use providers::build_provider_registry;
+pub use schema_diff::{
+    ColumnChange, DestructiveChange, DestructiveKind, SchemaDiff, SchemaScope, SchemaSnapshot,
+    SnapshotTable, TableDiff, ViewChange, compute_schema_diff,
+};
 use sessions::ManagedSession;
 
 pub type SessionId = Uuid;

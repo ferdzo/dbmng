@@ -1,4 +1,5 @@
 mod context;
+mod diff;
 mod inspect;
 mod query;
 mod session;
@@ -12,6 +13,7 @@ impl McpContext {
         let res = match name {
             "inspect" => self.tool_inspect(args).await,
             "query" => self.tool_query(args, request).await,
+            "diff" => self.tool_diff(args).await,
             other => Err(format!("Unknown tool: {other}")),
         };
 
@@ -57,6 +59,23 @@ pub fn tool_definitions() -> Value {
                     "max_rows": { "type": "integer", "description": "Maximum rows to return (default: 100, max: 1000)" }
                 },
                 "required": ["connection", "query"]
+            }
+        },
+        {
+            "name": "diff",
+            "description": "Compare two database schemas (source = desired state, target = current state) in read-only mode and return structured drift, destructive warnings, and dialect-aware migration SQL.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "source_connection": { "type": "string", "description": "Desired schema connection name, UUID, or SQLite path" },
+                    "target_connection": { "type": "string", "description": "Current schema connection name, UUID, or SQLite path" },
+                    "source_database": { "type": "string", "description": "Optional source database override" },
+                    "source_schema": { "type": "string", "description": "Optional source schema/namespace override" },
+                    "target_database": { "type": "string", "description": "Optional target database override" },
+                    "target_schema": { "type": "string", "description": "Optional target schema/namespace override" },
+                    "refresh": { "type": "boolean", "description": "Bypass catalog cache" }
+                },
+                "required": ["source_connection", "target_connection"]
             }
         }
     ])

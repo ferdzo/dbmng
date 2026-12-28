@@ -1742,7 +1742,7 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
 name = "dbmng-app"
-version = "0.2.19"
+version = "0.2.20"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1767,7 +1767,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-clickhouse"
-version = "0.2.19"
+version = "0.2.20"
 dependencies = [
  "async-trait",
  "clickhouse",
@@ -1780,7 +1780,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-cockroachdb"
-version = "0.2.19"
+version = "0.2.20"
 dependencies = [
  "async-trait",
  "dbmng-database",
@@ -1790,7 +1790,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-core"
-version = "0.2.19"
+version = "0.2.20"
 dependencies = [
  "dbmng-clickhouse",
  "dbmng-cockroachdb",
@@ -1808,6 +1808,7 @@ dependencies = [
  "dbmng-storage",
  "dbmng-tidb",
  "russh",
+ "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
@@ -1817,7 +1818,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-database"
-version = "0.2.19"
+version = "0.2.20"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1831,7 +1832,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-mariadb"
-version = "0.2.19"
+version = "0.2.20"
 dependencies = [
  "async-trait",
  "dbmng-database",
@@ -1841,7 +1842,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-mongodb"
-version = "0.2.19"
+version = "0.2.20"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1854,7 +1855,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-mssql"
-version = "0.2.19"
+version = "0.2.20"
 dependencies = [
  "async-trait",
  "dbmng-database",
@@ -1867,7 +1868,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-mysql"
-version = "0.2.19"
+version = "0.2.20"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1882,7 +1883,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-oracle"
-version = "0.2.19"
+version = "0.2.20"
 dependencies = [
  "async-trait",
  "dbmng-database",
@@ -1894,7 +1895,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-postgres"
-version = "0.2.19"
+version = "0.2.20"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1914,7 +1915,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-redis"
-version = "0.2.19"
+version = "0.2.20"
 dependencies = [
  "async-trait",
  "dbmng-database",
@@ -1926,7 +1927,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-result-engine"
-version = "0.2.19"
+version = "0.2.20"
 dependencies = [
  "csv",
  "dbmng-database",
@@ -1937,7 +1938,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-scylla"
-version = "0.2.19"
+version = "0.2.20"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1955,7 +1956,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-sql-engine"
-version = "0.2.19"
+version = "0.2.20"
 dependencies = [
  "dbmng-database",
  "serde",
@@ -1966,7 +1967,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-sqlite"
-version = "0.2.19"
+version = "0.2.20"
 dependencies = [
  "async-trait",
  "dbmng-database",
@@ -1976,7 +1977,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-storage"
-version = "0.2.19"
+version = "0.2.20"
 dependencies = [
  "chrono",
  "dbmng-database",
@@ -1992,7 +1993,7 @@ dependencies = [
 
 [[package]]
 name = "dbmng-tidb"
-version = "0.2.19"
+version = "0.2.20"
 dependencies = [
  "async-trait",
  "dbmng-database",
