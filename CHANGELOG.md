@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.2.21](https://github.com/ferdzo/dbmng/compare/v0.2.20...v0.2.21) (2026-12-28)
+
+
+### Features
+
+* add schema diff and migration SQL across core, CLI, MCP, and UI ([0d7b2ef](https://github.com/ferdzo/dbmng/commit/0d7b2efb59cb339a202675dd924895f5ce4cf345))
+* add schema diff and migration SQL across core, CLI, MCP, and UI ([#223](https://github.com/ferdzo/dbmng/issues/223)) ([efd4570](https://github.com/ferdzo/dbmng/commit/efd45707c0c03d4b2f8f87fcbe25b9289196d744))
+* inline result grid editing with staged SQL review ([bc67830](https://github.com/ferdzo/dbmng/commit/bc6783027faff683850786abcdc357c729f82fad))
+* inline result grid editing with staged SQL review ([#222](https://github.com/ferdzo/dbmng/issues/222)) ([0fda2d8](https://github.com/ferdzo/dbmng/commit/0fda2d85934a4034a0580d85849f23cdb415a825))
+
+
+### Bug Fixes
+
+* **app:** satisfy clippy unnecessary_sort_by in schema diff modal ([6fd62a0](https://github.com/ferdzo/dbmng/commit/6fd62a0eabca5e7bca160d4bc9f8b02dcacb6a03))
+* satisfy workspace clippy lints for inline grid editing ([6fbe0b5](https://github.com/ferdzo/dbmng/commit/6fbe0b5ed1adf5cdbeb114a3d28b2bec79314f2e))
+
 ## [0.2.20](https://github.com/ferdzo/dbmng/compare/v0.2.19...v0.2.20) (2026-12-27)
 
 
